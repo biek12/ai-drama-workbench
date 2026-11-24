@@ -213,15 +213,45 @@ const violet: Palette = {
   '--scrollbar-thumb': '#78628d',
 }
 
+const glow: Palette = {
+  ...light,
+  '--ink-900': '#252925',
+  '--ink-800': '#343b36',
+  '--ink-700': '#454e49',
+  '--ink-500': '#535d58',
+  '--ink-400': '#66716b',
+  '--paper': '#eef0f5',
+  '--surface': '#ffffff',
+  '--surface-alt': '#f5f6fa',
+  '--line': '#d9dfe7',
+  '--line-strong': '#b8c2ca',
+  '--signal': '#455929',
+  '--signal-dark': '#374721',
+  '--signal-soft': '#edf3d2',
+  '--primary-fill': '#202520',
+  '--info': '#3f5b82',
+  '--info-soft': '#e9eef8',
+  '--chrome': '#f2f4f9',
+  '--chrome-text': '#252925',
+  '--chrome-muted': '#505b57',
+  '--chrome-hover': '#e3e8ee',
+  '--chrome-line': '#d8dfe8',
+  '--chrome-accent': '#455929',
+  '--scrollbar-thumb': '#a0acb7',
+}
+
+interface ThemeRadius { sm: number; md: number; lg: number }
+
 export const themes = {
   light: { label: '浅色', scheme: 'light', palette: light },
   warm: { label: '暖色', scheme: 'light', palette: warm },
   mist: { label: '雾蓝', scheme: 'light', palette: mist },
   pine: { label: '松绿', scheme: 'light', palette: pine },
+  glow: { label: '柔光', scheme: 'light', palette: glow, radius: { sm: 8, md: 14, lg: 22 } },
   dark: { label: '深色', scheme: 'dark', palette: dark },
   midnight: { label: '午夜蓝', scheme: 'dark', palette: midnight },
   violet: { label: '暮紫', scheme: 'dark', palette: violet },
-} satisfies Record<string, { label: string; scheme: ColorScheme; palette: Palette }>
+} satisfies Record<string, { label: string; scheme: ColorScheme; palette: Palette; radius?: ThemeRadius }>
 
 export type ThemeName = keyof typeof themes
 export type ThemePreference = ThemeName | 'system'
@@ -239,8 +269,14 @@ export const metrics = {
   titleBarHeight: 34,
 } as const
 
+export function themeRadius(name: ThemeName): ThemeRadius {
+  const selected = themes[name]
+  return 'radius' in selected ? selected.radius : metrics.radius
+}
+
 export function createAntdTheme(name: ThemeName): ThemeConfig {
   const { scheme, palette } = themes[name]
+  const radius = themeRadius(name)
   return {
     algorithm: scheme === 'dark' ? theme.darkAlgorithm : theme.defaultAlgorithm,
     token: {
@@ -287,9 +323,9 @@ export function createAntdTheme(name: ThemeName): ThemeConfig {
       controlHeight: metrics.control.height,
       controlHeightSM: metrics.control.heightSM,
       controlHeightLG: metrics.control.heightLG,
-      borderRadius: metrics.radius.md,
-      borderRadiusSM: metrics.radius.sm,
-      borderRadiusLG: metrics.radius.lg,
+      borderRadius: radius.md,
+      borderRadiusSM: radius.sm,
+      borderRadiusLG: radius.lg,
     },
   }
 }

@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, onScopeDispose, ref, watchEffect } from 'vue'
-import { createAntdTheme, themes, type ThemeName, type ThemePreference } from '../styles/theme'
+import { createAntdTheme, themeRadius, themes, type ThemeName, type ThemePreference } from '../styles/theme'
 
 const storageKey = 'drama-workbench.theme'
 
@@ -47,6 +47,7 @@ export const useAppearanceStore = defineStore('appearance', () => {
     root.dataset.theme = resolved.value
     root.style.colorScheme = scheme
     for (const [property, color] of Object.entries(palette)) root.style.setProperty(property, color)
+    for (const [size, pixels] of Object.entries(themeRadius(resolved.value))) root.style.setProperty('--radius-' + size, pixels + 'px')
   }, { flush: 'sync' })
 
   return { preference, resolved, antdTheme, setPreference }

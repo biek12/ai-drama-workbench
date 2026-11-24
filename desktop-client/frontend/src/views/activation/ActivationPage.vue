@@ -157,7 +157,8 @@ function enterPreview(): void {
   min-height: 100%;
   place-items: center;
   padding: 64px 24px 24px;
-  background: var(--paper);
+  background-color: var(--paper);
+  background-image: var(--page-glow, none);
 
   /* 工位台面上方一道墨色压顶，暗示机身质感 */
   position: relative;

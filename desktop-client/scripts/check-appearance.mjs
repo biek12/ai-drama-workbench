@@ -218,16 +218,25 @@ async function checkClient(client, url, desktop) {
   assert.ok(await client.evaluate('document.querySelector(".sidebar-help").firstElementChild.matches(".appearance-picker")'), '主题入口位于设置与支持列表最上方')
   const light = await checkPalette(client, 'light', desktop, false)
   const backgrounds = new Set([light.paper])
-  for (const name of ['mist', 'pine', 'midnight', 'violet', 'warm']) {
+  for (const name of ['mist', 'pine', 'midnight', 'violet', 'warm', 'glow']) {
     await chooseTheme(client, name)
     const state = await checkPalette(client, name, desktop, false)
     assert.ok(!backgrounds.has(state.paper), name + ' 配色需要独立的页面背景')
     backgrounds.add(state.paper)
   }
+  const glowHome = await client.evaluate('(() => { const styles = (selector) => getComputedStyle(document.querySelector(selector)); ' +
+    'return { background: styles(".page-content").backgroundImage, overview: styles(".overview-card.panel-signal").backgroundImage, ' +
+    'radius: styles(".overview-card").borderTopLeftRadius, button: styles(".header-actions a.ant-btn").borderTopLeftRadius }; })()')
+  assert.match(glowHome.background, /radial-gradient/, '柔光页面有渐变')
+  assert.match(glowHome.overview, /radial-gradient/, '柔光概览卡有渐变')
+  assert.equal(glowHome.radius, '22px', '柔光概览卡圆角')
+  assert.equal(glowHome.button, '999px', '柔光胶囊按钮')
   await chooseTheme(client, 'dark')
   const dark = await checkPalette(client, 'dark', desktop, false)
   assert.notEqual(dark.paper, light.paper)
   assert.notEqual(dark.thumb, light.thumb)
+  assert.equal(await client.evaluate('getComputedStyle(document.querySelector(".page-content")).backgroundImage'), 'none')
+  assert.equal(await client.evaluate('getComputedStyle(document.documentElement).getPropertyValue("--radius-lg").trim()'), '10px')
   if (desktop) assert.notEqual(dark.chrome, light.chrome)
 
   await client.click(textElement('a.sidebar-link', '剧目管理'))
@@ -239,19 +248,20 @@ async function checkClient(client, url, desktop) {
   await checkPalette(client, 'dark', desktop, true)
 
   const finalWidth = await checkRail(client)
-  await chooseTheme(client, 'warm')
-  const warm = await checkPalette(client, 'warm', desktop, true)
-  assert.notEqual(warm.paper, light.paper)
+  await chooseTheme(client, 'glow')
+  const glow = await checkPalette(client, 'glow', desktop, true)
+  assert.notEqual(glow.paper, light.paper)
+  assert.match(await client.evaluate('getComputedStyle(document.querySelector(".story-workbench")).backgroundImage'), /radial-gradient/)
   await client.click(textElement('.workbench-nav button', '角色一致性'))
   await client.click(textElement('button', '添加角色'))
   await client.wait('Boolean(document.querySelector(".ant-modal-content"))', '角色弹窗')
-  assert.equal((await checkPalette(client, 'warm', desktop, true)).modal, warm.surface)
+  assert.equal((await checkPalette(client, 'glow', desktop, true)).modal, glow.surface)
   await client.click(textElement('.ant-modal-footer button', '取消'))
   await client.click(textElement('.workbench-nav button', '分镜演算台'))
 
   await client.command('Page.reload')
   await client.wait('Boolean(document.querySelector(".episode-nav button"))', '重载分镜')
-  await checkPalette(client, 'warm', desktop, true)
+  await checkPalette(client, 'glow', desktop, true)
   assert.equal(await client.evaluate('document.querySelector(".episode-rail").getBoundingClientRect().width'), finalWidth, '重载后恢复分集栏宽度')
 
   await chooseTheme(client, 'system')
@@ -260,19 +270,19 @@ async function checkClient(client, url, desktop) {
     await checkPalette(client, value, desktop, true)
   }
   if (desktop) {
-    await chooseTheme(client, 'violet')
-    await checkPalette(client, 'violet', true, true)
+    await chooseTheme(client, 'glow')
+    await checkPalette(client, 'glow', true, true)
   }
   assert.deepEqual(client.errors, [], '渲染进程异常')
-  console.log((desktop ? 'Electron 桌面端' : 'Chromium 浏览器') + '通过七套配色、弹窗、滚动条、分隔线、持久化和跟随系统检查。')
+  console.log((desktop ? 'Electron 桌面端' : 'Chromium 浏览器') + '通过八套配色、弹窗、滚动条、分隔线、持久化和跟随系统检查。')
 }
 
 async function checkAfterRestart(client) {
-  await client.wait('document.documentElement?.dataset.theme === "violet" && Boolean(document.querySelector(".titlebar")) && Boolean(document.querySelector(".appearance-picker"))',
-    '完整重启后自动加载此前保存的暮紫主题')
+  await client.wait('document.documentElement?.dataset.theme === "glow" && Boolean(document.querySelector(".titlebar")) && Boolean(document.querySelector(".appearance-picker"))',
+    '完整重启后自动加载此前保存的柔光主题')
   const label = await client.evaluate('document.querySelector(".appearance-picker")?.getAttribute("aria-label")')
-  assert.equal(label, '切换主题，当前暮紫')
-  console.log('Electron 退出并重新启动后恢复暮紫主题。')
+  assert.equal(label, '切换主题，当前柔光')
+  console.log('Electron 退出并重新启动后恢复柔光主题。')
 }
 
 async function stop(child, client) {

@@ -29,6 +29,14 @@
   --card-shadow: 0 1px 2px rgb(0 0 0 / 8%);
 }
 
+:root[data-theme='glow'] {
+  --page-glow:
+    radial-gradient(ellipse at 14% 2%, rgb(183 208 255 / 38%), transparent 47%),
+    radial-gradient(ellipse at 87% 0%, rgb(250 194 202 / 34%), transparent 42%),
+    radial-gradient(ellipse at 84% 78%, rgb(223 234 176 / 23%), transparent 42%);
+  --card-shadow: 0 5px 18px rgb(44 55 75 / 7%);
+}
+
 html, body {
   background: var(--paper);
 }

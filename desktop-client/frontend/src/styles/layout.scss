@@ -28,7 +28,8 @@ body {
   min-height: 0;
   overflow: auto;
   padding: 24px 32px 40px;
-  background: var(--paper);
+  background-color: var(--paper);
+  background-image: var(--page-glow, none);
 }
 
 .content-width {
@@ -143,6 +144,26 @@ body {
 .ant-card {
   border-color: var(--line);
   box-shadow: var(--card-shadow);
+}
+
+:root[data-theme='glow'] {
+  .ant-btn:not(.ant-btn-icon-only),
+  .sidebar-link,
+  .appearance-picker {
+    border-radius: 999px;
+  }
+
+  .overview-card {
+    border-radius: var(--radius-lg);
+  }
+
+  .overview-card.panel-signal {
+    background-image: radial-gradient(ellipse at 92% 0%, #e3efac 0%, #f7f9eb 54%, transparent 84%);
+  }
+
+  .overview-card.panel-amber {
+    background-image: radial-gradient(ellipse at 92% 0%, #f6d8c1 0%, #fcf0e9 54%, transparent 84%);
+  }
 }
 
 .ant-card-head-title {

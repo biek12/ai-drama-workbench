@@ -487,7 +487,7 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.story-workbench { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; background: var(--paper); color: var(--ink-900); font-size: 13px; }
+.story-workbench { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; background-color: var(--paper); background-image: var(--page-glow, none); color: var(--ink-900); font-size: 13px; }
 .workbench-nav, .workbench-toolbar { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); padding-inline: var(--sp-6); border-bottom: 1px solid var(--line); background: var(--surface); }
 .workbench-nav { min-height: 48px; }
 .workbench-nav nav { display: flex; flex-wrap: wrap; gap: var(--sp-3); }
