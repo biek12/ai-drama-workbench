@@ -63,6 +63,25 @@ export function getLibraryDrama(id: string): { directory: string; drama: Library
   return row ? { directory: row.directory, drama: readDrama(row) } : null
 }
 
-export function saveLibraryTitle(id: string, outputTitle: string): boolean {
-  return database().prepare('UPDATE drama_library SET output_title = ? WHERE id = ? AND present = 1').run(outputTitle, id).changes > 0
+export function saveLibraryTitle(id: string, outputTitle: string, remember = false): boolean {
+  const db = database()
+  const update = db.prepare('UPDATE drama_library SET output_title = ? WHERE id = ? AND present = 1')
+  if (!remember) return update.run(outputTitle, id).changes > 0
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const prior = db.prepare('SELECT output_title FROM drama_library WHERE id = ? AND present = 1').get(id)
+    if (typeof prior?.output_title === 'string') {
+      const save = db.prepare('INSERT OR IGNORE INTO drama_title_history (drama_id, title, saved_at) VALUES (?, ?, ?)')
+      const now = new Date().toISOString()
+      for (const title of new Set([prior.output_title.trim(), outputTitle.trim()])) {
+        if (title) save.run(id, title, now)
+      }
+      update.run(outputTitle, id)
+    }
+    db.exec('COMMIT')
+    return Boolean(prior)
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
 }

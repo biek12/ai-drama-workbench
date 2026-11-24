@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ArrowLeftOutlined, ArrowRightOutlined, PlayCircleOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { App } from 'ant-design-vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import type { MaterialContext, MaterialKind, MaterialPoster, MaterialRun, StoryboardEpisode } from '../../../../../shared/materials'
+import type { MaterialContext, MaterialKind, MaterialPoster, MaterialRun, NovelAttribution, OverviewVersion, OverviewVersionKind, StoryboardEpisode } from '../../../../../shared/materials'
 import { canRetryTranscode, productionStateColors, transcodeStateLabel, type DramaDetail } from '../../../../../shared/production'
 import { materialRequest } from '../../../api/materials'
 import { mediaRequest } from '../../../api/media'
@@ -15,11 +16,14 @@ import { ipcMode } from '../../../utils/ipcRenderer'
 import MaterialsDialog from '../MaterialsDialog.vue'
 import DraftPage from '../draft/DraftPage.vue'
 import DramaOverview from './DramaOverview.vue'
+import DramaNovelDialog from './DramaNovelDialog.vue'
+import DramaVersionDialog from './DramaVersionDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
 const production = useProductionStore()
 const pageLoading = useLoadingStore()
+const { message } = App.useApp()
 const isPreview = ipcMode === 'mock'
 const dramaId = String(route.params.dramaId)
 const detail = ref<DramaDetail | null>()
@@ -27,6 +31,8 @@ const context = ref<MaterialContext>()
 const materials = ref<MaterialRun[]>([])
 const storyboard = ref<StoryboardEpisode[]>([])
 const materialDialog = ref<MaterialKind | 'title' | 'tools'>()
+const versionDialog = ref<OverviewVersionKind>()
+const novelDialog = ref(false)
 const poster = ref<MaterialPoster | null>(null)
 const posterLoading = ref(false)
 const posterReload = ref(0)
@@ -40,6 +46,7 @@ const materialsError = ref('')
 const storyboardError = ref('')
 let timer: number | undefined
 let titleRevision = 0
+let overviewRevision = 0
 const posterVersion = computed(() => materials.value.find(({ kind, state }) => kind === 'poster' && state === 'done')?.id)
 
 const tab = computed(() => route.query.tab === 'draft' || route.query.tab === 'storyboard' ? route.query.tab : 'episodes')
@@ -107,6 +114,7 @@ async function refresh(showProgress = false): Promise<void> {
   loading.value = true
   const id = { dramaId }
   const initialTitleRevision = titleRevision
+  const initialOverviewRevision = overviewRevision
   try {
     const [result, summary, history, progress] = await Promise.allSettled([
       production.readDrama(dramaId),
@@ -125,7 +133,7 @@ async function refresh(showProgress = false): Promise<void> {
       }
     }
     error.value = result.status === 'rejected' ? errorMessage(result.reason) : ''
-    if (summary.status === 'fulfilled') context.value = summary.value
+    if (summary.status === 'fulfilled' && initialOverviewRevision === overviewRevision) context.value = summary.value
     if (history.status === 'fulfilled') materials.value = history.value
     materialsError.value = summary.status === 'rejected' ? errorMessage(summary.reason)
       : history.status === 'rejected' ? errorMessage(history.reason) : ''
@@ -161,6 +169,32 @@ function titleSelected(title: string) {
   if (!detail.value) return
   titleRevision += 1
   detail.value = { ...detail.value, drama: { ...detail.value.drama, outputTitle: title } }
+}
+
+function versionApplied(kind: OverviewVersionKind, version: OverviewVersion) {
+  if (kind === 'title') titleSelected(version.id === 'source' ? '' : version.label)
+  if (kind === 'poster') posterReload.value += 1
+  if (kind === 'synopsis' && context.value && version.text) {
+    overviewRevision += 1
+    context.value = { ...context.value, synopsis: { text: version.text, source: version.label, versionId: version.id } }
+  }
+}
+
+function novelSaved(novel?: NovelAttribution) {
+  overviewRevision += 1
+  if (context.value) context.value = { ...context.value, novel }
+}
+
+async function openDirectory() {
+  try { await materialRequest('controller/materials/openDramaDirectory', { dramaId }) }
+  catch (cause) { void message.error(errorMessage(cause)) }
+}
+
+async function copyDirectory(path: string) {
+  try {
+    await navigator.clipboard.writeText(path)
+    void message.success('已复制素材目录')
+  } catch (cause) { void message.error(errorMessage(cause)) }
 }
 
 async function changeTab(key: string | number) {
@@ -244,7 +278,8 @@ onUnmounted(() => window.clearInterval(timer))
     <a-empty v-else-if="detail === null" description="找不到这条剧目记录" />
     <template v-else-if="detail">
       <DramaOverview :detail="detail" :context="context" :runs="materials" :poster="poster" :poster-loading="posterLoading"
-        @generate="materialDialog = $event" @open="openMaterial" @reveal="reveal" />
+        @generate="materialDialog = $event" @open="openMaterial" @reveal="reveal" @versions="versionDialog = $event"
+        @novel="novelDialog = true" @open-directory="openDirectory" @copy-directory="copyDirectory" />
       <a-alert v-if="materialsError" show-icon type="warning" :message="materialsError" />
       <a-tabs :active-key="tab" class="detail-tabs" @change="changeTab">
         <a-tab-pane key="episodes" tab="剧集">
@@ -327,6 +362,10 @@ onUnmounted(() => window.clearInterval(timer))
   </div>
   <MaterialsDialog v-if="materialDialog && detail" :dramas="[detail.drama]"
     :initial-kind="materialDialog === 'tools' ? undefined : materialDialog" @title-selected="titleSelected" @close="closeMaterials" />
+  <DramaVersionDialog v-if="versionDialog && detail" :drama="detail.drama" :kind="versionDialog"
+    @applied="versionApplied" @close="versionDialog = undefined" />
+  <DramaNovelDialog v-if="novelDialog" :drama-id="dramaId" :novel="context?.novel"
+    @saved="novelSaved" @close="novelDialog = false" />
   <a-modal :open="!!video" :title="video?.episode" :width="840" :footer="null" destroy-on-close @cancel="video = undefined">
     <a-alert v-if="video?.error" type="warning" show-icon :message="video.error" />
     <video v-else-if="video?.url" :src="video.url" class="episode-video" controls autoplay playsinline

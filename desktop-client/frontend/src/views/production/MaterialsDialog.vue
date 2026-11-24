@@ -101,7 +101,7 @@ async function chooseTitle(row: Row, title: string): Promise<void> {
   row.busy = true
   row.error = ''
   try {
-    if (!await production.setOutputTitle(row, title)) {
+    if (!await production.setOutputTitle(row, title, true)) {
       row.error = production.error || '新剧名保存失败，请重试'
       return
     }
@@ -163,6 +163,7 @@ async function refreshPending(row: Row): Promise<void> {
         <p class="materials-hint">使用参考海报或成片截帧，有清晰正面单人脸时效果更好。费用从 AI 余额扣除。</p>
       </template>
       <p v-else class="materials-hint">开始生成将提交源简介文本，费用从 AI 余额扣除。</p>
+      <p v-if="initialKind === 'poster' || initialKind === 'synopsis'" class="materials-hint">生成完成后，可在剧目概览的「历史」中选用版本。</p>
       <a-alert v-if="isPreview" show-icon type="info" message="浏览器演示用示例成片。桌面版会读取本机文件并保存产物。" />
       <div v-for="row in rows" :key="row.id" class="materials-row">
         <a-space class="materials-row-heading" wrap>

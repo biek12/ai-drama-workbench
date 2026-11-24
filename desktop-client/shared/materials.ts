@@ -34,13 +34,33 @@ export interface MaterialContext {
   title: string
   outputs: MaterialOutput[]
   standaloneOutput?: MaterialOutput
-  synopsis?: { text: string; source: string }
+  synopsis?: { text: string; source: string; versionId?: string }
   qualifications?: string[]
+  novel?: NovelAttribution
 }
 
 export interface MaterialPoster {
   image: string
   source: string
+  versionId?: string
+}
+
+export type OverviewVersionKind = 'title' | 'synopsis' | 'poster'
+export interface OverviewVersion {
+  id: string
+  label: string
+  createdAt?: string
+  text?: string
+}
+export interface OverviewVersions {
+  current?: string
+  items: OverviewVersion[]
+}
+export interface NovelAttribution {
+  title: string
+  author?: string
+  evidence?: string
+  notes?: string
 }
 
 export interface MaterialRequest {
@@ -127,7 +147,13 @@ export interface MaterialRun {
 
 export interface MaterialOperations {
   'controller/materials/inspect': [{ dramaId: string }, MaterialContext]
-  'controller/materials/previewPoster': [{ dramaId: string }, MaterialPoster | null]
+  'controller/materials/previewPoster': [{ dramaId: string; versionId?: string }, MaterialPoster | null]
+  'controller/materials/overviewVersions': [{ dramaId: string; kind: OverviewVersionKind }, OverviewVersions]
+  'controller/materials/selectOverviewVersion': [{ dramaId: string; kind: 'synopsis' | 'poster'; versionId: string }, true]
+  'controller/materials/analyzeNovel': [{ dramaId: string }, NovelAttribution[]]
+  'controller/materials/saveNovel': [{ dramaId: string; novel: NovelAttribution | null }, true]
+  'controller/materials/searchNovel': [{ dramaId: string; clues?: string }, true]
+  'controller/materials/openDramaDirectory': [{ dramaId: string }, true]
   'controller/materials/list': [{ dramaId: string; scope?: 'storyboard' }, MaterialRun[]]
   'controller/materials/start': [MaterialRequest, MaterialRun]
   'controller/materials/check': [{ id: string }, MaterialRun]

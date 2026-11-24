@@ -198,7 +198,7 @@ export function registerMediaIpc(window: BrowserWindow, preview: (file: string) 
     if (typeof input?.id !== 'string' || typeof input.outputTitle !== 'string' || input.outputTitle.length > 120) {
       throw new Error('请检查新剧名格式，最多 120 个字符')
     }
-    if (!saveLibraryTitle(input.id, input.outputTitle)) throw new Error('剧目已移出工作目录，请重新扫描')
+    if (!saveLibraryTitle(input.id, input.outputTitle, input.remember === true)) throw new Error('剧目已移出工作目录，请重新扫描')
     return true
   })
   handle('controller/media/pickWorkDirectory', async () => {

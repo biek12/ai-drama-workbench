@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const require = createRequire(import.meta.url)
@@ -27,6 +28,7 @@ const frontend = path.join(fixture, 'public', 'dist')
 const profile = path.join(temp, 'profile')
 const documents = path.join(temp, 'documents')
 const desktopBinary = require('electron')
+const runFile = promisify(execFile)
 
 async function waitFor(read, label) {
   const deadline = Date.now() + 12_000
@@ -130,11 +132,60 @@ async function configureDesktop(client) {
     writeFile(path.join(episodes, '用于验证超长分集名称是否会使列表横向溢出的剧目-第' + (index + 1) + '集.mp4'), 'fixture')))
   await cp(path.join(root, 'public/images/logo.png'), path.join(episodes, '海报.png'))
   await writeFile(path.join(episodes, '简介.txt'), '久别重逢的几位故友沿着旧街寻找一封迟到的信。')
+  await writeFile(path.join(episodes, '原著.txt'), '本剧改编自小说《旧街来信》\n原著作者：李青')
   const directories = JSON.stringify({ workDir, outputDir, draftDir })
   const result = await client.evaluate('(async () => { const {invoke} = window.electron.ipcRenderer; ' +
     'const current = await invoke("controller/settings/get"); if (current.error) return current; ' +
     'return invoke("controller/settings/update", { expectedRevision: current.data.revision, values: {...current.data.values, ...' + directories + '} }); })()')
   assert.equal(result.error, undefined, JSON.stringify(result.error))
+}
+
+async function checkOverviewHistory(client) {
+  const dramaId = await client.evaluate('location.hash.split("/")[3]')
+  assert.ok(dramaId, '获取桌面测试剧目标识')
+  const artifact = path.join(temp, 'overview-versions')
+  await mkdir(artifact)
+  await cp(path.join(root, 'public/images/logo-32.png'), path.join(artifact, '海报.png'))
+  await writeFile(path.join(artifact, '简介.txt'), '生成版本的简介，用于检查恢复旧版。')
+  const runs = [['poster', ['海报.png']], ['synopsis', ['简介.txt']], ['title', undefined, ['旧街重逢']]]
+    .map(([kind, files, titles]) => ({ id: 'appearance-history-' + kind, dramaId, kind, mode: 'ai', state: 'done',
+      createdAt: new Date().toISOString(), files, titles, directory: artifact }))
+  await runFile(desktopBinary, ['-e', `
+    const { DatabaseSync } = require('node:sqlite')
+    const store = new DatabaseSync(process.argv[1])
+    store.exec('PRAGMA busy_timeout = 3000')
+    const insert = store.prepare('INSERT INTO material_run (id, drama_id, created_at, state_json) VALUES (?, ?, ?, ?)')
+    for (const run of JSON.parse(process.argv[2])) insert.run(run.id, run.dramaId, run.createdAt, JSON.stringify({ run }))
+    store.close()
+  `, path.join(profile, 'workbench-data', 'settings.sqlite'), JSON.stringify(runs)], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true,
+  })
+
+  await client.click(textElement('.detail-navigation button', '刷新状态'))
+  const visibleTitles = 'Array.from(document.querySelectorAll(".ant-modal-title")).filter(title => title.getClientRects().length)'
+  const modal = (title) => visibleTitles + '.some(heading => heading.textContent.trim() === ' + JSON.stringify(title) +
+    ' && !heading.closest(".ant-modal").getAnimations().length)'
+  const close = () => client.wait(visibleTitles + '.length === 0', '弹窗关闭')
+  await client.wait('document.querySelector(".synopsis-text")?.textContent.includes("生成版本")', '读取最新生成简介')
+  await client.wait('document.querySelector(".poster-frame img")?.naturalWidth === 32', '读取最新生成海报')
+  for (const [kind, option] of [['剧名', '旧街重逢'], ['简介', '源素材简介'], ['海报', '源素材海报']]) {
+    await client.click(element('.overview button[aria-label="' + kind + '历史"]'))
+    await client.wait(modal(kind + '历史'), kind + '历史弹窗')
+    await client.click('Array.from(document.querySelectorAll(".version-option")).find(el => el.firstElementChild.textContent === ' + JSON.stringify(option) + ')')
+    await client.click(textElement('.ant-modal-footer button:not(:disabled)', '使用此版本'))
+    await close()
+  }
+  await client.click(textElement('.overview-resources button', '分析原小说'))
+  await client.wait(modal('原小说资料'), '打开原小说资料')
+  await client.wait('document.querySelector(".novel-match")?.textContent.includes("旧街来信")', '从本机署名资料识别原小说候选')
+  await client.click(textElement('.novel-match button', '填入核对'))
+  await client.click(textElement('.ant-modal-footer button:not(:disabled)', '确认并保存'))
+  await close()
+  await client.command('Page.reload')
+  await client.wait('document.querySelector(".overview h1")?.textContent === "旧街重逢" && ' +
+    'document.querySelector(".synopsis-text")?.textContent.includes("迟到的信") && ' +
+    'document.querySelector(".poster-frame img")?.naturalWidth === 200 && ' +
+    'document.querySelector(".overview-resources")?.textContent.includes("《旧街来信》")', '重新加载后保留选中的剧名、简介、海报和原著')
 }
 
 async function chooseTheme(client, name) {
@@ -309,9 +360,10 @@ async function checkClient(client, url, desktop) {
     wideLibrary.width < wideLibrary.available * 0.8 && wideLibrary.groups === 3,
     '大屏列表按区域比例收放，并用三列展示分集')
   await client.command('Emulation.clearDeviceMetricsOverride')
-  await client.wait(episodeCount + ' === 8', '恢复窗口大小后分集布局还原')
+  await client.wait('innerWidth !== 2560 && ' + episodeCount + ' === 8', '恢复窗口大小后分集布局还原')
   await client.click(element('.library-table tbody .library-drama'))
-  const details = 'Array.from(document.querySelectorAll(".ant-table a")).filter(e => e.textContent.trim() === "详情")[' + (desktop ? 0 : 1) + ']'
+  await client.wait('document.querySelector(".library-drama")?.getAttribute("aria-expanded") === "false"', '关闭展开的分集行')
+  const details = 'Array.from(document.querySelectorAll(".library-table .ant-table-row a")).filter(e => e.textContent.trim() === "详情")[' + (desktop ? 0 : 1) + ']'
   await client.click(details)
   await client.wait('Boolean(document.querySelector(".overview-heading h1"))', '详情概览和剧名')
   await client.command('Emulation.setDeviceMetricsOverride', { width: 2560, height: 1400, deviceScaleFactor: 1, mobile: false })
@@ -323,6 +375,7 @@ async function checkClient(client, url, desktop) {
   if (desktop) {
     await client.wait('document.querySelector(".poster-frame img")?.naturalWidth > 0', 'Electron 读取本机海报')
     await client.wait('document.querySelector(".synopsis-text")?.textContent.includes("迟到的信")', 'Electron 读取本机简介')
+    await checkOverviewHistory(client)
   } else {
     const dialogReady = '(() => { const modal = document.querySelector(".materials-dialog")?.closest(".ant-modal"); ' +
       'return Boolean(modal?.getClientRects().length) && !modal.getAnimations().length && !/-(?:appear|enter|leave)\\b/.test(modal.className); })()'
@@ -362,6 +415,7 @@ async function checkClient(client, url, desktop) {
   await client.wait('Boolean(document.querySelector(".ant-modal-content"))', '角色弹窗')
   assert.equal((await checkPalette(client, 'glow', desktop, true)).modal, glow.surface)
   await client.click(textElement('.ant-modal-footer button', '取消'))
+  await client.wait('Array.from(document.querySelectorAll(".ant-modal-wrap")).every(el => !el.getClientRects().length)', '角色弹窗关闭')
   await client.click(textElement('.workbench-nav button', '分镜演算台'))
 
   await client.command('Page.reload')

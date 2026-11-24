@@ -1,8 +1,11 @@
-import type { MaterialContext, MaterialPoster, MaterialRequest, MaterialRun, StoryboardEpisode, StoryboardProject, StoryboardShot } from '../../../shared/materials'
+import type { MaterialContext, MaterialPoster, MaterialRequest, MaterialRun, NovelAttribution, OverviewVersions, OverviewVersionKind, StoryboardEpisode, StoryboardProject, StoryboardShot } from '../../../shared/materials'
 import { exampleTitles } from '../demo/production'
 import { previewDrama } from './workbench'
 
 const runs: MaterialRun[] = []
+const versionText = new Map<string, string>()
+const novels = new Map<string, NovelAttribution>()
+const selections = new Map<string, string>()
 const storyProgress: StoryboardEpisode[] = [
   { outputId: 'preview-demo-drama-1', episode: '第01集.mp4', state: 'done', runId: 'preview-storyboard' },
 ]
@@ -13,33 +16,37 @@ const files = {
   poster: ['海报.png'],
   image_effects: ['图像特效.png'],
 } as const
+const storyText = '几位多年未见的朋友在旧街重逢，一封迟到的信让他们重新面对当年的约定。'
 
 export function previewMaterialContext(dramaId: string): MaterialContext {
   const detail = previewDrama({ id: dramaId })
   if (!detail) throw new Error('找不到演示剧目')
   const { drama, outputs } = detail
   const directory = 'D:\\演示素材\\转码成片'
-  const generated = runs.some((run) => run.dramaId === dramaId && run.kind === 'synopsis')
+  const versions = previewOverviewVersions(dramaId, 'synopsis')
+  const synopsis = versions.items.find(({ id }) => versions.current === id)
   return {
     dramaId, title: drama.outputTitle.trim() || drama.name,
     outputs: outputs.map(({ id, name, episodes }) => ({ id, name, directory: directory + '\\' + name, episodes: episodes.map(({ name }) => name) })),
     standaloneOutput: { id: 'preview-materials', name: '制作材料', directory, episodes: [] },
-    synopsis: generated ? { text: `《${drama.outputTitle.trim() || drama.name}》讲述一次久别重逢如何打破平静，让几位故友重新面对当年的选择。`, source: '演示生成简介' }
-      : dramaId === 'demo-drama-1' ? { text: '几位多年未见的朋友在旧街重逢，一封迟到的信让他们重新面对当年的约定。', source: '演示剧情简介' } : undefined,
+    synopsis: synopsis?.text ? { text: synopsis.text, source: synopsis.label, versionId: synopsis.id } : undefined,
+    novel: novels.get(dramaId),
     qualifications: [],
   }
 }
 
-export function previewMaterialPoster(dramaId: string): MaterialPoster | null {
-  if (!runs.some((run) => run.dramaId === dramaId && run.kind === 'poster')) return null
-  const { title } = previewMaterialContext(dramaId)
+export function previewMaterialPoster(dramaId: string, versionId?: string): MaterialPoster | null {
+  const versions = previewOverviewVersions(dramaId, 'poster')
+  const id = versionId ?? versions.current
+  if (!id || !versions.items.some((item) => item.id === id)) return null
+  const title = versionText.get(id) ?? previewMaterialContext(dramaId).title
   const canvas = document.createElement('canvas')
   canvas.width = 360
   canvas.height = 540
   const context = canvas.getContext('2d')
   if (!context) return null
   const gradient = context.createLinearGradient(0, 0, 360, 540)
-  gradient.addColorStop(0, '#28346c')
+  gradient.addColorStop(0, parseInt(id.charAt(0), 16) % 2 ? '#28346c' : '#365c59')
   gradient.addColorStop(1, '#825683')
   context.fillStyle = gradient
   context.fillRect(0, 0, 360, 540)
@@ -49,7 +56,39 @@ export function previewMaterialPoster(dramaId: string): MaterialPoster | null {
   context.fillText(title, 180, 260, 310)
   context.font = '15px sans-serif'
   context.fillText('演示海报', 180, 470)
-  return { image: canvas.toDataURL(), source: '演示海报' }
+  return { image: canvas.toDataURL(), source: '演示海报', versionId: id }
+}
+
+export function previewOverviewVersions(dramaId: string, kind: OverviewVersionKind): OverviewVersions {
+  const drama = previewDrama({ id: dramaId })?.drama
+  if (!drama) throw new Error('找不到演示剧目')
+  const history = runs.filter((run) => run.dramaId === dramaId && run.kind === kind)
+  if (kind === 'title') {
+    const saved = drama.outputTitle.trim()
+    const titles = new Set([saved, ...history.flatMap((run) => run.titles ?? [])].filter((title) => title && title !== drama.name))
+    return {
+      current: saved && saved !== drama.name ? 'title:' + saved : 'source',
+      items: [{ id: 'source', label: drama.name }, ...Array.from(titles, (title) => ({ id: 'title:' + title, label: title }))],
+    }
+  }
+  const items = history.map(({ id, createdAt }) => ({
+    id, createdAt, label: kind === 'poster' ? '生成的海报' : '生成的简介',
+    text: kind === 'synopsis' ? versionText.get(id) : undefined,
+  }))
+  const original = kind === 'synopsis' && dramaId === 'demo-drama-1' ? [{ id: 'source', label: '源素材简介', text: storyText }] : []
+  return { items: [...items, ...original], current: selections.get(dramaId + ':' + kind) ?? items[0]?.id ?? original[0]?.id }
+}
+
+export function selectPreviewOverviewVersion(dramaId: string, kind: 'synopsis' | 'poster', versionId: string): true {
+  if (!previewOverviewVersions(dramaId, kind).items.some(({ id }) => id === versionId)) throw new Error('找不到此版本')
+  selections.set(dramaId + ':' + kind, versionId)
+  return true
+}
+
+export function savePreviewNovel(dramaId: string, novel: NovelAttribution | null): true {
+  if (novel) novels.set(dramaId, novel)
+  else novels.delete(dramaId)
+  return true
 }
 
 export function previewMaterialRuns(dramaId: string, scope?: 'storyboard'): MaterialRun[] {
@@ -69,6 +108,12 @@ export function startPreviewMaterial(input: MaterialRequest): MaterialRun {
     message: '演示产物清单',
   }
   runs.unshift(run)
+  const drama = previewDrama({ id: input.dramaId })?.drama
+  const title = drama?.outputTitle || drama?.name || '短剧'
+  if (input.kind === 'poster') versionText.set(run.id, title)
+  if (input.kind === 'synopsis') {
+    versionText.set(run.id, `《${title}》讲述一次久别重逢如何打破平静，让几位故友重新面对当年的选择。`)
+  }
   if (input.kind === 'storyboard' && input.episode && input.outputId) {
     storyProgress.unshift({ outputId: input.outputId, episode: input.episode, runId: run.id, state: 'done' })
   }

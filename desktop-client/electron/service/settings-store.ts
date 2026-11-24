@@ -61,6 +61,18 @@ export function database(): DatabaseSync {
         state_json TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS material_run_drama ON material_run(drama_id, created_at);
+      CREATE TABLE IF NOT EXISTS drama_overview (
+        drama_id TEXT PRIMARY KEY,
+        poster_version TEXT,
+        synopsis_version TEXT,
+        novel TEXT
+      );
+      CREATE TABLE IF NOT EXISTS drama_title_history (
+        drama_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        saved_at TEXT NOT NULL,
+        PRIMARY KEY (drama_id, title)
+      );
       CREATE TABLE IF NOT EXISTS storyboard_project (
         drama_id TEXT PRIMARY KEY,
         revision INTEGER NOT NULL,

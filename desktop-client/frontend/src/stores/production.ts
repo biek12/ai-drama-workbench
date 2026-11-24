@@ -74,11 +74,11 @@ export const useProductionStore = defineStore('production', () => {
     }
   }
 
-  function setOutputTitle(drama: Pick<LibraryDrama, 'id' | 'name'>, outputTitle: string): Promise<boolean> {
+  function setOutputTitle(drama: Pick<LibraryDrama, 'id' | 'name'>, outputTitle: string, remember = false): Promise<boolean> {
     outputTitles.value.set(drama.name, outputTitle)
     const revision = request
     const write = (titleWrites.get(drama.id) ?? Promise.resolve()).then(async () => {
-      await mediaRequest('controller/media/saveDramaTitle', { id: drama.id, outputTitle })
+      await mediaRequest('controller/media/saveDramaTitle', { id: drama.id, outputTitle, remember })
       return true
     }).catch((cause: unknown) => {
       if (revision === request) error.value = '新剧名保存失败：' + errorMessage(cause)

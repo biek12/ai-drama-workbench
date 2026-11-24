@@ -6,8 +6,8 @@ import {
   previewDefaultDirectories, previewDrama, previewLibrary, previewPreferences, previewProductionRuns, previewReportProfile,
   savePreviewPreferences, savePreviewReportProfile, savePreviewTitle,
 } from './workbench'
-import { previewMaterialContext, previewMaterialPoster, previewMaterialRuns, previewStoryboard, previewStoryboardProgress, previewStoryboardProject,
-  savePreviewStoryboardProject, startPreviewMaterial, updatePreviewMaterial } from './materials'
+import { previewMaterialContext, previewMaterialPoster, previewMaterialRuns, previewOverviewVersions, previewStoryboard, previewStoryboardProgress, previewStoryboardProject,
+  savePreviewNovel, savePreviewStoryboardProject, selectPreviewOverviewVersion, startPreviewMaterial, updatePreviewMaterial } from './materials'
 
 const wrap = (data: unknown) => ({ request_id: 'preview-workbench', data })
 
@@ -38,7 +38,25 @@ const handlers = new Map<string, (input: unknown) => unknown>([
   ['controller/media/previewEpisode', () => { throw new Error('请在桌面版播放本机转码成片') }],
   ['controller/media/saveDramaTitle', (input) => wrap(savePreviewTitle(input as MediaOperations['controller/media/saveDramaTitle'][0]))],
   ['controller/materials/inspect', (input) => wrap(previewMaterialContext((input as { dramaId: string }).dramaId))],
-  ['controller/materials/previewPoster', (input) => wrap(previewMaterialPoster((input as { dramaId: string }).dramaId))],
+  ['controller/materials/previewPoster', (input) => {
+    const { dramaId, versionId } = input as MaterialOperations['controller/materials/previewPoster'][0]
+    return wrap(previewMaterialPoster(dramaId, versionId))
+  }],
+  ['controller/materials/overviewVersions', (input) => {
+    const { dramaId, kind } = input as MaterialOperations['controller/materials/overviewVersions'][0]
+    return wrap(previewOverviewVersions(dramaId, kind))
+  }],
+  ['controller/materials/selectOverviewVersion', (input) => {
+    const { dramaId, kind, versionId } = input as MaterialOperations['controller/materials/selectOverviewVersion'][0]
+    return wrap(selectPreviewOverviewVersion(dramaId, kind, versionId))
+  }],
+  ['controller/materials/analyzeNovel', () => wrap([])],
+  ['controller/materials/saveNovel', (input) => {
+    const { dramaId, novel } = input as MaterialOperations['controller/materials/saveNovel'][0]
+    return wrap(savePreviewNovel(dramaId, novel))
+  }],
+  ['controller/materials/searchNovel', () => { throw new Error('请在桌面版打开原著搜索') }],
+  ['controller/materials/openDramaDirectory', () => { throw new Error('请在桌面版打开本机素材目录') }],
   ['controller/materials/list', (input) => {
     const { dramaId, scope } = input as MaterialOperations['controller/materials/list'][0]
     return wrap(previewMaterialRuns(dramaId, scope))

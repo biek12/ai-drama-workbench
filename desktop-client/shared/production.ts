@@ -150,7 +150,7 @@ export interface MediaOperations {
   'controller/media/pickWorkDirectory': [undefined, DramaLibrary | null]
   'controller/media/getDrama': [{ id: string }, DramaDetail | null]
   'controller/media/previewEpisode': [OutputEpisodeSelection, string]
-  'controller/media/saveDramaTitle': [{ id: string; outputTitle: string }, true]
+  'controller/media/saveDramaTitle': [{ id: string; outputTitle: string; remember?: boolean }, true]
   'controller/jianying/findInputs': [undefined, DraftDrama[]]
   'controller/jianying/getTarget': [undefined, DraftTarget]
   'controller/jianying/rescanTarget': [undefined, DraftTarget]

@@ -4,7 +4,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { ipcMain, shell } from 'electron'
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
-import { imageEffectTemplates, materialLabels, type MaterialContext, type MaterialOperations, type MaterialPoster, type MaterialRequest, type MaterialRun,
+import { imageEffectTemplates, materialLabels, type MaterialContext, type MaterialOperations, type MaterialRequest, type MaterialRun,
   type StoryboardEpisode, type StoryboardProject, type StoryboardShot, type StoryboardStill } from '../../shared/materials'
 import type { OutputEpisodeSelection } from '../../shared/production'
 import type { IPCResult } from '../../shared/settings'
@@ -18,6 +18,10 @@ import {
 } from './material-media'
 import { costFiles, storyboardFiles, type MaterialFile, type ShotAnalysis } from './material-render'
 import { createMaterialQuote, discardMaterialQuote, readMaterialJob, submitMaterialQuote, type MaterialAsset, type MaterialQuote } from './material-cloud'
+import {
+  analyzeOriginalNovel, listOverviewVersions, parseSynopsis, readNovel, readOverviewPoster,
+  readOverviewSynopsis, saveNovel, saveOverviewVersion, type OverviewSource,
+} from './material-overview'
 
 interface StoredRun {
   run: MaterialRun
@@ -123,29 +127,16 @@ async function qualificationFiles(source?: string): Promise<string[]> {
     .sort((a, b) => a.localeCompare(b, 'zh-CN'))
 }
 
-function recentCompletedMaterials(dramaId: string, kind: 'poster' | 'synopsis'): MaterialRun[] {
-  return database().prepare(`
-    SELECT json_extract(state_json, '$.run') AS run_json FROM material_run
-    WHERE drama_id = ? AND json_extract(state_json, '$.run.kind') = ?
-      AND json_extract(state_json, '$.run.state') = 'done'
-    ORDER BY created_at DESC, rowid DESC LIMIT 8
-  `).all(dramaId, kind).map((row) => JSON.parse(String(row.run_json)) as MaterialRun)
-}
-
-async function generatedSynopsis(id: string) {
-  for (const run of recentCompletedMaterials(id, 'synopsis')) {
-    if (!run.directory) continue
-    const text = await readMaterialFile(path.join(run.directory, '简介.txt'), 65536).then(parseSynopsis).catch(() => undefined)
-    if (text) return { text, source: '已生成简介' }
-  }
-  return null
+async function overviewSource(id: string): Promise<OverviewSource> {
+  const { entry, source, outputs } = await dramaInputs(id)
+  return { id, name: entry.drama.name, outputTitle: entry.drama.outputTitle, source, output: outputs.at(-1)?.directory }
 }
 
 async function inspect(id: string): Promise<MaterialContext> {
   const { entry, source, title, outputs, standaloneOutput } = await dramaInputs(id)
-  const synopsis = await generatedSynopsis(id) ?? (source ? await findSynopsis(source, entry.drama.name) : null)
+  const synopsis = await readOverviewSynopsis({ id, name: entry.drama.name, outputTitle: entry.drama.outputTitle, source })
   return {
-    dramaId: id, title, standaloneOutput,
+    dramaId: id, title, standaloneOutput, novel: readNovel(id),
     synopsis: synopsis ?? undefined, qualifications: await qualificationFiles(source),
     outputs: outputs.map((item) => ({
       id: item.id, name: item.name, directory: item.directory, episodes: item.episodes.map(({ name }) => name),
@@ -153,31 +144,13 @@ async function inspect(id: string): Promise<MaterialContext> {
   }
 }
 
-async function previewPoster(id: string): Promise<MaterialPoster | null> {
-  const { source, outputs } = await dramaInputs(id)
-  async function readPoster(file: string, origin: string): Promise<MaterialPoster | null> {
-    try {
-      const bytes = await readMaterialFile(file, 16 * 1024 * 1024)
-      return { image: 'data:image/png;base64,' + normalizeImage(bytes, 640).toString('base64'), source: origin }
-    } catch {
-      return null
-    }
-  }
-  for (const run of recentCompletedMaterials(id, 'poster')) {
-    const name = run.files?.find((file) => path.basename(file) === file && /(?:海报|poster)\.(?:png|jpe?g|webp)$/i.test(file))
-    if (!name || !run.directory) continue
-    const poster = await readPoster(path.join(run.directory, name), '已生成海报')
-    if (poster) return poster
-  }
-  for (const directory of new Set([source, outputs.at(-1)?.directory])) {
-    if (!directory) continue
-    const reference = await findPosterReference(directory)
-    if (!reference) continue
-    const poster = await readPoster(reference, directory === source ? '源素材海报' : '成片海报')
-    if (poster) return poster
-  }
-  return null
+function novelContext(id: string, text?: string) {
+  const novel = readNovel(id)
+  if (!novel) return text ?? ''
+  const reference = '已确认的原著：' + novel.title + (novel.author ? '，作者：' + novel.author : '')
+  return [reference, novel.notes && '已确认的原著剧情资料：' + novel.notes, text].filter(Boolean).join('\n\n')
 }
+
 
 interface StoryboardRecord {
   run: MaterialRun
@@ -333,15 +306,6 @@ function synopsisFiles(title: string, synopsis: string): MaterialFile[] {
   ]
 }
 
-function parseSynopsis(bytes: Buffer): string {
-  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim()
-  const result: unknown = text.startsWith('{') ? (JSON.parse(text) as { intro?: unknown; synopsis?: unknown }) : text
-  const synopsis = typeof result === 'string' ? result : result && typeof result === 'object'
-    ? ('intro' in result ? result.intro : 'synopsis' in result ? result.synopsis : undefined) : undefined
-  if (typeof synopsis !== 'string' || !synopsis.trim() || synopsis.length > 4000) throw new Error('云端简介内容无效')
-  return synopsis.trim()
-}
-
 function parseTitleChoices(bytes: Buffer): string[] {
   const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
   const titles = value && typeof value === 'object' && 'titles' in value ? value.titles : undefined
@@ -466,10 +430,11 @@ async function start(input: MaterialRequest): Promise<MaterialRun> {
     if (input.kind === 'title') {
       const { entry, source } = await dramaSource(input.dramaId)
       const originalTitle = [...entry.drama.name].slice(0, 120).join('')
-      const synopsis = source ? await findSynopsis(source, entry.drama.name) : null
-      const assets: MaterialAsset[] = synopsis ? [{ bytes: Buffer.from(synopsis.text), purpose: 'source_text', mime: 'text/plain' }] : []
+      const synopsis = await readOverviewSynopsis({ id: input.dramaId, name: entry.drama.name, outputTitle: entry.drama.outputTitle, source })
+      const text = novelContext(input.dramaId, synopsis?.text)
+      const assets: MaterialAsset[] = text ? [{ bytes: Buffer.from(text), purpose: 'source_text', mime: 'text/plain' }] : []
       record.title = originalTitle
-      record.source = synopsis?.source ?? '原剧名'
+      record.source = [synopsis?.source, readNovel(input.dramaId) && '已确认原著'].filter(Boolean).join('、') || '原剧名'
       const quote = await createMaterialQuote('title', originalTitle, 1, assets, { original_title: originalTitle })
       steps.push({ id: randomUUID(), quote })
       record.run.amount = quote.amount
@@ -495,14 +460,16 @@ async function start(input: MaterialRequest): Promise<MaterialRun> {
       return await publish(record, output.directory, files.map((file) => ({ ...file, name: safeFileTitle(title) + '-' + file.name })))
     }
     const original = source && (input.kind === 'synopsis' || input.kind === 'poster') ? await findSynopsis(source, entry.drama.name) : null
-    const sourceText = input.kind === 'poster' ? await generatedSynopsis(input.dramaId) ?? original
-      : input.kind === 'synopsis' ? original ?? await generatedSynopsis(input.dramaId) : null
+    const selected = input.kind === 'poster' || input.kind === 'synopsis'
+      ? await readOverviewSynopsis({ id: input.dramaId, name: entry.drama.name, outputTitle: entry.drama.outputTitle, source }) : null
+    const sourceText = input.kind === 'poster' ? selected ?? original : original ?? selected
     const synopsis = sourceText?.text ?? ''
     if (input.kind === 'synopsis') {
-      if (!sourceText) throw new Error('未找到可用的剧情材料，请在源剧目录添加简介.txt 或剧情简介.txt')
-      record.source = sourceText.source
+      const novel = readNovel(input.dramaId)
+      if (!sourceText && !novel?.notes) throw new Error('请在素材目录添加简介.txt，或在原小说资料中填写已核对的剧情参考')
+      record.source = [sourceText?.source, novel && '已确认原著'].filter(Boolean).join('、')
       const quote = await createMaterialQuote('synopsis', title, 1, [{
-        bytes: Buffer.from(synopsis), purpose: 'source_text', mime: 'text/plain',
+        bytes: Buffer.from(novelContext(input.dramaId, synopsis)), purpose: 'source_text', mime: 'text/plain',
       }], { drama_name: [...title].slice(0, 120).join(''), old_name: [...entry.drama.name].slice(0, 120).join(''),
         instruction: '从提供的剧情改写约 100 字以内的简介。返回 UTF-8 文本或 JSON intro。' })
       steps.push({ id: randomUUID(), quote })
@@ -712,7 +679,36 @@ export function registerMaterialsIpc(window: BrowserWindow, preview: (file: stri
     channels.push(channel)
   }
   handle('controller/materials/inspect', ({ dramaId }) => inspect(dramaId))
-  handle('controller/materials/previewPoster', ({ dramaId }) => previewPoster(dramaId))
+  handle('controller/materials/previewPoster', async ({ dramaId, versionId }) => readOverviewPoster(await overviewSource(dramaId), versionId))
+  handle('controller/materials/overviewVersions', async ({ dramaId, kind }) => listOverviewVersions(await overviewSource(dramaId), kind))
+  handle('controller/materials/selectOverviewVersion', async ({ dramaId, kind, versionId }) => {
+    if (kind !== 'poster' && kind !== 'synopsis') throw new Error('版本类型无效')
+    if (typeof versionId !== 'string' || !versionId) throw new Error('版本标识无效')
+    const source = await overviewSource(dramaId)
+    const available = kind === 'poster' ? await readOverviewPoster(source, versionId)
+      : (await listOverviewVersions(source, kind)).items.some(({ id }) => id === versionId)
+    if (!available) throw new Error('该版本已移动或不可读取')
+    return saveOverviewVersion(dramaId, kind, versionId)
+  })
+  handle('controller/materials/analyzeNovel', async ({ dramaId }) => analyzeOriginalNovel((await dramaSource(dramaId)).source))
+  handle('controller/materials/saveNovel', async ({ dramaId, novel }) => {
+    await dramaSource(dramaId)
+    return saveNovel(dramaId, novel)
+  })
+  handle('controller/materials/searchNovel', async ({ dramaId, clues }): Promise<true> => {
+    const { entry } = await dramaSource(dramaId)
+    const url = new URL('https://www.baidu.com/s')
+    const keywords = typeof clues === 'string' ? clues.trim().slice(0, 120) : ''
+    url.searchParams.set('wd', [entry.drama.name, keywords, '短剧 改编 原著小说'].filter(Boolean).join(' '))
+    await shell.openExternal(url.href)
+    return true
+  })
+  handle('controller/materials/openDramaDirectory', async ({ dramaId }): Promise<true> => {
+    const { source } = await dramaSource(dramaId)
+    if (!source || !(await lstat(source)).isDirectory()) throw new Error('素材目录无法打开，请检查是否已移动')
+    if (await shell.openPath(source)) throw new Error('无法打开素材目录')
+    return true
+  })
   handle('controller/materials/list', ({ dramaId, scope }) => listRuns(dramaId, scope))
   handle('controller/materials/start', start)
   handle('controller/materials/check', ({ id }) => checkRun(id))
