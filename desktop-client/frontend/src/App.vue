@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
+import { computed } from 'vue'
+import { useRoute } from 'vue-router'
 import { useAppearanceStore } from './stores/appearance'
 import { useLoadingStore } from './stores/loading'
 import { metrics } from './styles/theme'
@@ -9,6 +11,8 @@ import { RouteName } from './router/names'
 
 const appearance = useAppearanceStore()
 const loading = useLoadingStore()
+const route = useRoute()
+const standaloneTitlebar = computed(() => isEE && route.name === RouteName.activation)
 </script>
 
 <template>
@@ -16,10 +20,12 @@ const loading = useLoadingStore()
     <a-app>
       <div
         class="app-shell"
-        :style="{ '--titlebar-height': isEE ? metrics.titleBarHeight + 'px' : '0px' }"
-        :class="{ 'app-shell--desktop': isEE }"
+        :style="{
+          '--standalone-titlebar-height': standaloneTitlebar ? metrics.titleBarHeight + 'px' : '0px',
+          '--loading-offset': isEE && !standaloneTitlebar ? 'var(--desktop-header-height)' : 'var(--standalone-titlebar-height)',
+        }"
       >
-        <DesktopTitleBar v-if="isEE" />
+        <DesktopTitleBar v-if="standaloneTitlebar" />
         <Transition name="loading-line">
           <div v-show="loading.busy" class="app-loading" role="progressbar" aria-label="正在加载"><span /></div>
         </Transition>
@@ -51,7 +57,7 @@ const loading = useLoadingStore()
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
-  height: calc(100vh - var(--titlebar-height));
+  height: calc(100vh - var(--standalone-titlebar-height));
 }
 
 .app-route {
@@ -82,7 +88,7 @@ const loading = useLoadingStore()
 
 .app-loading {
   position: absolute;
-  inset: var(--titlebar-height) 0 auto;
+  inset: var(--loading-offset) 0 auto;
   z-index: 5;
   height: 3px;
   overflow: hidden;

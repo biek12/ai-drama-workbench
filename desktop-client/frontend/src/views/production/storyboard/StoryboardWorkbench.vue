@@ -14,10 +14,11 @@ import { mediaRequest } from '../../../api/media'
 import { errorMessage } from '../../../api/settings'
 import RouteButton from '../../../components/RouteButton.vue'
 import AppearancePicker from '../../../components/AppearancePicker.vue'
+import DesktopTitleBar from '../../../components/DesktopTitleBar.vue'
 import { RouteName } from '../../../router/names'
 import { useLoadingStore } from '../../../stores/loading'
 import { useProductionStore } from '../../../stores/production'
-import { ipcMode } from '../../../utils/ipcRenderer'
+import { ipcMode, isEE } from '../../../utils/ipcRenderer'
 import StoryboardShotCard from './StoryboardShotCard.vue'
 import { useEpisodeRail } from './useEpisodeRail'
 
@@ -352,17 +353,18 @@ onUnmounted(() => {
 <template>
     <div class="story-workbench">
       <header class="storyboard-header">
-        <div class="workbench-nav">
-          <nav aria-label="演算台导航">
+        <div class="workbench-nav" :class="{ 'workbench-nav--desktop window-header': isEE }">
+          <nav aria-label="演算台导航" class="window-interactive">
             <button v-for="item in navigation" :key="item.key" type="button" :aria-current="section === item.key ? 'page' : undefined"
               @click="section = item.key">{{ item.label }}</button>
           </nav>
-          <a-space wrap>
+          <a-space wrap class="workbench-nav-actions window-interactive">
             <AppearancePicker />
             <RouteButton :to="{ name: RouteName.dramaDetail, params: { dramaId }, query: { tab: 'storyboard' } }" size="small">
               <ArrowLeftOutlined /> 返回剧目详情
             </RouteButton>
           </a-space>
+          <DesktopTitleBar v-if="isEE" integrated />
         </div>
         <div class="workbench-toolbar">
           <div class="workbench-title">
@@ -508,10 +510,12 @@ onUnmounted(() => {
 
 <style scoped>
 .story-workbench { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; background: var(--paper); color: var(--ink-900); font-size: 13px; }
-.storyboard-header { flex: 0 0 auto; padding: 0 var(--sp-5) var(--sp-3); border-block-end: 1px solid var(--line); background: var(--surface); }
+.storyboard-header { --header-inset: var(--sp-5); flex: 0 0 auto; padding: 0 var(--header-inset) var(--sp-3); border-block-end: 1px solid var(--line); background: var(--surface); }
 .workbench-nav, .workbench-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); }
 .workbench-nav { background: var(--surface); }
 .workbench-nav { min-height: 48px; }
+.workbench-nav--desktop { height: var(--desktop-header-height); min-height: 0; flex-wrap: nowrap; margin-inline: calc(-1 * var(--header-inset)); padding-inline-start: var(--header-inset); }
+.workbench-nav--desktop .workbench-nav-actions { margin-inline-start: auto; }
 .workbench-nav nav { display: flex; flex-wrap: wrap; gap: var(--sp-3); }
 .workbench-nav nav button { position: relative; padding: var(--sp-3) var(--sp-2); background: transparent; border: 0; color: var(--ink-500); font: inherit; cursor: pointer; transition: color 180ms ease, background-color 180ms ease; }
 .workbench-nav nav button::after { content: ''; position: absolute; inset: auto var(--sp-2) 2px; height: 2px; border-radius: 999px; background: var(--loading-color, var(--signal)); transform: scaleX(0); transition: transform 220ms var(--motion-ease); }
@@ -568,7 +572,7 @@ onUnmounted(() => {
 .task-info span { color: var(--ink-500); font-size: 12px; }
 .preview-video { width: 100%; max-height: 68vh; background: var(--media-background); }
 @media (max-width: 760px) {
-  .storyboard-header { padding-inline: var(--sp-3); }
+  .storyboard-header { --header-inset: var(--sp-3); }
   .shot-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, min(200px, 35%)) minmax(0, 1fr); margin-inline: var(--sp-3); }
   .episode-rail { border-bottom: 1px solid var(--line); }
   .episode-divider { display: none; }

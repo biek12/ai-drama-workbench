@@ -148,6 +148,7 @@ async function chooseTheme(client, name) {
 
 async function checkPalette(client, name, desktop, storyboard) {
   await client.wait('document.documentElement.dataset.theme === ' + JSON.stringify(name), name + ' 主题应用')
+  await client.mouse('mouseMoved', 4, 90)
   const snapshot = '(() => { ' +
     'const colors = getComputedStyle(document.documentElement); const token = (name) => { const node = document.createElement("i"); ' +
     'node.style.color = colors.getPropertyValue(name); document.body.append(node); const color = getComputedStyle(node).color; node.remove(); return color; }; ' +
@@ -170,7 +171,7 @@ async function checkPalette(client, name, desktop, storyboard) {
   assert.equal(state.width, 'thin', name + ' 滚动条宽度')
   assert.match(state.scrollbar, new RegExp('^' + state.thumb.replace(/[()]/g, '\\$&') + ' rgba\\(0, 0, 0, 0\\)$'), name + ' 滚动条颜色')
   assert.equal(state.scheme, ['dark', 'midnight', 'violet'].includes(name) ? 'dark' : 'light', name + ' 原生控件配色')
-  if (desktop) assert.equal(state.titlebar, name === 'glow' ? canvas(state) : state.chrome, name + ' Electron 标题栏')
+  if (desktop) assert.equal(state.titlebar, 'rgba(0, 0, 0, 0)', name + ' Electron 窗口按钮背景跟随顶栏')
   if (storyboard && state.modal) assert.equal(state.modal, state.surface, name + ' 弹窗')
   return state
 }
@@ -222,6 +223,15 @@ async function checkClient(client, url, desktop) {
   }
 
   await client.wait('Boolean(document.querySelector(".page-content .page-heading"))', '工作台首页')
+  await client.wait('document.querySelector(".brand-icon")?.naturalWidth > 0', '工作台图标')
+  if (desktop) {
+    assert.ok(await client.evaluate('(() => { const header = document.querySelector(".workbench-header"); ' +
+      'const bounds = header.getBoundingClientRect(); return bounds.top === 0 && bounds.height >= 56 ' +
+      '&& header.contains(document.querySelector(".titlebar .is-close")) ' +
+      '&& header.contains(document.querySelector(".breadcrumb")); })()'), '品牌、面包屑和窗口操作共用顶部一行')
+    await client.click(element('.titlebar .is-close'))
+    await client.click(textElement('.ant-modal button', '取消'))
+  }
   assert.ok(await client.evaluate('document.querySelector(".sidebar-help").firstElementChild.matches(".appearance-picker")'), '主题入口位于设置与支持列表最上方')
   const light = await checkPalette(client, 'light', desktop, false)
   const backgrounds = new Set([light.paper])

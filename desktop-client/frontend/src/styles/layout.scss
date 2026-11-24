@@ -15,9 +15,20 @@ body {
 
 /* 无框窗口下由 App.vue 的 app-shell 统一分配高度，这里只占满父容器 */
 .workbench.ant-layout {
-  height: 100%;
+  flex: 1;
+  min-height: 0;
   overflow: hidden;
   background: var(--content-canvas, var(--paper));
+}
+
+.window-header {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.window-header .window-interactive {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 
 .workbench-main.ant-layout {
@@ -246,7 +257,7 @@ body {
 
   .overview-card.panel-strip::before { display: none; }
 
-  .workbench-main:has(.page-heading) .header-title-main { display: none; }
+  .workbench-shell:has(.page-heading) .header-title-main { display: none; }
 
   .ant-table-wrapper .ant-table-thead > tr > th,
   .ant-table-wrapper .ant-table .ant-table-tbody > tr:last-child > td {

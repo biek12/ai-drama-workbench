@@ -18,6 +18,9 @@ import {
 import { windowApi } from '../api/window'
 import { useProductionStore } from '../stores/production'
 import { metrics } from '../styles/theme'
+import workbenchIcon from '../assets/workbench-icon.svg'
+
+defineProps<{ integrated?: boolean }>()
 
 const production = useProductionStore()
 const { modal } = App.useApp()
@@ -109,8 +112,10 @@ onBeforeUnmount(() => offMaximized?.())
 <template>
   <div
     class="titlebar"
+    :class="{ 'titlebar--integrated': integrated }"
     :style="{ '--titlebar-height': metrics.titleBarHeight + 'px' }"
   >
+    <img v-if="!integrated" class="titlebar-icon" :src="workbenchIcon" alt="" />
     <div class="titlebar-controls">
       <button
         type="button"
@@ -180,6 +185,29 @@ onBeforeUnmount(() => offMaximized?.())
   /* 整条标题栏都可拖拽（含中间空白区）；仅右侧按钮区排除 */
   -webkit-app-region: drag;
   app-region: drag;
+}
+
+.titlebar-icon {
+  width: 20px;
+  height: 20px;
+  margin-inline: 16px auto;
+}
+
+.titlebar--integrated {
+  flex: 0 0 auto;
+  height: 100%;
+  background: transparent;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+
+  .titlebar-button {
+    color: var(--ink-500);
+
+    &:hover {
+      background: var(--surface-alt);
+      color: var(--ink-900);
+    }
+  }
 }
 
 .titlebar-controls {

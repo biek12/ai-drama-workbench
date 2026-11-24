@@ -16,11 +16,13 @@ import { useLicenseStore } from '../stores/license'
 import { useRoute, useRouter } from 'vue-router'
 import RouteButton from '../components/RouteButton.vue'
 import AppearancePicker from '../components/AppearancePicker.vue'
+import DesktopTitleBar from '../components/DesktopTitleBar.vue'
+import workbenchIcon from '../assets/workbench-icon.svg'
 import { RouteName } from '../router/names'
 import { usePreviewStore } from '../stores/preview'
 import { useProductionStore } from '../stores/production'
 import { metrics } from '../styles/theme'
-import { ipcMode } from '../utils/ipcRenderer.js'
+import { ipcMode, isEE } from '../utils/ipcRenderer.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -117,65 +119,19 @@ watch(() => auth.active, (active) => {
 </script>
 
 <template>
-  <a-layout class="workbench" :style="{ '--workbench-header-height': metrics.headerHeight + 'px' }">
-    <a-layout-sider :width="metrics.sidebarWidth" class="sidebar">
+  <div class="workbench-shell" :style="{ '--sidebar-width': metrics.sidebarWidth + 'px', '--workbench-header-height': metrics.headerHeight + 'px' }">
+    <header class="workbench-header" :class="{ 'window-header': isEE }">
       <div class="brand">
-        <VideoCameraOutlined aria-hidden="true" />
+        <img class="brand-icon" :src="workbenchIcon" alt="" />
         <span class="brand-text">
           <strong>短剧制作工作台</strong>
           <small>POST / WORKSPACE</small>
         </span>
         <span class="brand-rec" aria-hidden="true"></span>
       </div>
-      <nav class="sidebar-nav" aria-label="工作台导航">
-        <RouterLink
-          v-if="canProduce"
-          :to="{ name: RouteName.home }"
-          class="sidebar-link"
-          :class="{ 'is-selected': route.meta.section === 'home' }"
-        >
-          <HomeOutlined aria-hidden="true" />
-          首页
-        </RouterLink>
-        <section v-if="canViewTasks" class="sidebar-group" aria-labelledby="production-nav-heading">
-          <h2 id="production-nav-heading">制作中心</h2>
-          <RouterLink
-            v-for="item in productionNavigation.filter((entry) => entry.section === 'tasks' || canProduce)"
-            :key="item.section"
-            :to="{ name: item.name }"
-            class="sidebar-link"
-            :class="{ 'is-selected': route.meta.section === item.section }"
-          >
-            <component :is="item.icon" aria-hidden="true" />
-            {{ item.label }}
-          </RouterLink>
-        </section>
-      </nav>
-      <nav class="sidebar-help" aria-label="设置与支持">
-        <AppearancePicker sidebar />
-        <RouterLink
-          :to="{ name: RouteName.settingsPaths }"
-          class="sidebar-link"
-          :class="{ 'is-selected': route.meta.section === 'settings' }"
-        >
-          <SettingOutlined aria-hidden="true" />
-          设置
-        </RouterLink>
-        <RouterLink
-          :to="{ name: RouteName.feedbackList }"
-          class="sidebar-link"
-          :class="{ 'is-selected': route.meta.section === 'feedback' }"
-        >
-          <CustomerServiceOutlined aria-hidden="true" />
-          帮助与反馈
-        </RouterLink>
-      </nav>
-    </a-layout-sider>
-
-    <a-layout class="workbench-main">
-      <a-layout-header class="workbench-header">
+      <div class="header-content">
         <div class="header-title">
-          <span class="header-title-main">{{ route.meta.title }}</span>
+          <span v-if="!isEE" class="header-title-main">{{ route.meta.title }}</span>
           <nav class="breadcrumb" aria-label="当前位置">
             <template v-for="(part, index) in breadcrumb" :key="part">
               <span v-if="index > 0" class="breadcrumb-sep">/</span>
@@ -183,7 +139,7 @@ watch(() => auth.active, (active) => {
             </template>
           </nav>
         </div>
-        <a-space :size="10" class="header-actions">
+        <a-space :size="10" class="header-actions window-interactive">
           <a-tag v-if="preview.active && route.meta.section !== 'settings'" color="processing">
             <span class="status-dot"></span>{{ ipcMode === 'mock' ? 'Web Mock' : '原型预览' }}
           </a-tag>
@@ -196,23 +152,81 @@ watch(() => auth.active, (active) => {
             {{ preview.active ? '退出预览' : auth.authorization ? '退出授权' : '返回激活页' }}
           </a-button>
         </a-space>
-      </a-layout-header>
-      <a-layout-content class="page-content">
-        <div class="content-width">
-          <RouterView v-slot="{ Component }">
-            <Transition name="page" mode="out-in">
-              <div :key="pageKey" :class="{ 'workbench-bounded-view': boundedView }">
-                <component :is="Component" />
-              </div>
-            </Transition>
-          </RouterView>
-        </div>
-      </a-layout-content>
+      </div>
+      <DesktopTitleBar v-if="isEE" integrated />
+    </header>
+
+    <a-layout class="workbench">
+      <a-layout-sider :width="metrics.sidebarWidth" class="sidebar">
+        <nav class="sidebar-nav" aria-label="工作台导航">
+          <RouterLink
+            v-if="canProduce"
+            :to="{ name: RouteName.home }"
+            class="sidebar-link"
+            :class="{ 'is-selected': route.meta.section === 'home' }"
+          >
+            <HomeOutlined aria-hidden="true" />
+            首页
+          </RouterLink>
+          <section v-if="canViewTasks" class="sidebar-group" aria-labelledby="production-nav-heading">
+            <h2 id="production-nav-heading">制作中心</h2>
+            <RouterLink
+              v-for="item in productionNavigation.filter((entry) => entry.section === 'tasks' || canProduce)"
+              :key="item.section"
+              :to="{ name: item.name }"
+              class="sidebar-link"
+              :class="{ 'is-selected': route.meta.section === item.section }"
+            >
+              <component :is="item.icon" aria-hidden="true" />
+              {{ item.label }}
+            </RouterLink>
+          </section>
+        </nav>
+        <nav class="sidebar-help" aria-label="设置与支持">
+          <AppearancePicker sidebar />
+          <RouterLink
+            :to="{ name: RouteName.settingsPaths }"
+            class="sidebar-link"
+            :class="{ 'is-selected': route.meta.section === 'settings' }"
+          >
+            <SettingOutlined aria-hidden="true" />
+            设置
+          </RouterLink>
+          <RouterLink
+            :to="{ name: RouteName.feedbackList }"
+            class="sidebar-link"
+            :class="{ 'is-selected': route.meta.section === 'feedback' }"
+          >
+            <CustomerServiceOutlined aria-hidden="true" />
+            帮助与反馈
+          </RouterLink>
+        </nav>
+      </a-layout-sider>
+
+      <a-layout class="workbench-main">
+        <a-layout-content class="page-content">
+          <div class="content-width">
+            <RouterView v-slot="{ Component }">
+              <Transition name="page" mode="out-in">
+                <div :key="pageKey" :class="{ 'workbench-bounded-view': boundedView }">
+                  <component :is="Component" />
+                </div>
+              </Transition>
+            </RouterView>
+          </div>
+        </a-layout-content>
+      </a-layout>
     </a-layout>
-  </a-layout>
+  </div>
 </template>
 
 <style scoped lang="scss">
+.workbench-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
 .workbench > .sidebar {
   background: var(--chrome-canvas, var(--chrome));
 
@@ -288,14 +302,15 @@ watch(() => auth.active, (active) => {
   display: flex;
   align-items: center;
   gap: 9px;
-  min-height: var(--workbench-header-height);
+  flex: 0 0 var(--sidebar-width);
   padding-inline: 20px;
+  background: var(--chrome-canvas, var(--chrome));
   white-space: nowrap;
 
-  > .anticon {
+  .brand-icon {
     flex: 0 0 auto;
-    font-size: 22px;
-    color: var(--chrome-accent);
+    width: 28px;
+    height: 28px;
   }
 
   .brand-text {
@@ -347,16 +362,28 @@ watch(() => auth.active, (active) => {
   border-top: var(--sidebar-footer-divider, 1px solid var(--chrome-line));
 }
 
-.workbench-main > .workbench-header {
+.workbench-header {
+  display: flex;
+  flex: 0 0 auto;
+  block-size: var(--workbench-header-height);
+  background: var(--content-canvas, var(--paper));
+  line-height: normal;
+
+  &.window-header { block-size: var(--desktop-header-height); }
+}
+
+.header-content {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex: 0 0 var(--workbench-header-height);
-  height: var(--workbench-header-height);
+  flex: 1;
+  min-width: 0;
   gap: var(--sp-4);
   padding-inline: var(--sp-6);
-  background: var(--content-canvas, var(--paper));
-  line-height: normal;
+}
+
+.window-header .header-content {
+  padding-inline-end: var(--sp-3);
 }
 
 .header-actions {
@@ -400,6 +427,7 @@ watch(() => auth.active, (active) => {
   font-size: 12px;
   color: var(--ink-400);
   white-space: nowrap;
+  overflow: hidden;
 
   .breadcrumb-sep {
     color: var(--line-strong);
@@ -408,6 +436,8 @@ watch(() => auth.active, (active) => {
   .is-current {
     color: var(--ink-500);
     font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 </style>
