@@ -1,100 +1,197 @@
 <script setup lang="ts">
-import { FileProtectOutlined, FileTextOutlined, PictureOutlined, FundOutlined } from '@ant-design/icons-vue'
+import { FileProtectOutlined, FolderOpenOutlined, FundOutlined, PictureOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { computed } from 'vue'
-import { materialLabels, type MaterialContext, type MaterialKind, type MaterialRun } from '../../../../../shared/materials'
+import type { MaterialContext, MaterialKind, MaterialPoster, MaterialRun } from '../../../../../shared/materials'
 import type { DramaDetail } from '../../../../../shared/production'
 
-const props = defineProps<{ detail: DramaDetail; context?: MaterialContext; runs: MaterialRun[] }>()
-const emit = defineEmits<{ generate: [kind: MaterialKind]; open: [id: string]; reveal: [name: string] }>()
-const kinds = [
-  { kind: 'synopsis', icon: FileTextOutlined },
-  { kind: 'cost', icon: FundOutlined },
-  { kind: 'poster', icon: PictureOutlined },
-] as const
-const materials = computed(() => kinds.map(({ kind, icon }) => {
-  const records = props.runs.filter((run) => run.kind === kind)
-  const result = records.find((run) => run.state === 'done' && run.files?.length)
-  const status = records.find((run) => run.state === 'working') ? 'working' : result ? 'done'
-    : kind === 'synopsis' && props.context?.synopsis ? 'source' : records[0]?.state
-  return { kind, icon, result, status }
-}))
+const props = defineProps<{
+  detail: DramaDetail
+  context?: MaterialContext
+  runs: MaterialRun[]
+  poster?: MaterialPoster | null
+  posterLoading: boolean
+}>()
+const emit = defineEmits<{ generate: [kind: MaterialKind | 'title']; open: [id: string]; reveal: [name: string] }>()
 const source = computed(() => props.detail.drama)
+const title = computed(() => source.value.outputTitle.trim() || source.value.name)
 const readable = computed(() => source.value.available && !source.value.error
   ? source.value.episodes.filter(({ bytes }) => bytes !== null).length : 0)
 const directory = computed(() => props.detail.directory.replace(/[\\/]$/, '') + (props.detail.directory.includes('\\') ? '\\' : '/') + source.value.name)
+const cost = computed(() => props.runs.find((run) => run.kind === 'cost' && run.state === 'done' && run.files?.length))
+const posterGenerated = computed(() => props.runs.some((run) => run.kind === 'poster' && run.state === 'done'))
+
+function generating(kind: MaterialKind | 'title') {
+  return props.runs.some((run) => run.kind === kind && run.state === 'working')
+}
 </script>
 
 <template>
-  <section class="overview" aria-label="剧目概况">
-    <div class="overview-copy">
-      <h2>剧目概况</h2>
-      <dl>
-        <div><dt>原剧名</dt><dd>{{ source.name }}</dd></div>
-        <div><dt>新剧名</dt><dd>{{ source.outputTitle.trim() || '未填写' }}</dd></div>
-        <div><dt>源素材</dt><dd>{{ source.available ? source.error || `${readable} / ${source.episodes.length} 集可读取` : '目录不可用' }}</dd></div>
-        <div><dt>素材目录</dt><dd :title="directory">{{ directory }}</dd></div>
-      </dl>
-      <details v-if="context?.synopsis" class="synopsis">
-        <summary>剧情简介 <span>{{ context.synopsis.source }}</span></summary>
-        <p>{{ context.synopsis.text }}</p>
-      </details>
-    </div>
-    <div class="overview-materials">
-      <h2>制作材料</h2>
-      <div class="material-list">
-        <article v-for="item in materials" :key="item.kind" class="material">
-          <span class="material-symbol"><component :is="item.icon" aria-hidden="true" /></span>
-          <div class="material-copy">
-            <h3>{{ item.kind === 'cost' ? '财务成本报表' : materialLabels[item.kind] }}</h3>
-            <p v-if="item.status === 'working'">生成中</p>
-            <p v-else-if="item.result" class="success">已生成 · {{ item.result.files?.filter((file) => file !== '材料来源.json').length }} 个文件</p>
-            <p v-else>{{ item.status === 'source' ? '已有源简介' : item.status === 'failed' ? '上次生成失败' : '待生成' }}</p>
+  <section class="overview" aria-label="剧目概览">
+    <div class="overview-main">
+      <div class="overview-cover">
+        <div class="poster-frame" :class="{ 'poster-placeholder': !poster }" :aria-busy="posterLoading">
+          <img v-if="poster" :src="poster.image" :alt="title + '的海报'" :title="poster.source" />
+          <div v-else class="poster-empty">
+            <PictureOutlined aria-hidden="true" />
+            <span>{{ posterLoading ? '正在读取海报' : '暂无海报' }}</span>
           </div>
-          <div class="material-actions">
-            <a-button v-if="item.result" type="link" size="small" @click="emit('open', item.result.id)">打开成果目录</a-button>
-            <a-button v-else type="link" size="small" :disabled="item.status === 'working'" @click="emit('generate', item.kind)">
-              {{ item.status === 'failed' ? '重新生成' : '生成' + materialLabels[item.kind] }}
+        </div>
+        <a-button block @click="emit('generate', 'poster')">
+          <template #icon><ReloadOutlined /></template>
+          {{ generating('poster') ? '查看海报生成进度' : poster || posterGenerated ? '重新生成海报' : '生成海报' }}
+        </a-button>
+      </div>
+
+      <div class="overview-copy">
+        <header class="overview-heading">
+          <h1>{{ title }}</h1>
+          <a-button size="small" @click="emit('generate', 'title')">
+            <template #icon><ReloadOutlined /></template>
+            {{ generating('title') ? '查看剧名生成进度' : '重新生成剧名' }}
+          </a-button>
+        </header>
+        <p class="overview-meta">
+          <span>{{ source.episodes.length }} 集</span>
+          <span v-if="title !== source.name">原剧名 {{ source.name }}</span>
+          <span v-if="readable !== source.episodes.length || !source.available">{{ source.error || `可读取 ${readable} 集` }}</span>
+        </p>
+        <section class="synopsis">
+          <header>
+            <h2>剧情简介</h2>
+            <a-button type="link" size="small" @click="emit('generate', 'synopsis')">
+              {{ generating('synopsis') ? '查看简介生成进度' : context?.synopsis ? '重新生成简介' : '生成简介' }}
             </a-button>
-          </div>
-        </article>
-        <article class="material">
-          <span class="material-symbol"><FileProtectOutlined aria-hidden="true" /></span>
-          <div class="material-copy">
-            <h3>资质与授权</h3>
-            <p v-if="context?.qualifications?.length" class="success">已发现 {{ context.qualifications.length }} 个文件</p>
-            <p v-else>{{ context ? '可将资质文件放入素材目录' : '等待读取' }}</p>
-          </div>
-          <div v-if="context?.qualifications?.length" class="material-actions">
+          </header>
+          <p v-if="context?.synopsis" class="synopsis-text">{{ context.synopsis.text }}</p>
+          <p v-else class="overview-muted">暂无剧情简介</p>
+        </section>
+      </div>
+    </div>
+
+    <div class="overview-resources">
+      <div class="overview-resource">
+        <FundOutlined aria-hidden="true" />
+        <div>
+          <h2>财务成本报表</h2>
+          <a-button v-if="cost" type="link" size="small" @click="emit('open', cost.id)">打开成果目录</a-button>
+          <a-button v-else type="link" size="small" @click="emit('generate', 'cost')">
+            {{ generating('cost') ? '查看生成进度' : '生成成本图' }}
+          </a-button>
+        </div>
+      </div>
+      <div class="overview-resource">
+        <FileProtectOutlined aria-hidden="true" />
+        <div>
+          <h2>资质与授权</h2>
+          <div v-if="context?.qualifications?.length" class="qualifications">
             <a-button v-for="name in context.qualifications" :key="name" type="link" size="small" :title="name"
               @click="emit('reveal', name)">{{ name }}</a-button>
           </div>
-        </article>
+          <p v-else class="overview-muted">暂无资质文件</p>
+        </div>
+      </div>
+      <div class="overview-resource">
+        <FolderOpenOutlined aria-hidden="true" />
+        <div>
+          <h2>素材目录</h2>
+          <p class="overview-path overview-muted" :title="directory">{{ directory }}</p>
+        </div>
       </div>
     </div>
   </section>
 </template>
 
 <style scoped>
-.overview { display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); gap: var(--sp-5); padding: var(--sp-4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--card-shadow); }
-.overview-copy, .overview-materials { min-width: 0; padding: var(--sp-3) var(--sp-4); }
-.overview-copy { border-radius: var(--radius-md); background: var(--surface-alt); background-image: var(--overview-background, none); }
-h2 { margin: 0 0 var(--sp-3); color: var(--ink-900); font-size: 16px; }
-dl { display: grid; gap: var(--sp-3); margin: 0; }
-dl > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: var(--sp-2); }
-dt, .synopsis span { color: var(--ink-500); }
-dd { margin: 0; overflow-wrap: anywhere; }
-.synopsis { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line); }
-.synopsis summary { cursor: pointer; font-weight: 600; }
-.synopsis span { font-size: 12px; font-weight: 400; }
-.synopsis p { margin: var(--sp-2) 0 0; max-height: 200px; overflow: auto; white-space: pre-wrap; }
-.material { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) 0; }
-.material + .material { border-block-start: 1px solid var(--line); }
-.material-symbol { display: grid; flex: 0 0 28px; height: 28px; place-items: center; border-radius: var(--radius-sm); background: var(--surface-alt); color: var(--ink-700); }
-.material-copy { flex: 1; min-width: 0; }
-.material-actions { max-width: 42%; }
-.material h3 { margin: 0; font-size: 13px; font-weight: 650; }
-.material p { margin: 0; font-size: 12px; color: var(--ink-500); }
-.material .success { color: var(--monitor); }
-.material .ant-btn { display: block; max-width: 100%; padding-inline: 0; overflow: hidden; font-size: 12px; text-overflow: ellipsis; }
-@media (max-width: 940px) { .overview { grid-template-columns: 1fr; gap: var(--sp-2); } }
+.overview {
+  padding: clamp(16px, 2vw, 28px);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--card-shadow);
+}
+
+.overview-main {
+  display: grid;
+  grid-template-columns: clamp(152px, 15vw, 212px) minmax(0, 1fr);
+  gap: clamp(16px, 2.5vw, 36px);
+}
+
+.overview-cover { display: grid; align-content: start; gap: var(--sp-3); }
+.poster-frame {
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  background: var(--surface-alt);
+}
+.poster-frame img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.poster-placeholder { background-image: var(--overview-background, none); }
+.poster-empty { display: grid; place-content: center; justify-items: center; gap: var(--sp-2); height: 100%; color: var(--ink-500); }
+.poster-empty .anticon { font-size: 30px; color: var(--ink-400); }
+
+.overview-heading, .synopsis header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-3);
+}
+.overview-heading h1 {
+  margin: 0;
+  color: var(--ink-900);
+  font-size: clamp(23px, 2vw, 36px);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.overview-meta { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); margin: var(--sp-3) 0 var(--sp-6); color: var(--ink-500); }
+.synopsis h2 { margin: 0; font-size: 16px; }
+.synopsis p { margin: var(--sp-2) 0 0; }
+.synopsis-text {
+  max-inline-size: 66ch;
+  max-block-size: 16.5em;
+  overflow: auto;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.overview-resources {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: var(--sp-4);
+  margin-top: var(--sp-5);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--line);
+}
+.overview-resource { display: flex; gap: var(--sp-2); min-width: 0; align-items: baseline; }
+.overview-resource > .anticon { color: var(--ink-500); }
+.overview-resource > div { min-width: 0; }
+.overview-resource h2 { margin: 0 0 var(--sp-1); font-size: 13px; }
+.overview-muted { margin: 0; color: var(--ink-500); }
+.overview-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.overview-resource :deep(.ant-btn) { padding-inline: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.qualifications { display: flex; flex-wrap: wrap; gap: 0 var(--sp-2); }
+
+@media (min-width: 1840px) {
+  .overview {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(200px, 24%);
+    align-items: start;
+    gap: var(--sp-6);
+  }
+
+  .overview-resources {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-6);
+    margin: 0;
+    padding: var(--sp-2) 0 0 var(--sp-4);
+    border-top: 0;
+    border-inline-start: 1px solid var(--line);
+  }
+}
+
+@media (max-width: 760px) {
+  .overview-main { grid-template-columns: 1fr; }
+  .overview-cover { width: min(100%, 180px); }
+}
 </style>

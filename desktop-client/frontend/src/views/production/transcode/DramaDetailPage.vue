@@ -1,13 +1,12 @@
 <script setup lang="ts">
-import { ArrowRightOutlined, PlayCircleOutlined, ReloadOutlined } from '@ant-design/icons-vue'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { ArrowLeftOutlined, ArrowRightOutlined, PlayCircleOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import type { MaterialContext, MaterialKind, MaterialRun, StoryboardEpisode } from '../../../../../shared/materials'
+import type { MaterialContext, MaterialKind, MaterialPoster, MaterialRun, StoryboardEpisode } from '../../../../../shared/materials'
 import { canRetryTranscode, productionStateColors, transcodeStateLabel, type DramaDetail } from '../../../../../shared/production'
 import { materialRequest } from '../../../api/materials'
 import { mediaRequest } from '../../../api/media'
 import { errorMessage } from '../../../api/settings'
-import PageHeading from '../../../components/PageHeading.vue'
 import RouteButton from '../../../components/RouteButton.vue'
 import { RouteName } from '../../../router/names'
 import { useLoadingStore } from '../../../stores/loading'
@@ -27,7 +26,10 @@ const detail = ref<DramaDetail | null>()
 const context = ref<MaterialContext>()
 const materials = ref<MaterialRun[]>([])
 const storyboard = ref<StoryboardEpisode[]>([])
-const materialDialog = ref<MaterialKind>()
+const materialDialog = ref<MaterialKind | 'title' | 'tools'>()
+const poster = ref<MaterialPoster | null>(null)
+const posterLoading = ref(false)
+const posterReload = ref(0)
 const outputSelection = ref('latest')
 const video = ref<{ episode: string; url?: string; error?: string }>()
 const loading = ref(false)
@@ -37,6 +39,8 @@ const actionError = ref('')
 const materialsError = ref('')
 const storyboardError = ref('')
 let timer: number | undefined
+let titleRevision = 0
+const posterVersion = computed(() => materials.value.find(({ kind, state }) => kind === 'poster' && state === 'done')?.id)
 
 const tab = computed(() => route.query.tab === 'draft' || route.query.tab === 'storyboard' ? route.query.tab : 'episodes')
 const transcodes = computed(() => production.runs.flatMap((run) => {
@@ -102,6 +106,7 @@ async function refresh(showProgress = false): Promise<void> {
   const finish = showProgress ? pageLoading.begin() : undefined
   loading.value = true
   const id = { dramaId }
+  const initialTitleRevision = titleRevision
   try {
     const [result, summary, history, progress] = await Promise.allSettled([
       production.readDrama(dramaId),
@@ -111,7 +116,10 @@ async function refresh(showProgress = false): Promise<void> {
       production.readRuns(),
     ])
     if (result.status === 'fulfilled') {
-      detail.value = result.value
+      const next = result.value
+      detail.value = next && detail.value && initialTitleRevision !== titleRevision
+        ? { ...next, drama: { ...next.drama, outputTitle: detail.value.drama.outputTitle } }
+        : next
       if (outputSelection.value !== 'latest' && !result.value?.outputs.some(({ id }) => id === outputSelection.value)) {
         outputSelection.value = 'latest'
       }
@@ -127,6 +135,32 @@ async function refresh(showProgress = false): Promise<void> {
     loading.value = false
     finish?.()
   }
+}
+
+watch([() => detail.value?.drama.id, posterVersion, posterReload], async ([id], _, onCleanup) => {
+  if (!id) return
+  let stale = false
+  onCleanup(() => { stale = true })
+  posterLoading.value = true
+  try {
+    const next = await materialRequest('controller/materials/previewPoster', { dramaId: id })
+    if (!stale) poster.value = next
+  } catch {
+    // The rest of the overview is usable when a local cover cannot be read.
+  } finally {
+    if (!stale) posterLoading.value = false
+  }
+})
+
+function refreshOverview() {
+  posterReload.value += 1
+  void refresh(true)
+}
+
+function titleSelected(title: string) {
+  if (!detail.value) return
+  titleRevision += 1
+  detail.value = { ...detail.value, drama: { ...detail.value.drama, outputTitle: title } }
 }
 
 async function changeTab(key: string | number) {
@@ -197,19 +231,20 @@ onUnmounted(() => window.clearInterval(timer))
 </script>
 
 <template>
-  <PageHeading :title="detail?.drama.outputTitle.trim() || detail?.drama.name || '剧目详情'">
+  <div class="detail-navigation">
+    <RouteButton :to="{ name: RouteName.transcode }"><ArrowLeftOutlined /> 返回剧目管理</RouteButton>
     <a-space wrap>
-      <RouteButton :to="{ name: RouteName.transcode }">返回剧目管理</RouteButton>
-      <a-button v-if="detail" @click="materialDialog = 'cost'">生成材料</a-button>
-      <a-button :loading="loading" @click="refresh(true)"><template #icon><ReloadOutlined /></template>刷新状态</a-button>
+      <a-button v-if="detail" @click="materialDialog = 'tools'">更多制作材料</a-button>
+      <a-button :loading="loading" @click="refreshOverview"><template #icon><ReloadOutlined /></template>刷新状态</a-button>
     </a-space>
-  </PageHeading>
+  </div>
   <div class="section-space">
     <a-alert v-if="error || actionError" show-icon type="error" :message="error || actionError" />
     <a-spin v-if="!detail && loading" />
     <a-empty v-else-if="detail === null" description="找不到这条剧目记录" />
     <template v-else-if="detail">
-      <DramaOverview :detail="detail" :context="context" :runs="materials" @generate="materialDialog = $event" @open="openMaterial" @reveal="reveal" />
+      <DramaOverview :detail="detail" :context="context" :runs="materials" :poster="poster" :poster-loading="posterLoading"
+        @generate="materialDialog = $event" @open="openMaterial" @reveal="reveal" />
       <a-alert v-if="materialsError" show-icon type="warning" :message="materialsError" />
       <a-tabs :active-key="tab" class="detail-tabs" @change="changeTab">
         <a-tab-pane key="episodes" tab="剧集">
@@ -290,7 +325,8 @@ onUnmounted(() => window.clearInterval(timer))
       </a-tabs>
     </template>
   </div>
-  <MaterialsDialog v-if="materialDialog && detail" :dramas="[detail.drama]" :initial-kind="materialDialog" @close="closeMaterials" />
+  <MaterialsDialog v-if="materialDialog && detail" :dramas="[detail.drama]"
+    :initial-kind="materialDialog === 'tools' ? undefined : materialDialog" @title-selected="titleSelected" @close="closeMaterials" />
   <a-modal :open="!!video" :title="video?.episode" :width="840" :footer="null" destroy-on-close @cancel="video = undefined">
     <a-alert v-if="video?.error" type="warning" show-icon :message="video.error" />
     <video v-else-if="video?.url" :src="video.url" class="episode-video" controls autoplay playsinline
@@ -300,6 +336,7 @@ onUnmounted(() => window.clearInterval(timer))
 </template>
 
 <style scoped>
+.detail-navigation { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-2); margin-bottom: var(--sp-4); }
 .detail-tabs { min-width: 0; }
 .detail-tabs :deep(.ant-tabs-nav) { margin-bottom: var(--sp-3); }
 .detail-tabs :deep(.ant-tabs-tab) { padding-inline: var(--sp-2); }

@@ -128,6 +128,8 @@ async function configureDesktop(client) {
   await Promise.all([episodes, outputDir, draftDir].map((dir) => mkdir(dir, { recursive: true })))
   await Promise.all(Array.from({ length: 72 }, (_, index) =>
     writeFile(path.join(episodes, '用于验证超长分集名称是否会使列表横向溢出的剧目-第' + (index + 1) + '集.mp4'), 'fixture')))
+  await cp(path.join(root, 'public/images/logo.png'), path.join(episodes, '海报.png'))
+  await writeFile(path.join(episodes, '简介.txt'), '久别重逢的几位故友沿着旧街寻找一封迟到的信。')
   const directories = JSON.stringify({ workDir, outputDir, draftDir })
   const result = await client.evaluate('(async () => { const {invoke} = window.electron.ipcRenderer; ' +
     'const current = await invoke("controller/settings/get"); if (current.error) return current; ' +
@@ -298,20 +300,52 @@ async function checkClient(client, url, desktop) {
   assert.ok(await client.evaluate('document.querySelector(".library-table .ant-table-thead th:last-child").getBoundingClientRect().width <= 130'),
     '普通窗口的操作列保持紧凑')
   await client.command('Emulation.setDeviceMetricsOverride', { width: 2560, height: 1400, deviceScaleFactor: 1, mobile: false })
-  await client.wait(episodeCount + ' === 24', '大屏展开后默认显示 24 集')
+  await client.wait(episodeCount + ' === 12', '大屏展开后默认显示 12 集')
   const wideLibrary = await client.evaluate('(() => { const bounds = selector => document.querySelector(selector).getBoundingClientRect(); ' +
     'return { gap: bounds(".drama-library").left - bounds(".sidebar").right, ' +
     'width: bounds(".drama-library").width, available: bounds(".page-content").width, ' +
     'groups: document.querySelectorAll(".episode-table colgroup").length }; })()')
-  assert.ok(wideLibrary.gap >= 24 && wideLibrary.gap <= 56 && wideLibrary.width > wideLibrary.available * 0.9 && wideLibrary.groups >= 4,
-    '大屏内容贴近侧栏并用多列展示分集')
+  assert.ok(wideLibrary.gap > 180 && wideLibrary.width > wideLibrary.available * 0.7 &&
+    wideLibrary.width < wideLibrary.available * 0.8 && wideLibrary.groups === 3,
+    '大屏列表按区域比例收放，并用三列展示分集')
   await client.command('Emulation.clearDeviceMetricsOverride')
   await client.wait(episodeCount + ' === 8', '恢复窗口大小后分集布局还原')
   await client.click(element('.library-table tbody .library-drama'))
   const details = 'Array.from(document.querySelectorAll(".ant-table a")).filter(e => e.textContent.trim() === "详情")[' + (desktop ? 0 : 1) + ']'
   await client.click(details)
-  await client.wait('document.querySelectorAll(".overview .material-list > .material").length === 4', '详情制作材料分行显示')
-  assert.match(await client.evaluate('getComputedStyle(document.querySelector(".overview-copy")).backgroundImage'), /radial-gradient/)
+  await client.wait('Boolean(document.querySelector(".overview-heading h1"))', '详情概览和剧名')
+  await client.command('Emulation.setDeviceMetricsOverride', { width: 2560, height: 1400, deviceScaleFactor: 1, mobile: false })
+  await client.wait('innerWidth === 2560', '详情页大屏布局')
+  const detailRatio = await client.evaluate('document.querySelector(".overview").clientWidth / document.querySelector(".page-content").clientWidth')
+  assert.ok(detailRatio > 0.6 && detailRatio < 0.74, '大屏详情保留合理的阅读宽度')
+  await client.command('Emulation.clearDeviceMetricsOverride')
+  await client.wait('innerWidth !== 2560', '详情页恢复窗口大小')
+  if (desktop) {
+    await client.wait('document.querySelector(".poster-frame img")?.naturalWidth > 0', 'Electron 读取本机海报')
+    await client.wait('document.querySelector(".synopsis-text")?.textContent.includes("迟到的信")', 'Electron 读取本机简介')
+  } else {
+    const dialogReady = '(() => { const modal = document.querySelector(".materials-dialog")?.closest(".ant-modal"); ' +
+      'return Boolean(modal?.getClientRects().length) && !modal.getAnimations().length && !/-(?:appear|enter|leave)\\b/.test(modal.className); })()'
+    const original = await client.evaluate('document.querySelector(".overview-heading h1").textContent')
+    await client.click(textElement('.overview-heading button', '重新生成剧名'))
+    await client.wait(dialogReady, '剧名生成弹窗展开')
+    await client.click(textElement('.materials-row button:not(:disabled)', '生成新候选'))
+    await client.wait('Boolean(document.querySelector(".title-choices button"))', '生成剧名候选')
+    assert.equal(await client.evaluate('document.querySelector(".overview-heading h1").textContent'), original)
+    await client.click(element('.title-choices button'))
+    await client.wait('document.querySelector(".overview-heading h1").textContent !== ' + JSON.stringify(original), '选用候选后更新剧名')
+    for (const [label, ready] of [
+      ['生成简介', 'document.querySelector(".synopsis-text")?.textContent.includes("久别重逢")'],
+      ['生成海报', 'document.querySelector(".poster-frame img")?.naturalWidth > 0'],
+    ]) {
+      await client.click(textElement('.overview button', label))
+      await client.wait(dialogReady, label + '弹窗展开')
+      await client.click(textElement('.materials-row button:not(:disabled)', label))
+      await client.wait('Boolean(document.querySelector(".materials-run"))', label + '完成')
+      await client.click(element('.ant-modal:not([style*="display: none"]) .ant-modal-close'))
+      await client.wait(ready, label + '更新到概览')
+    }
+  }
   await client.click(textElement('[role=tab]', '分镜演算台'))
   await client.click(textElement('a', '打开演算台'))
   await client.wait('Boolean(document.querySelector(".episode-nav button"))', '逐集列表')

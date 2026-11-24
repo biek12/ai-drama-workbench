@@ -352,16 +352,8 @@ body {
     border-width: 0;
   }
 
-  .overview-copy {
-    background-image: var(--overview-background);
-  }
+  .overview-resources { border-top: 0; }
 
-  .material-symbol { background: var(--signal-soft); color: var(--signal); }
-  .material:nth-child(2) .material-symbol { background: #fce8dc; color: #8e4d35; }
-  .material:nth-child(3) .material-symbol { background: var(--info-soft); color: var(--info); }
-
-  .material + .material,
-  .synopsis,
   .episode-pagination,
   .episode-table :is(th, td) {
     border: 0;

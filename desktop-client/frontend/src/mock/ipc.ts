@@ -6,7 +6,7 @@ import {
   previewDefaultDirectories, previewDrama, previewLibrary, previewPreferences, previewProductionRuns, previewReportProfile,
   savePreviewPreferences, savePreviewReportProfile, savePreviewTitle,
 } from './workbench'
-import { previewMaterialContext, previewMaterialRuns, previewStoryboard, previewStoryboardProgress, previewStoryboardProject,
+import { previewMaterialContext, previewMaterialPoster, previewMaterialRuns, previewStoryboard, previewStoryboardProgress, previewStoryboardProject,
   savePreviewStoryboardProject, startPreviewMaterial, updatePreviewMaterial } from './materials'
 
 const wrap = (data: unknown) => ({ request_id: 'preview-workbench', data })
@@ -38,6 +38,7 @@ const handlers = new Map<string, (input: unknown) => unknown>([
   ['controller/media/previewEpisode', () => { throw new Error('请在桌面版播放本机转码成片') }],
   ['controller/media/saveDramaTitle', (input) => wrap(savePreviewTitle(input as MediaOperations['controller/media/saveDramaTitle'][0]))],
   ['controller/materials/inspect', (input) => wrap(previewMaterialContext((input as { dramaId: string }).dramaId))],
+  ['controller/materials/previewPoster', (input) => wrap(previewMaterialPoster((input as { dramaId: string }).dramaId))],
   ['controller/materials/list', (input) => {
     const { dramaId, scope } = input as MaterialOperations['controller/materials/list'][0]
     return wrap(previewMaterialRuns(dramaId, scope))

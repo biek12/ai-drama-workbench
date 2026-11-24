@@ -8,9 +8,11 @@ import { materialRequest } from '../../api/materials'
 import { formatAIBalance } from '../../api/licensing'
 import { errorMessage } from '../../api/settings'
 import { ipcMode } from '../../utils/ipcRenderer'
+import { useProductionStore } from '../../stores/production'
 
-const props = defineProps<{ dramas: { id: string; name: string }[]; initialKind?: MaterialKind }>()
-defineEmits<{ close: [] }>()
+const props = defineProps<{ dramas: { id: string; name: string }[]; initialKind?: MaterialKind | 'title' }>()
+const emit = defineEmits<{ close: []; titleSelected: [title: string] }>()
+const production = useProductionStore()
 
 interface Row {
   id: string
@@ -22,7 +24,8 @@ interface Row {
   error: string
 }
 
-const kind = ref<MaterialKind>(props.initialKind ?? 'cost')
+const kind = ref<MaterialKind | 'title'>(props.initialKind ?? 'cost')
+const kindLabel = computed(() => kind.value === 'title' ? '剧名' : materialLabels[kind.value])
 const posterMode = ref<PosterMode>('auto')
 const effectTemplate = ref<ImageEffectTemplate>('felt_3d_polaroid')
 const posterModes = [
@@ -61,7 +64,8 @@ function standaloneTarget(row: Row) {
 }
 
 function eligible(row: Row): boolean {
-  return !row.busy && !!(row.outputId || standaloneTarget(row)) && !row.runs.some((run) => run.kind === kind.value && run.state === 'working')
+  return !row.busy && (kind.value === 'title' || !!(row.outputId || standaloneTarget(row))) &&
+    !row.runs.some((run) => run.kind === kind.value && run.state === 'working')
 }
 
 const ready = computed(() => rows.value.filter(eligible))
@@ -92,6 +96,22 @@ async function startBatch(): Promise<void> {
   for (const row of ready.value) await start(row)
 }
 
+async function chooseTitle(row: Row, title: string): Promise<void> {
+  if (row.busy) return
+  row.busy = true
+  row.error = ''
+  try {
+    if (!await production.setOutputTitle(row, title)) {
+      row.error = production.error || '新剧名保存失败，请重试'
+      return
+    }
+    emit('titleSelected', title)
+    emit('close')
+  } finally {
+    row.busy = false
+  }
+}
+
 async function openDirectory(row: Row, id: string): Promise<void> {
   try {
     await materialRequest('controller/materials/open', { id })
@@ -119,12 +139,13 @@ async function refreshPending(row: Row): Promise<void> {
 </script>
 
 <template>
-  <a-modal title="补图" :open="true" :width="760" :footer="null" @cancel="$emit('close')">
+  <a-modal :title="initialKind ? '生成' + kindLabel : '补图'" :open="true" :width="760" :footer="null" @cancel="emit('close')">
     <div class="section-space materials-dialog">
-      <a-radio-group v-model:value="kind" :disabled="busy" aria-label="材料类型">
+      <a-radio-group v-if="!initialKind" v-model:value="kind" :disabled="busy" aria-label="材料类型">
         <a-radio-button v-for="(label, value) in materialLabels" :key="value" :value="value">{{ label }}</a-radio-button>
       </a-radio-group>
       <p v-if="kind === 'cost'" class="materials-hint">根据转码成片生成报告，自动使用「设置 → 成本报表」中保存的印章和签名。</p>
+      <p v-else-if="kind === 'title'" class="materials-hint">根据原剧名和可用的剧情生成候选，费用从 AI 余额扣除。选用候选后才会更新剧名。</p>
       <p v-else-if="kind === 'storyboard'" class="materials-hint">为前 4 集缺少过程图的成片生成分镜。每集两个镜头，含主画面、四宫格和 AI 画面分析，费用从 AI 余额扣除。</p>
       <template v-else-if="kind === 'poster'">
         <a-form-item label="生成方式" class="materials-option">
@@ -149,7 +170,8 @@ async function refreshPending(row: Row): Promise<void> {
           <a-button v-if="!row.context" size="small" :loading="row.busy" @click="load(row)">读取资料</a-button>
         </a-space>
         <a-alert v-if="row.error" type="error" show-icon :message="row.error" />
-        <template v-if="row.context">
+        <a-button v-if="kind === 'title'" type="primary" :disabled="!eligible(row)" :loading="row.busy" @click="start(row)">生成新候选</a-button>
+        <template v-else-if="row.context">
           <a-alert v-if="!row.context.outputs.length && !standaloneTarget(row)" type="warning" show-icon
             :message="kind === 'synopsis' || kind === 'poster' && posterMode !== 'image' ? '请先在设置中选择输出目录' : '暂无匹配的转码成片'" />
           <template v-else>
@@ -161,7 +183,7 @@ async function refreshPending(row: Row): Promise<void> {
               />
             </a-form-item>
             <a-button v-if="rows.length === 1" type="primary" :disabled="!eligible(row)" :loading="row.busy" @click="start(row)">
-              生成{{ materialLabels[kind] }}
+              {{ row.runs.some(run => run.kind === kind && run.state === 'done') ? '重新生成' : '生成' }}{{ kindLabel }}
             </a-button>
           </template>
         </template>
@@ -176,11 +198,14 @@ async function refreshPending(row: Row): Promise<void> {
               @click="update(row, () => materialRequest('controller/materials/check', { id: run.id }))">核对进度</a-button>
           </a-space>
           <p v-if="run.files?.length" class="materials-hint">{{ run.files.join('、') }}</p>
+          <a-space v-if="kind === 'title' && run.titles?.length" class="title-choices" wrap>
+            <a-button v-for="title in run.titles" :key="title" :disabled="row.busy" @click="chooseTitle(row, title)">使用「{{ title }}」</a-button>
+          </a-space>
         </div>
       </div>
       <div v-if="rows.length > 1" class="materials-batch">
         <a-button type="primary" :disabled="!ready.length || busy" @click="startBatch">
-          批量生成{{ materialLabels[kind] }}（{{ ready.length }} 部）
+          批量生成{{ kindLabel }}（{{ ready.length }} 部）
         </a-button>
       </div>
     </div>
@@ -196,5 +221,6 @@ async function refreshPending(row: Row): Promise<void> {
 .materials-hint { margin: 0; color: var(--ink-500); overflow-wrap: anywhere; }
 .materials-option { margin-bottom: 0; max-width: 320px; }
 .materials-run { border-top: 1px solid var(--line); padding-top: var(--sp-2); }
+.title-choices { margin-top: var(--sp-2); }
 .materials-batch { position: sticky; bottom: 0; display: flex; justify-content: flex-end; background: var(--surface); padding: var(--sp-2); }
 </style>

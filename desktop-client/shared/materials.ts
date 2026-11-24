@@ -38,6 +38,11 @@ export interface MaterialContext {
   qualifications?: string[]
 }
 
+export interface MaterialPoster {
+  image: string
+  source: string
+}
+
 export interface MaterialRequest {
   dramaId: string
   outputId?: string
@@ -122,6 +127,7 @@ export interface MaterialRun {
 
 export interface MaterialOperations {
   'controller/materials/inspect': [{ dramaId: string }, MaterialContext]
+  'controller/materials/previewPoster': [{ dramaId: string }, MaterialPoster | null]
   'controller/materials/list': [{ dramaId: string; scope?: 'storyboard' }, MaterialRun[]]
   'controller/materials/start': [MaterialRequest, MaterialRun]
   'controller/materials/check': [{ id: string }, MaterialRun]

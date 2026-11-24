@@ -204,7 +204,10 @@ watch(() => auth.active, (active) => {
       </a-layout-sider>
 
       <a-layout class="workbench-main">
-        <a-layout-content class="page-content" :class="{ 'page-content--library': route.name === RouteName.transcode }">
+        <a-layout-content class="page-content" :class="{
+          'page-content--library': route.name === RouteName.transcode,
+          'page-content--drama-detail': route.name === RouteName.dramaDetail,
+        }">
           <div class="content-width">
             <RouterView v-slot="{ Component }">
               <Transition name="page" mode="out-in">
@@ -400,7 +403,11 @@ watch(() => auth.active, (active) => {
 }
 
 .page-content--library > .content-width {
-  max-width: none;
+  max-width: clamp(1180px, 78%, 1740px);
+}
+
+.page-content--drama-detail > .content-width {
+  max-width: clamp(1180px, 72%, 1560px);
 }
 
 @media (min-width: 1600px) {

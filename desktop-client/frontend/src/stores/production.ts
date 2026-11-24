@@ -43,7 +43,7 @@ export const useProductionStore = defineStore('production', () => {
     })()
     return readingRuns
   }
-  const titleWrites = new Map<string, Promise<void>>()
+  const titleWrites = new Map<string, Promise<boolean>>()
   let request = 0
   const selected = computed(() => library.value?.dramas.filter((drama) => checked.value.has(drama.name)) ?? [])
 
@@ -74,17 +74,20 @@ export const useProductionStore = defineStore('production', () => {
     }
   }
 
-  function setOutputTitle(drama: LibraryDrama, outputTitle: string): void {
+  function setOutputTitle(drama: Pick<LibraryDrama, 'id' | 'name'>, outputTitle: string): Promise<boolean> {
     outputTitles.value.set(drama.name, outputTitle)
     const revision = request
     const write = (titleWrites.get(drama.id) ?? Promise.resolve()).then(async () => {
       await mediaRequest('controller/media/saveDramaTitle', { id: drama.id, outputTitle })
+      return true
     }).catch((cause: unknown) => {
       if (revision === request) error.value = '新剧名保存失败：' + errorMessage(cause)
+      return false
     }).finally(() => {
       if (titleWrites.get(drama.id) === write) titleWrites.delete(drama.id)
     })
     titleWrites.set(drama.id, write)
+    return write
   }
 
   async function readDrama(id: string) {

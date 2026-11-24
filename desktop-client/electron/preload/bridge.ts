@@ -38,6 +38,7 @@ const channels = new Set([
   'controller/media/previewEpisode',
   'controller/media/saveDramaTitle',
   'controller/materials/inspect',
+  'controller/materials/previewPoster',
   'controller/materials/list',
   'controller/materials/start',
   'controller/materials/check',

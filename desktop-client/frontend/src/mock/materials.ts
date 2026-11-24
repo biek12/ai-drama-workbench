@@ -1,4 +1,5 @@
-import type { MaterialContext, MaterialRequest, MaterialRun, StoryboardEpisode, StoryboardProject, StoryboardShot } from '../../../shared/materials'
+import type { MaterialContext, MaterialPoster, MaterialRequest, MaterialRun, StoryboardEpisode, StoryboardProject, StoryboardShot } from '../../../shared/materials'
+import { exampleTitles } from '../demo/production'
 import { previewDrama } from './workbench'
 
 const runs: MaterialRun[] = []
@@ -18,13 +19,37 @@ export function previewMaterialContext(dramaId: string): MaterialContext {
   if (!detail) throw new Error('找不到演示剧目')
   const { drama, outputs } = detail
   const directory = 'D:\\演示素材\\转码成片'
+  const generated = runs.some((run) => run.dramaId === dramaId && run.kind === 'synopsis')
   return {
     dramaId, title: drama.outputTitle.trim() || drama.name,
     outputs: outputs.map(({ id, name, episodes }) => ({ id, name, directory: directory + '\\' + name, episodes: episodes.map(({ name }) => name) })),
     standaloneOutput: { id: 'preview-materials', name: '制作材料', directory, episodes: [] },
-    synopsis: dramaId === 'demo-drama-1' ? { text: '几位多年未见的朋友在旧街重逢，一封迟到的信让他们重新面对当年的约定。', source: '演示剧情简介' } : undefined,
+    synopsis: generated ? { text: `《${drama.outputTitle.trim() || drama.name}》讲述一次久别重逢如何打破平静，让几位故友重新面对当年的选择。`, source: '演示生成简介' }
+      : dramaId === 'demo-drama-1' ? { text: '几位多年未见的朋友在旧街重逢，一封迟到的信让他们重新面对当年的约定。', source: '演示剧情简介' } : undefined,
     qualifications: [],
   }
+}
+
+export function previewMaterialPoster(dramaId: string): MaterialPoster | null {
+  if (!runs.some((run) => run.dramaId === dramaId && run.kind === 'poster')) return null
+  const { title } = previewMaterialContext(dramaId)
+  const canvas = document.createElement('canvas')
+  canvas.width = 360
+  canvas.height = 540
+  const context = canvas.getContext('2d')
+  if (!context) return null
+  const gradient = context.createLinearGradient(0, 0, 360, 540)
+  gradient.addColorStop(0, '#28346c')
+  gradient.addColorStop(1, '#825683')
+  context.fillStyle = gradient
+  context.fillRect(0, 0, 360, 540)
+  context.fillStyle = '#fff4e5'
+  context.textAlign = 'center'
+  context.font = 'bold 30px sans-serif'
+  context.fillText(title, 180, 260, 310)
+  context.font = '15px sans-serif'
+  context.fillText('演示海报', 180, 470)
+  return { image: canvas.toDataURL(), source: '演示海报' }
 }
 
 export function previewMaterialRuns(dramaId: string, scope?: 'storyboard'): MaterialRun[] {
@@ -40,6 +65,7 @@ export function startPreviewMaterial(input: MaterialRequest): MaterialRun {
     id: crypto.randomUUID(), dramaId: input.dramaId, kind: input.kind, mode: input.kind === 'cost' ? 'local' : 'ai',
     createdAt: new Date().toISOString(), state: 'done',
     files: input.kind === 'title' ? [] : [...files[input.kind]],
+    titles: input.kind === 'title' ? exampleTitles.get(previewDrama({ id: input.dramaId })?.drama.name ?? '') : undefined,
     message: '演示产物清单',
   }
   runs.unshift(run)

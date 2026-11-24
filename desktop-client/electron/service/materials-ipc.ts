@@ -4,7 +4,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { ipcMain, shell } from 'electron'
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
-import { imageEffectTemplates, materialLabels, type MaterialContext, type MaterialOperations, type MaterialRequest, type MaterialRun,
+import { imageEffectTemplates, materialLabels, type MaterialContext, type MaterialOperations, type MaterialPoster, type MaterialRequest, type MaterialRun,
   type StoryboardEpisode, type StoryboardProject, type StoryboardShot, type StoryboardStill } from '../../shared/materials'
 import type { OutputEpisodeSelection } from '../../shared/production'
 import type { IPCResult } from '../../shared/settings'
@@ -123,14 +123,27 @@ async function qualificationFiles(source?: string): Promise<string[]> {
     .sort((a, b) => a.localeCompare(b, 'zh-CN'))
 }
 
+function recentCompletedMaterials(dramaId: string, kind: 'poster' | 'synopsis'): MaterialRun[] {
+  return database().prepare(`
+    SELECT json_extract(state_json, '$.run') AS run_json FROM material_run
+    WHERE drama_id = ? AND json_extract(state_json, '$.run.kind') = ?
+      AND json_extract(state_json, '$.run.state') = 'done'
+    ORDER BY created_at DESC, rowid DESC LIMIT 8
+  `).all(dramaId, kind).map((row) => JSON.parse(String(row.run_json)) as MaterialRun)
+}
+
+async function generatedSynopsis(id: string) {
+  for (const run of recentCompletedMaterials(id, 'synopsis')) {
+    if (!run.directory) continue
+    const text = await readMaterialFile(path.join(run.directory, '简介.txt'), 65536).then(parseSynopsis).catch(() => undefined)
+    if (text) return { text, source: '已生成简介' }
+  }
+  return null
+}
+
 async function inspect(id: string): Promise<MaterialContext> {
   const { entry, source, title, outputs, standaloneOutput } = await dramaInputs(id)
-  const generated = listRuns(id).filter(({ kind, state }) => kind === 'synopsis' && state === 'done')
-  const synopsisText = await Promise.all(generated.map(async (run) => run.directory
-    ? readMaterialFile(path.join(run.directory, '简介.txt'), 65536).then(parseSynopsis).catch(() => undefined) : undefined))
-  const latest = synopsisText.find(Boolean)
-  const synopsis = latest ? { text: latest, source: '已生成简介' }
-    : source ? await findSynopsis(source, entry.drama.name) : null
+  const synopsis = await generatedSynopsis(id) ?? (source ? await findSynopsis(source, entry.drama.name) : null)
   return {
     dramaId: id, title, standaloneOutput,
     synopsis: synopsis ?? undefined, qualifications: await qualificationFiles(source),
@@ -138,6 +151,32 @@ async function inspect(id: string): Promise<MaterialContext> {
       id: item.id, name: item.name, directory: item.directory, episodes: item.episodes.map(({ name }) => name),
     })),
   }
+}
+
+async function previewPoster(id: string): Promise<MaterialPoster | null> {
+  const { source, outputs } = await dramaInputs(id)
+  async function readPoster(file: string, origin: string): Promise<MaterialPoster | null> {
+    try {
+      const bytes = await readMaterialFile(file, 16 * 1024 * 1024)
+      return { image: 'data:image/png;base64,' + normalizeImage(bytes, 640).toString('base64'), source: origin }
+    } catch {
+      return null
+    }
+  }
+  for (const run of recentCompletedMaterials(id, 'poster')) {
+    const name = run.files?.find((file) => path.basename(file) === file && /(?:海报|poster)\.(?:png|jpe?g|webp)$/i.test(file))
+    if (!name || !run.directory) continue
+    const poster = await readPoster(path.join(run.directory, name), '已生成海报')
+    if (poster) return poster
+  }
+  for (const directory of new Set([source, outputs.at(-1)?.directory])) {
+    if (!directory) continue
+    const reference = await findPosterReference(directory)
+    if (!reference) continue
+    const poster = await readPoster(reference, directory === source ? '源素材海报' : '成片海报')
+    if (poster) return poster
+  }
+  return null
 }
 
 interface StoryboardRecord {
@@ -455,10 +494,12 @@ async function start(input: MaterialRequest): Promise<MaterialRun> {
       const files = await costFiles(title, profile, output.episodes.length, seconds, amount)
       return await publish(record, output.directory, files.map((file) => ({ ...file, name: safeFileTitle(title) + '-' + file.name })))
     }
-    const sourceText = source && input.kind !== 'image_effects' ? await findSynopsis(source, entry.drama.name) : null
+    const original = source && (input.kind === 'synopsis' || input.kind === 'poster') ? await findSynopsis(source, entry.drama.name) : null
+    const sourceText = input.kind === 'poster' ? await generatedSynopsis(input.dramaId) ?? original
+      : input.kind === 'synopsis' ? original ?? await generatedSynopsis(input.dramaId) : null
     const synopsis = sourceText?.text ?? ''
     if (input.kind === 'synopsis') {
-      if (!sourceText) throw new Error('源剧目录中未找到可用的剧情材料')
+      if (!sourceText) throw new Error('未找到可用的剧情材料，请在源剧目录添加简介.txt 或剧情简介.txt')
       record.source = sourceText.source
       const quote = await createMaterialQuote('synopsis', title, 1, [{
         bytes: Buffer.from(synopsis), purpose: 'source_text', mime: 'text/plain',
@@ -671,6 +712,7 @@ export function registerMaterialsIpc(window: BrowserWindow, preview: (file: stri
     channels.push(channel)
   }
   handle('controller/materials/inspect', ({ dramaId }) => inspect(dramaId))
+  handle('controller/materials/previewPoster', ({ dramaId }) => previewPoster(dramaId))
   handle('controller/materials/list', ({ dramaId, scope }) => listRuns(dramaId, scope))
   handle('controller/materials/start', start)
   handle('controller/materials/check', ({ id }) => checkRun(id))
