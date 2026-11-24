@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 自定义窗口标题栏（无框窗口）。
- * - 左侧：品牌标识 + 当前页面标题，整块区域可拖拽移动窗口
+ * - 空白区域可拖拽移动窗口
  * - 右侧：最小化 / 最大化(还原) / 关闭
  * - 关闭：弹出选择「最小化到托盘」或「全部退出」，防止进行中的任务被误中断
  *
@@ -111,10 +111,6 @@ onBeforeUnmount(() => offMaximized?.())
     class="titlebar"
     :style="{ '--titlebar-height': metrics.titleBarHeight + 'px' }"
   >
-    <div class="titlebar-drag">
-      <span class="titlebar-logo" aria-hidden="true"><CopyOutlined /></span>
-      <span class="titlebar-name">短剧制作工作台</span>
-    </div>
     <div class="titlebar-controls">
       <button
         type="button"
@@ -175,7 +171,7 @@ onBeforeUnmount(() => offMaximized?.())
   z-index: 100;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   flex: 0 0 var(--titlebar-height);
   height: var(--titlebar-height);
   user-select: none;
@@ -184,30 +180,6 @@ onBeforeUnmount(() => offMaximized?.())
   /* 整条标题栏都可拖拽（含中间空白区）；仅右侧按钮区排除 */
   -webkit-app-region: drag;
   app-region: drag;
-}
-
-.titlebar-drag {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  height: 100%;
-  padding-inline: 18px;
-  min-width: 0;
-  -webkit-app-region: drag;
-  app-region: drag;
-}
-
-.titlebar-logo {
-  font-size: 15px;
-  color: var(--chrome-accent);
-  line-height: 1;
-}
-
-.titlebar-name {
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
 }
 
 .titlebar-controls {
