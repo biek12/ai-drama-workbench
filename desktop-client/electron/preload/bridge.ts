@@ -18,6 +18,7 @@ const channels = new Set([
   'controller/quota/entry',
   'controller/quota/redeem',
   'controller/app/notices',
+  'controller/app/notice',
   'controller/issues/list',
   'controller/issues/get',
   'controller/issues/create',

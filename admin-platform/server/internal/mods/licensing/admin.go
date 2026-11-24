@@ -29,15 +29,16 @@ type batchInput struct {
 
 type batchView struct {
 	LicenseBatch
-	Activated   int64 `json:"activated_count"`
-	ExportReady bool  `json:"export_ready" gorm:"-"`
+	Activated     int64            `json:"activated_count"`
+	ExportReady   bool             `json:"export_ready" gorm:"-"`
+	BalanceGrants []batchGrantView `json:"balance_grants,omitempty" gorm:"-"`
 }
 
 func (s *Service) batchQuery(db *gorm.DB) *gorm.DB {
 	batches := db.NamingStrategy.TableName("LicenseBatch")
 	cards := db.NamingStrategy.TableName("LicenseCard")
 	return db.Table(batches + " AS batches").
-		Select("batches.id, batches.plan_version_id, batches.plan, batches.quantity, batches.duration_days, batches.device_limit, batches.erase_ms, batches.ai_points, batches.activate_by, batches.frozen, batches.revision, batches.export_until, batches.exported_at, batches.created_by, batches.created_at, " +
+		Select("batches.id, batches.plan_version_id, batches.plan, batches.quantity, batches.duration_days, batches.device_limit, batches.erase_ms, batches.ai_points, batches.sale_price_micros, batches.ai_balance_micros, batches.activate_by, batches.frozen, batches.revision, batches.export_until, batches.exported_at, batches.created_by, batches.created_at, " +
 			"(SELECT COUNT(*) FROM " + cards + " AS cards WHERE cards.batch_id = batches.id AND cards.activated_at IS NOT NULL) AS activated")
 }
 
@@ -94,7 +95,12 @@ func (s *Service) getBatch(c *gin.Context) {
 		return
 	}
 	var result batchView
-	if err := s.batchQuery(s.db.WithContext(c.Request.Context())).Where("batches.id = ?", id).Take(&result).Error; err != nil {
+	db := s.db.WithContext(c.Request.Context())
+	if err := s.batchQuery(db).Where("batches.id = ?", id).Take(&result).Error; err != nil {
+		fail(c, err)
+		return
+	}
+	if err := batchGrantHistory(db, id, &result.BalanceGrants); err != nil {
 		fail(c, err)
 		return
 	}

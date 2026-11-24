@@ -48,6 +48,7 @@ export function registerLicenseIpc(window: BrowserWindow): void {
   handle('controller/quota/entry', (input) => licensing.entry(input?.entry_id))
   handle('controller/quota/redeem', (input) => licensing.redeem(input))
   handle('controller/app/notices', () => licensing.notices(app.getVersion()))
+  handle('controller/app/notice', (input) => licensing.notice(input?.notice_id, app.getVersion()))
   handle('controller/issues/list', (input) => licensing.issues(input?.page))
   handle('controller/issues/get', (input) => licensing.issue(input?.issue_id))
   handle('controller/issues/create', (input) => licensing.createIssue(input))

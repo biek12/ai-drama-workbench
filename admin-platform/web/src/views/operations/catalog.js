@@ -27,7 +27,7 @@ export const names = {
     asset_id: '文件编号', file_id: '安装包文件编号', bucket: '存储桶', region: '区域', path_style: 'Path Style 寻址',
     check_state: '连接校验', purpose: '文件用途', content_type: '文件类型',
     original_entry_id: '原流水', resolution_entry_id: '处置流水', reservation_id: '预占流水',
-    resolution: '处置结果', reviewer: '处置人', category: '分类', assignee: '处理人', summary: '摘要', body: '正文',
+    resolution: '处置结果', reviewer: '处置人', category: '分类', assignee: '处理人', summary: '摘要', body: '正文', body_html: '正文',
     audience: '受众', min_version: '最小版本', max_version: '最大版本', platform: '平台', arch: '架构',
     channel: '通道', version: '版本', artifact: '安装包文件名', sha256: 'SHA-256', size_bytes: '字节数',
     release_notes: '版本说明', signature: '清单签名', revision: '修订号', config_hash: '配置 SHA-256',
@@ -159,7 +159,7 @@ const storageConnectionFields = [text('name'), text('region'), text('bucket'), f
     field('path_style','switch',{optional:true})]
 const storageFields = [...storageConnectionFields, ...storageKeys]
 const filePurposes = ['manual','source_video','source_audio','source_text','reference_image','storyboard_frame','ai_result']
-const noticeFields = [text('title'), text('summary'), area('body'), select('audience', ['all', 'active']),
+const noticeFields = [text('title'), text('summary'), field('body_html', 'rich-text'), select('audience', ['all', 'active']),
     { ...text('min_version'), optional: true }, { ...text('max_version'), optional: true }]
 const releaseFields = [select('platform', ['win32', 'darwin', 'linux']), select('arch', ['x64', 'arm64', 'ia32']),
     select('channel', ['stable', 'beta']), text('version'), text('min_version'), text('artifact'), text('sha256'),

@@ -208,8 +208,15 @@ func TestLicensingLifecycle(t *testing.T) {
 	plans, batches, cards := admin+"/billing/plans", admin+"/licenses/batches", admin+"/licenses/cards"
 	var plan LicensePlanVersion
 	initialBalance, salePrice := int64(300000000), int64(298800000)
-	call(post, plans, "", "", planTerms{Name: "标准套餐", Version: "v1", DurationDays: 30, DeviceLimit: 1,
-		SalePriceMicros: &salePrice, AIBalanceMicros: &initialBalance}, 201, &plan)
+	planInput := planTerms{Name: "标准套餐", DurationDays: 30, DeviceLimit: 1, SalePriceMicros: &salePrice, AIBalanceMicros: &initialBalance}
+	planKey := uuid.NewString()
+	call(post, plans, "", planKey, planInput, 201, &plan)
+	var samePlan LicensePlanVersion
+	planInput.Version = "client-supplied-version"
+	call(post, plans, "", planKey, planInput, 200, &samePlan)
+	if samePlan.ID != plan.ID || !strings.HasPrefix(plan.Terms.Version, "v-") || samePlan.Terms.Version != plan.Terms.Version {
+		t.Fatal("plan creation did not keep its generated version on retry")
+	}
 	batchData := batchInput{PlanVersionID: plan.ID, Quantity: 3, ActivateBy: time.Now().UTC().Add(time.Hour)}
 	call(post, batches, "", uuid.NewString(), batchData, 409, nil)
 	call(post, plans+"/"+plan.ID+"/state", "", "", stateInput{"publish", "确认发布", 1}, 200, &plan)
@@ -233,13 +240,10 @@ func TestLicensingLifecycle(t *testing.T) {
 	changed := batchData
 	changed.Quantity++
 	call(post, batches, "", requestKey, changed, 409, nil)
-	call(post, plans+"/"+plan.ID+"/state", "", "", stateInput{"retire", "结束发放", plan.Revision}, 200, nil)
-	call(post, batches, "", uuid.NewString(), batchData, 409, nil)
-
 	var details batchView
 	call(get, batches+"/"+batch.ID, "", "", nil, 200, &details)
-	if !details.ExportReady {
-		t.Fatal("new batch export unavailable")
+	if !details.ExportReady || details.AIBalanceMicros == nil || *details.AIBalanceMicros != initialBalance {
+		t.Fatal("batch details did not show the export or frozen balance")
 	}
 	var batchList struct {
 		Items []batchView
@@ -351,6 +355,34 @@ func TestLicensingLifecycle(t *testing.T) {
 	firstEntry := ledger.List[0].ID
 	call(get, desktop+"/ledger/entries/"+firstEntry, access, "", nil, 200, nil)
 	call(get, desktop+"/wallets", "", "", nil, 401, nil)
+
+	var historyBatch LicenseBatch
+	call(post, batches, "", uuid.NewString(), batchData, 201, &historyBatch)
+	if err := db.Model(&historyBatch).Update("ai_balance_micros", nil).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&plan).Update("ai_balance_micros", nil).Error; err != nil {
+		t.Fatal(err)
+	}
+	newBalance := int64(490000000)
+	planInput.AIBalanceMicros, planInput.DurationDays, planInput.DeviceLimit = &newBalance, 60, 2
+	updatePlan := gin.H{"action": "edit", "reason": "调整后续发行额度", "expected_revision": plan.Revision, "terms": planInput}
+	var replacement LicensePlanVersion
+	call(post, plans+"/"+plan.ID+"/state", "", "", updatePlan, 200, &replacement)
+	call(post, plans+"/"+plan.ID+"/state", "", "", updatePlan, 409, nil)
+	call(post, batches, "", uuid.NewString(), batchData, 409, nil)
+	call(get, plans+"?issuable=true", "", "", nil, 200, &planList)
+	if replacement.ID == plan.ID || planList.Total != 1 || planList.Items[0].ID != replacement.ID {
+		t.Fatalf("only the replacement should be issuable: %+v", planList)
+	}
+	var newBatch LicenseBatch
+	newBatchData := batchData
+	newBatchData.PlanVersionID = replacement.ID
+	call(post, batches, "", uuid.NewString(), newBatchData, 201, &newBatch)
+	if newBatch.AIBalanceMicros == nil || *newBatch.AIBalanceMicros != newBalance || newBatch.DurationDays != 60 || newBatch.DeviceLimit != 2 {
+		t.Fatalf("new batch did not copy updated terms: %+v", newBatch)
+	}
+	call(post, plans+"/"+replacement.ID+"/state", "", "", stateInput{"retire", "结束发放", replacement.Revision}, 200, nil)
 
 	var other sessionEnvelope
 	call(post, desktop+"/auth/activations", "", "", activation(second, codeExport.Codes[1]), 200, &other)
@@ -804,9 +836,26 @@ func TestLicensingLifecycle(t *testing.T) {
 	}
 	var notice SystemNotice
 	call(post, admin+"/system/notices", "", uuid.NewString(), gin.H{"title": "服务公告", "summary": "测试摘要", "body": "公告正文", "audience": "active", "min_version": "1.2.0", "reason": "公告测试"}, 200, &notice)
+	if notice.Body != "公告正文" || notice.BodyHTML != "" {
+		t.Fatalf("plain notice was changed: %+v", notice)
+	}
+	call(post, admin+"/system/notices/"+notice.ID+"/state", "", uuid.NewString(), gin.H{
+		"action": "edit", "expected_revision": notice.Revision, "reason": "更新排版", "title": notice.Title, "summary": notice.Summary, "audience": notice.Audience, "min_version": notice.MinVersion,
+		"body_html": `<h2>更新内容</h2><p class="legacy"><strong>公告</strong>正文<br>下一行</p><ul><li>第一项</li></ul><script>不可见</script>`,
+	}, 200, &notice)
 	call(post, admin+"/system/notices/"+notice.ID+"/state", "", uuid.NewString(), stateInput{"publish", "确认发布", notice.Revision}, 200, nil)
 	call(get, desktop+"/notices/"+notice.ID+"?client_version=1.1.0", access, "", nil, 404, nil)
-	call(get, desktop+"/notices/"+notice.ID+"?client_version=1.2.0", access, "", nil, 200, nil)
+	var visibleNotice SystemNotice
+	call(get, desktop+"/notices/"+notice.ID+"?client_version=1.2.0", access, "", nil, 200, &visibleNotice)
+	if visibleNotice.Body != "更新内容\n公告正文\n下一行\n第一项" ||
+		visibleNotice.BodyHTML != `<h2>更新内容</h2><p><strong>公告</strong>正文<br/>下一行</p><ul><li>第一项</li></ul>` {
+		t.Fatalf("notice did not preserve safe formatting and text fallback: %+v", visibleNotice)
+	}
+	var listedNotices []SystemNotice
+	call(get, desktop+"/notices?client_version=1.2.0", access, "", nil, 200, &listedNotices)
+	if len(listedNotices) != 1 || listedNotices[0].BodyHTML != "" || listedNotices[0].Body != visibleNotice.Body {
+		t.Fatalf("notice list did not preserve the legacy text: %+v", listedNotices)
+	}
 	call(get, desktop+"/updates/latest?current_version=1.2.0&platform=win32&arch=x64&channel=stable", "", "", nil, 200, nil)
 	releaseDir := t.TempDir()
 	t.Setenv("GINADMIN_RELEASE_DIR", releaseDir)
@@ -982,6 +1031,66 @@ func TestLicensingLifecycle(t *testing.T) {
 	call(post, cards+"/"+licenseID+"/state", "", "", stateInput{"revoke", "撤销测试", session.License.Revision}, 200, nil)
 	call(get, desktop+"/license", session.Session.AccessToken, "", nil, 401, nil)
 	call(post, desktop+"/auth/activations", "", "", activation(first, codeExport.Codes[0]), 403, nil)
+
+	var historyCodes struct{ Codes []string }
+	call(post, batches+"/"+historyBatch.ID+"/export", "", "", gin.H{}, 200, &historyCodes)
+	historyDevice := deviceKey()
+	var historySession sessionEnvelope
+	call(post, desktop+"/auth/activations", "", "", activation(historyDevice, historyCodes.Codes[0]), 200, &historySession)
+	call(get, desktop+"/wallets", historySession.Session.AccessToken, "", nil, 200, &wallets)
+	if len(wallets) != 1 || wallets[0].Available != 0 || historySession.License.DeviceLimit != 1 {
+		t.Fatalf("previously issued card did not keep original terms: %+v %+v", historySession.License, wallets)
+	}
+	grantsPath := batches + "/" + historyBatch.ID + "/balance-grants"
+	gift := gin.H{"kind": "batch_gift", "scope": "activated", "amount_micros": 2000000, "validity_days": 5, "reason": "活动赠金"}
+	var giftResult batchGrantView
+	call(post, grantsPath, "", uuid.NewString(), gift, 200, &giftResult)
+	if giftResult.CreditedCount != 1 || giftResult.PendingCount != 0 {
+		t.Fatalf("gift went outside the activated scope: %+v", giftResult)
+	}
+	compensation := gin.H{"kind": "batch_compensation", "scope": "including_unused", "amount_micros": 5000000, "validity_days": 50, "reason": "历史额度补偿"}
+	grantKey := uuid.NewString()
+	var grant, sameGrant batchGrantView
+	call(post, grantsPath, "", grantKey, compensation, 200, &grant)
+	call(post, grantsPath, "", grantKey, compensation, 200, &sameGrant)
+	if grant.ID != sameGrant.ID || grant.CreditedCount != 1 || grant.PendingCount != 2 {
+		t.Fatalf("grant eligibility or retry was incorrect: %+v %+v", grant, sameGrant)
+	}
+	call(get, desktop+"/wallets", historySession.Session.AccessToken, "", nil, 200, &wallets)
+	if len(wallets) != 1 || wallets[0].Available != 7000000 || len(wallets[0].Grants) != 2 {
+		t.Fatalf("active card did not receive exactly one of each grant: %+v", wallets)
+	}
+	call(post, desktop+"/auth/activations", "", "", activation(historyDevice, historyCodes.Codes[1]), 200, &historySession)
+	call(post, desktop+"/auth/activations", "", "", activation(historyDevice, historyCodes.Codes[1]), 200, &historySession)
+	call(get, desktop+"/wallets", historySession.Session.AccessToken, "", nil, 200, &wallets)
+	if len(wallets) != 1 || wallets[0].Available != 5000000 || len(wallets[0].Grants) != 1 {
+		t.Fatalf("pending compensation failed to issue exactly once at activation: %+v", wallets)
+	}
+	for _, balance := range wallets[0].Grants {
+		if balance.Kind == "batch_compensation" && !balance.ExpiresAt.Equal(*historySession.License.ValidUntil) {
+			t.Fatalf("compensation expiry exceeded license expiry: %+v", balance)
+		}
+	}
+	call(get, batches+"/"+historyBatch.ID, "", "", nil, 200, &details)
+	if len(details.BalanceGrants) != 2 || details.BalanceGrants[0].CreditedCount != 2 || details.BalanceGrants[0].PendingCount != 1 {
+		t.Fatalf("batch grant history did not reflect activation: %+v", details.BalanceGrants)
+	}
+	unusedCard, _, err := findCard(db, "key_digest = ?", service.cardDigest(normalizeCode(historyCodes.Codes[2])), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(post, cards+"/"+unusedCard.ID+"/state", "", "", stateInput{"revoke", "撤销无效卡密", unusedCard.Revision}, 200, nil)
+	call(get, batches+"/"+historyBatch.ID, "", "", nil, 200, &details)
+	if details.BalanceGrants[0].PendingCount != 0 || details.BalanceGrants[0].SkippedCount != 1 {
+		t.Fatalf("revoked unused card remained pending: %+v", details.BalanceGrants)
+	}
+	var newCodes struct{ Codes []string }
+	call(post, batches+"/"+newBatch.ID+"/export", "", "", gin.H{}, 200, &newCodes)
+	call(post, desktop+"/auth/activations", "", "", activation(historyDevice, newCodes.Codes[0]), 200, &historySession)
+	call(get, desktop+"/wallets", historySession.Session.AccessToken, "", nil, 200, &wallets)
+	if len(wallets) != 1 || wallets[0].Available != newBalance || historySession.License.DeviceLimit != 2 {
+		t.Fatalf("new card did not activate with adjusted terms: %+v %+v", historySession.License, wallets)
+	}
 }
 
 func TestIPRegionAddressClassification(t *testing.T) {

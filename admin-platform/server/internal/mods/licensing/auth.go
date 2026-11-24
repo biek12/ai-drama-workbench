@@ -262,6 +262,9 @@ func (s *Service) activateCard(c *gin.Context, purpose string) {
 			if err := grantInitial(tx, card, batch, now); err != nil {
 				return err
 			}
+			if err := grantPendingBatchBalance(tx, card, batch, now); err != nil {
+				return err
+			}
 			if err := s.audit(c, tx, card.ID, device.ID, "activate_card", "", "unused", "active"); err != nil {
 				return err
 			}

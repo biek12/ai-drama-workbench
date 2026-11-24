@@ -22,6 +22,7 @@ const plan = computed(() => plans.value.find((item) => item.plan_version_id === 
 const editing = computed(() => props.operation?.action === 'edit')
 const showTerms = computed(() => editing.value || (props.type === 'license-plans' && props.operation?.action === 'create'))
 const batch = computed(() => props.type === 'license-batches' && props.operation?.action === 'create')
+const balanceGrant = computed(() => props.operation?.action === 'grant-balance')
 
 watch(() => props.operation, async (operation) => {
     const current = ++planGeneration
@@ -31,15 +32,18 @@ watch(() => props.operation, async (operation) => {
     originalPayload = ''
     Object.assign(form, {
         name: terms?.name || '',
-        version: terms?.version || '',
         duration_days: terms?.duration_days ?? 30,
         device_limit: terms?.device_limit ?? 1,
         sale_price: terms?.sale_price_micros == null ? undefined : terms.sale_price_micros / 1000000,
-        ai_balance: (terms?.ai_balance_micros ?? 0) / 1000000,
+        ai_balance: terms ? (terms.ai_balance_micros == null ? undefined : terms.ai_balance_micros / 1000000) : 0,
         plan_version_id: undefined,
         quantity: 10,
         activate_by: '',
         effective_at: '',
+        grant_kind: 'batch_compensation',
+        grant_scope: 'activated',
+        grant_amount: undefined,
+        validity_days: undefined,
         reason: '',
     })
     plans.value = []
@@ -87,7 +91,6 @@ async function submit() {
         }
         const terms = showTerms.value ? {
             name: form.name,
-            version: form.version,
             duration_days: form.duration_days,
             device_limit: form.device_limit,
             sale_price_micros: form.sale_price == null ? undefined : Math.round(form.sale_price * 1000000),
@@ -95,10 +98,34 @@ async function submit() {
         } : undefined
         if (terms && terms.ai_balance_micros == null) throw new Error('请填写每卡初始 AI 余额')
         if (action === 'create') {
-            emit('saved', await licensingRequest(props.endpoint, { input: terms }))
+            const serialized = JSON.stringify(terms)
+            if (serialized !== originalPayload) {
+                originalPayload = serialized
+                originalKey = crypto.randomUUID()
+            }
+            emit('saved', await licensingRequest(props.endpoint, { input: terms, key: originalKey }))
             return
         }
         if (!form.reason.trim()) throw new Error('请填写操作原因')
+        if (balanceGrant.value) {
+            if (!(form.grant_amount > 0) || !Number.isInteger(form.validity_days)) {
+                throw new Error('请填写每卡发放金额和有效天数')
+            }
+            const input = {
+                kind: form.grant_kind,
+                scope: form.grant_scope,
+                amount_micros: Math.round(form.grant_amount * 1000000),
+                validity_days: form.validity_days,
+                reason: form.reason.trim(),
+            }
+            const serialized = JSON.stringify(input)
+            if (serialized !== originalPayload) {
+                originalPayload = serialized
+                originalKey = crypto.randomUUID()
+            }
+            emit('saved', await licensingRequest(props.operation.path, { input, key: originalKey }))
+            return
+        }
         const input = {
             action,
             expected_revision: props.operation.revision,
@@ -158,13 +185,34 @@ async function submit() {
                 </a-descriptions>
             </template>
             <template v-if="showTerms">
-                <a-form-item label="套餐名称" required><a-input v-model:value="form.name" :maxlength="60" :disabled="editing" /></a-form-item>
-                <a-form-item label="版本编号" required><a-input v-model:value="form.version" :maxlength="30" :disabled="editing" placeholder="例如 v1" /></a-form-item>
+                <a-form-item label="套餐名称" required><a-input v-model:value="form.name" :maxlength="60" /></a-form-item>
                 <div class="terms">
                     <a-form-item label="激活后有效天数" required><a-input-number v-model:value="form.duration_days" :min="1" :max="3650" :precision="0" /></a-form-item>
                     <a-form-item label="每卡设备上限" required><a-input-number v-model:value="form.device_limit" :min="1" :max="10" :precision="0" /></a-form-item>
                     <a-form-item label="每卡售价（元）"><a-input-number v-model:value="form.sale_price" :min="0" :max="1000000" :precision="2" /></a-form-item>
-                    <a-form-item label="每卡初始 AI 余额（元）" required extra="激活后到账，与卡密同时到期。"><a-input-number v-model:value="form.ai_balance" :min="0" :max="1000000" :precision="2" /></a-form-item>
+                    <a-form-item label="每卡初始 AI 余额（元）" required extra="激活后到账，与卡密同时到期。"><a-input-number v-model:value="form.ai_balance" :min="0" :max="1000000" :precision="2" placeholder="请输入金额" /></a-form-item>
+                </div>
+            </template>
+            <template v-if="balanceGrant">
+                <a-form-item label="发放类型" required>
+                    <a-radio-group v-model:value="form.grant_kind">
+                        <a-radio value="batch_compensation">异常补偿</a-radio>
+                        <a-radio value="batch_gift">运营赠金</a-radio>
+                    </a-radio-group>
+                </a-form-item>
+                <a-form-item label="发放范围" required extra="已撤销或已到期的卡密不参与发放。">
+                    <a-select v-model:value="form.grant_scope" :get-popup-container="trigger => trigger.parentElement" :options="[
+                        { value: 'activated', label: '仅已激活且未到期的卡密' },
+                        { value: 'including_unused', label: '同时覆盖仍可激活的卡密，首激时到账' },
+                    ]" />
+                </a-form-item>
+                <div class="terms">
+                    <a-form-item label="每卡发放金额（元）" required>
+                        <a-input-number v-model:value="form.grant_amount" :min="0.01" :max="1000000" :precision="2" />
+                    </a-form-item>
+                    <a-form-item label="到账后有效天数" required extra="最晚与卡密同时到期。">
+                        <a-input-number v-model:value="form.validity_days" :min="1" :max="3650" :precision="0" />
+                    </a-form-item>
                 </div>
             </template>
             <a-form-item v-if="operation?.action === 'publish'" label="生效时间（留空立即生效）">

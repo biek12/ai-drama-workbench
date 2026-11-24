@@ -58,7 +58,7 @@ func (s *Service) Init(ctx context.Context, migrate bool) error {
 		if err := s.db.WithContext(ctx).AutoMigrate(
 			&LicensePlanVersion{}, &LicenseBatch{}, &LicenseCard{}, &LicenseCardSecret{}, &LicenseDevice{}, &LicenseChallenge{}, &LicenseSession{},
 			&LicenseUnbind{}, &LicenseEvent{}, &LicenseWallet{}, &LicenseLedgerEntry{}, &LicenseSecureRequest{},
-			&AIBalanceGrant{}, &AIBalanceAllocation{},
+			&AIBalanceGrant{}, &AIBalanceAllocation{}, &LicenseBatchGrant{}, &LicenseBatchGrantRecipient{},
 			&OperationReceipt{}, &ProductionTask{}, &ProductionEpisode{}, &ExecutionLease{}, &ProductionEvent{},
 			&AIProvider{}, &AIJob{}, &AIAttempt{}, &AIPriceVersion{}, &AIQuote{}, &ReconciliationCase{}, &CloudAsset{}, &AssetStorageProfile{}, &AssetStorageDefault{},
 			&RedemptionBatch{}, &RedemptionCode{}, &SystemNotice{}, &ClientRelease{}, &SupportIssue{}, &SupportMessage{},
@@ -144,6 +144,7 @@ func (s *Service) Register(v1 *gin.RouterGroup) {
 	admin.GET("/licenses/batches/:id", s.getBatch)
 	admin.POST("/licenses/batches/:id/export", s.exportBatch)
 	admin.POST("/licenses/batches/:id/state", s.changeBatch)
+	admin.POST("/licenses/batches/:id/balance-grants", s.grantBatchBalance)
 	admin.GET("/licenses/cards", s.listCards)
 	admin.GET("/licenses/cards/:id", s.getCard)
 	admin.POST("/licenses/cards/:id/state", s.changeCard)

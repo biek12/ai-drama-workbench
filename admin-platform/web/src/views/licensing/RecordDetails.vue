@@ -132,12 +132,31 @@ async function restoreSecret() {
             <a-space wrap>
                 <a-button v-if="router.hasRoute('license-cards')" @click="router.push({ name: 'license-cards', query: { batch_id: record.batch_id } })">查看批内卡密</a-button>
                 <a-button v-if="record.export_ready && can('export')" type="primary" @click="emit('export')">导出卡密 CSV</a-button>
+                <a-button v-if="can('grant-balance')" @click="operate('grant-balance', '发放赠金或补偿', '额度将单独记入卡密的钱包流水。')">
+                    发放赠金或补偿
+                </a-button>
                 <a-button v-if="can('change-state')" :danger="!record.frozen" @click="operate(record.frozen ? 'restore' : 'freeze',
                     record.frozen ? '恢复批次' : '冻结批次',
                     record.frozen ? '恢复后仍按各卡密的状态和有效期判断是否可用。' : '本批共 ' + record.quantity + ' 张，已激活 ' + record.activated_count + ' 张。冻结后暂停该批次的新激活，已激活客户端将进入查询模式。', !record.frozen)">
                     {{ record.frozen ? '恢复批次' : '冻结批次' }}
                 </a-button>
             </a-space>
+            <a-card v-if="detail.balance_grants?.length" size="small" title="赠金与补偿记录">
+                <a-list :data-source="detail.balance_grants" :pagination="{ pageSize: 5, hideOnSinglePage: true }">
+                    <template #renderItem="{ item }">
+                        <a-list-item>
+                            <a-list-item-meta>
+                                <template #title>{{ displayCell('kind', item) }} · 每卡 {{ quantity(item.amount_micros, 'cny_micros') }} · {{ item.validity_days }} 天</template>
+                                <template #description>
+                                    <div>已到账 {{ item.credited_count }} 张 · 待激活 {{ item.pending_count }} 张<span v-if="item.skipped_count"> · 未发放 {{ item.skipped_count }} 张</span></div>
+                                    <div>{{ item.scope === 'activated' ? '仅已激活卡密' : '含待激活卡密' }} · {{ dateTime(item.created_at) }} · {{ item.created_by }}</div>
+                                    <div>{{ item.reason }}</div>
+                                </template>
+                            </a-list-item-meta>
+                        </a-list-item>
+                    </template>
+                </a-list>
+            </a-card>
         </template>
         <template v-if="type === 'license-cards'">
             <a-alert v-if="record.batch_frozen" show-icon type="warning" message="所属批次已冻结，卡密受批次状态限制。" />
@@ -232,6 +251,8 @@ async function restoreSecret() {
         </template>
         <a-space v-if="type === 'license-plans' && can('change-state')" wrap>
             <a-button v-if="record.state === 'draft'" @click="operate('edit', '修改草稿')">修改草稿</a-button>
+            <a-button v-if="['published', 'scheduled'].includes(record.state)" type="primary"
+                @click="operate('edit', '修改套餐', '保存后生成新版并替换当前发码版本。已有批次中的卡密继续按发卡时的权益激活和使用。')">修改套餐</a-button>
             <a-button v-if="record.state === 'draft'" type="primary" @click="operate('publish', '发布套餐', '生效后可在发码时选用这个版本。')">发布套餐</a-button>
             <a-button v-if="['published', 'scheduled'].includes(record.state)" danger @click="operate('retire', '停用套餐', '停用后此版本不能用于发新卡；此前生成的卡密继续沿用批次规则。', true)">停用套餐</a-button>
         </a-space>

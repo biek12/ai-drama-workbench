@@ -312,6 +312,10 @@ class Licensing {
     return this.authed('notices', { query: new URLSearchParams({ client_version: version }) })
   }
 
+  notice(noticeId: string, version: string): Promise<ServiceNotice> {
+    return this.authed('notices/' + id(noticeId), { query: new URLSearchParams({ client_version: version }) })
+  }
+
   redeem(input: { redemption_code: string; request_id: string }): Promise<RedemptionResult> {
     const code = typeof input?.redemption_code === 'string' ? input.redemption_code.trim().toUpperCase() : ''
     if (!/^RC-[A-Z2-7]{32}$/.test(code)) throw new CloudError('请输入有效的充值码', 'INVALID_INPUT')

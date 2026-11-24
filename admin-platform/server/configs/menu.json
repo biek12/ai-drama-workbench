@@ -551,6 +551,19 @@
                                 "path": "/api/v1/admin/licenses/batches/{id}/state"
                             }
                         ]
+                    },
+                    {
+                        "code": "grant-balance",
+                        "name": "批次赠金与补偿",
+                        "sequence": 1,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/licenses/batches/{id}/balance-grants"
+                            }
+                        ]
                     }
                 ]
             },

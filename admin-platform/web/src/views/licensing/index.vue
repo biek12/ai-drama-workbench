@@ -137,15 +137,22 @@ watch([() => route.name, routeRecordId], () => {
 }, { immediate: true })
 
 function openAction(action) {
-    const suffix = route.name === 'license-unbinds' ? '/review' : action.action === 'request-unbind' ? '/unbind-requests' : '/state'
+    const suffixes = { 'request-unbind': '/unbind-requests', 'grant-balance': '/balance-grants' }
+    const suffix = route.name === 'license-unbinds' ? '/review' : suffixes[action.action] || '/state'
     operation.value = { ...action, path: settings.value.endpoint + '/' + recordId.value + suffix }
 }
 
 function finish(result) {
     operation.value = undefined
-    message.success('操作已完成')
+    if (result.batch_grant_id) {
+        message.success('发放已登记，已到账 ' + result.credited_count + ' 张，待激活 ' + result.pending_count + ' 张')
+    } else {
+        message.success('操作已完成')
+    }
     if (recordId.value === 'new') {
         void router.replace(location(result[settings.value.id]))
+    } else if (route.name === 'license-plans' && result.plan_version_id !== recordId.value) {
+        void router.replace(location(result.plan_version_id))
     } else if (result.unbind_request_id && route.name === 'license-devices' && router.hasRoute('license-unbinds')) {
         void router.push({ name: 'license-unbinds', params: { recordId: result.unbind_request_id } })
     } else {

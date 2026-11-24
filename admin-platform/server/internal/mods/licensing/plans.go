@@ -8,9 +8,7 @@ import (
 
 	"github.com/LyricTian/gin-admin/v10/pkg/util"
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 type planTerms struct {
@@ -34,8 +32,8 @@ type LicensePlanVersion struct {
 }
 
 func (p *planTerms) normalize() bool {
-	p.Name, p.Version = strings.TrimSpace(p.Name), strings.TrimSpace(p.Version)
-	return p.Name != "" && utf8.RuneCountInString(p.Name) <= 60 && p.Version != "" && utf8.RuneCountInString(p.Version) <= 30 &&
+	p.Name = strings.TrimSpace(p.Name)
+	return p.Name != "" && utf8.RuneCountInString(p.Name) <= 60 &&
 		p.DurationDays >= 1 && p.DurationDays <= 3650 && p.DeviceLimit >= 1 && p.DeviceLimit <= 10 &&
 		p.AIBalanceMicros != nil && validBalanceGrant(*p.AIBalanceMicros) &&
 		(p.SalePriceMicros == nil || validBalanceGrant(*p.SalePriceMicros)) && p.EraseMS == 0 && p.AIPoints == 0
@@ -72,27 +70,25 @@ func (s *Service) createPlan(c *gin.Context) {
 		return
 	}
 	if !terms.normalize() {
-		fail(c, bad("请检查套餐名称、版本、有效期、设备上限和初始额度"))
+		fail(c, bad("请检查套餐名称、有效期、设备上限和初始额度"))
 		return
 	}
-	item := LicensePlanVersion{ID: uuid.NewString(), Terms: terms, State: "draft", Revision: 1}
-	status := http.StatusCreated
+	terms.Version = ""
+	var item LicensePlanVersion
+	status := http.StatusOK
+	actor := util.FromUserID(c.Request.Context())
 	err := s.tx(c, func(tx *gorm.DB) error {
-		result := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "name"}, {Name: "version"}}, DoNothing: true}).Create(&item)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected == 0 {
-			if err := tx.Where("name = ? AND version = ?", terms.Name, terms.Version).Take(&item).Error; err != nil {
-				return err
+		var err error
+		item, err = once(c, tx, actor, "create_plan", terms, func() (LicensePlanVersion, error) {
+			created := LicensePlanVersion{ID: newID(), Terms: terms, State: "draft", Revision: 1}
+			created.Terms.Version = newVersion()
+			if err := tx.Create(&created).Error; err != nil {
+				return created, err
 			}
-			if requestFingerprint(item.Terms) != requestFingerprint(terms) || item.State != "draft" {
-				return &fault{409, "PLAN_VERSION_EXISTS", "套餐版本已存在"}
-			}
-			status = http.StatusOK
-			return nil
-		}
-		return s.audit(c, tx, item.ID, util.FromUserID(c.Request.Context()), "create_plan", "", "", item.State)
+			status = http.StatusCreated
+			return created, s.audit(c, tx, created.ID, actor, "create_plan", "", "", created.State)
+		})
+		return err
 	})
 	if err != nil {
 		fail(c, err)
@@ -131,13 +127,33 @@ func (s *Service) changePlan(c *gin.Context) {
 		before := item.State
 		switch input.Action {
 		case "edit":
-			if item.State != "draft" {
+			if item.State != "draft" && item.State != "published" {
 				return errConflict
 			}
-			if input.Terms == nil || !input.Terms.normalize() ||
-				input.Terms.Name != item.Terms.Name || input.Terms.Version != item.Terms.Version {
-				return bad("请检查套餐规则，名称与版本编号在创建后固定")
+			if input.Terms == nil || !input.Terms.normalize() {
+				return bad("请检查套餐名称、有效期、设备上限和初始额度")
 			}
+			if item.State == "published" {
+				actor := util.FromUserID(c.Request.Context())
+				previous := item
+				effective := time.Now().UTC()
+				if previous.EffectiveAt != nil && previous.EffectiveAt.After(effective) {
+					effective = *previous.EffectiveAt
+				}
+				input.Terms.Version = newVersion()
+				item = LicensePlanVersion{ID: newID(), Terms: *input.Terms, State: "published", EffectiveAt: &effective, Revision: 1}
+				if err := tx.Model(&previous).Updates(map[string]any{"state": "retired", "revision": previous.Revision + 1}).Error; err != nil {
+					return err
+				}
+				if err := tx.Create(&item).Error; err != nil {
+					return err
+				}
+				if err := s.audit(c, tx, previous.ID, actor, "replace_plan", input.Reason, previous.Terms.Version, item.Terms.Version); err != nil {
+					return err
+				}
+				return s.audit(c, tx, item.ID, actor, "replace_plan", input.Reason, previous.Terms.Version, item.Terms.Version)
+			}
+			input.Terms.Version = item.Terms.Version
 			item.Terms = *input.Terms
 		case "publish":
 			if item.State != "draft" || item.Terms.AIBalanceMicros == nil {

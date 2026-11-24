@@ -25,6 +25,8 @@ const notices = ref<ServiceNotice[]>([])
 const notice = ref<ServiceNotice>()
 const noticeError = ref(false)
 const noticeLoading = ref(false)
+const noticeDetailLoading = ref(false)
+let noticeDetailGeneration = 0
 let generation = 0
 let noticeGeneration = 0
 
@@ -47,7 +49,7 @@ watch(() => auth.authorization?.license.license_id, loadWallets)
 async function loadNotices(): Promise<void> {
   const current = ++noticeGeneration
   notices.value = []
-  notice.value = undefined
+  closeNotice()
   noticeError.value = false
   noticeLoading.value = false
   if (!auth.authorization || preview.active) return
@@ -59,6 +61,26 @@ async function loadNotices(): Promise<void> {
     if (current === noticeGeneration) noticeError.value = true
   } finally {
     if (current === noticeGeneration) noticeLoading.value = false
+  }
+}
+
+function closeNotice(): void {
+  noticeDetailGeneration++
+  notice.value = undefined
+  noticeDetailLoading.value = false
+}
+
+async function openNotice(item: ServiceNotice): Promise<void> {
+  const current = ++noticeDetailGeneration
+  notice.value = item
+  noticeDetailLoading.value = true
+  try {
+    const detail = await licenseRequest('controller/app/notice', { notice_id: item.notice_id })
+    if (current === noticeDetailGeneration) notice.value = detail
+  } catch {
+    // The list already includes the plain text fallback.
+  } finally {
+    if (current === noticeDetailGeneration) noticeDetailLoading.value = false
   }
 }
 onMounted(loadNotices)
@@ -148,7 +170,7 @@ const pendingTasks = demoTasks.filter((task) => task.status !== '已完成')
         <template #renderItem="{ item }">
           <a-list-item>
             <a-list-item-meta :description="item.summary">
-              <template #title><a-button type="link" @click="notice = item">{{ item.title }}</a-button></template>
+              <template #title><a-button type="link" @click="openNotice(item)">{{ item.title }}</a-button></template>
             </a-list-item-meta>
           </a-list-item>
         </template>
@@ -158,13 +180,27 @@ const pendingTasks = demoTasks.filter((task) => task.status !== '已完成')
         <span>暂无公告</span>
       </div>
     </a-card>
-    <a-modal :open="Boolean(notice)" :title="notice?.title" :footer="null" @cancel="notice = undefined">
-      <p style="white-space: pre-wrap; overflow-wrap: anywhere">{{ notice?.body }}</p>
+    <a-modal :open="Boolean(notice)" :title="notice?.title" :footer="null" width="min(760px, calc(100vw - 32px))" @cancel="closeNotice">
+      <a-spin :spinning="noticeDetailLoading">
+        <div v-if="notice?.body_html" class="notice-body" v-html="notice.body_html" />
+        <p v-else class="notice-body notice-plain">{{ notice?.body }}</p>
+      </a-spin>
     </a-modal>
   </div>
 </template>
 
 <style scoped lang="scss">
+.notice-body {
+  max-height: 65vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.notice-body :deep(ul) { list-style: disc; padding-inline-start: 1.5em; }
+.notice-body :deep(ol) { list-style: decimal; padding-inline-start: 1.5em; }
+.notice-body :deep(pre) { white-space: pre-wrap; }
+.notice-plain { white-space: pre-wrap; }
+
 .home-overview {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
 }

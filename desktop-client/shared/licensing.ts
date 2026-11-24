@@ -98,6 +98,7 @@ export interface ServiceNotice {
   title: string
   summary: string
   body: string
+  body_html?: string
   published_at: string
 }
 
@@ -145,6 +146,7 @@ export interface LicenseOperations {
   'controller/quota/entry': [{ entry_id: string }, LedgerEntry]
   'controller/quota/redeem': [{ redemption_code: string; request_id: string }, RedemptionResult]
   'controller/app/notices': [undefined, ServiceNotice[]]
+  'controller/app/notice': [{ notice_id: string }, ServiceNotice]
   'controller/issues/list': [{ page: number }, CloudPage<CloudIssue>]
   'controller/issues/get': [{ issue_id: string }, CloudIssueDetails]
   'controller/issues/create': [{ description: string; task_id?: string; request_id: string }, CloudIssue]

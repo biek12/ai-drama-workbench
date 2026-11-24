@@ -24,6 +24,7 @@ const redeemError = ref('')
 const redeeming = ref(false)
 const creditLabels: Record<string, string> = {
   activation_grant: '激活赠送', redemption: '充值兑换', reserve: '作业预占', settle: '作业结算',
+  batch_gift: '运营赠金', batch_compensation: '异常补偿',
   release: '释放预占', refund: '退回余额', expire: '余额到期',
 }
 let lastCode = ''

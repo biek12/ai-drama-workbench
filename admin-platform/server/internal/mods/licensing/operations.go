@@ -9,9 +9,12 @@ import (
 	"github.com/LyricTian/gin-admin/v10/pkg/util"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/rs/xid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+func newVersion() string { return "v-" + xid.New().String() }
 
 // OperationReceipt is committed in the same transaction as its business effect.
 type OperationReceipt struct {
@@ -83,6 +86,8 @@ func findRecord[T any](db *gorm.DB, c *gin.Context) (T, error) {
 func listRecords[T any](s *Service, c *gin.Context, fields ...string) {
 	query := s.db.WithContext(c.Request.Context()).Model(new(T))
 	switch any(new(T)).(type) {
+	case *SystemNotice:
+		query = query.Omit("BodyHTML")
 	case *AIProvider:
 		if capability := c.Query("capability"); capability != "" {
 			if !validCapability(capability) {

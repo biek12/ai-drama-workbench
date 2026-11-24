@@ -19,7 +19,7 @@
 
 <script setup>
 import { Form } from 'ant-design-vue'
-import { onMounted, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 
 import TinyEditor from '@tinymce/tinymce-vue'
 
@@ -61,7 +61,7 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'ready'])
 
 const spinning = ref(true)
-const content = ref('')
+const content = ref(props.modelValue)
 const opts = deepMerge(
     {
         language: 'zh-Hans',
@@ -93,11 +93,6 @@ watch(
         onFieldChange()
     }
 )
-
-onMounted(() => {
-    content.value = props.modelValue
-    tinymce.init({})
-})
 
 /**
  * 初始化

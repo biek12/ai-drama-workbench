@@ -4,6 +4,7 @@ import { Modal, message } from 'ant-design-vue'
 import { useRoute, useRouter } from 'vue-router'
 import { licensingRequest } from '@/apis/modules/licensing'
 import { useResponsive } from '@/hooks'
+import Editor from '@/components/Editor/Editor.vue'
 import { capabilities, catalog, display, effectiveState, names, options, standardMeterOptions, statusColors, statusKeys, terms } from './catalog'
 import ProviderPresetField from './ProviderPresetField.vue'
 import ProviderFinance from './ProviderFinance.vue'
@@ -39,6 +40,16 @@ const hasNextStep = computed(() => wizardStep.value && activeStep.value < wizard
 const nativeProvider = computed(() => findProviderPreset(fields.adapter)?.native === true)
 const nativeCapabilityOptions = computed(() => options([...new Set(nativeModels.value.map(model => model.capability))]))
 const visibleFields = computed(() => (wizardStep.value?.fields ?? operation.value?.fields ?? []).filter(usesField))
+const noticeEditing = computed(() => visibleFields.value.some(field => field.type === 'rich-text'))
+const noticeEditorOptions = {
+    menubar: false,
+    height: 'clamp(340px, 55vh, 680px)',
+    plugins: 'lists preview fullscreen',
+    toolbar: 'undo redo | blocks | bold italic underline strikethrough | bullist numlist blockquote | removeformat preview fullscreen',
+    block_formats: '正文=p;标题=h2;小标题=h3;次级标题=h4;代码块=pre',
+    valid_elements: 'p,h2,h3,h4,strong/b,em/i,u,s/strike,ul,ol,li,blockquote,br,hr,code,pre',
+    content_style: 'body { font: 16px/1.65 system-ui, sans-serif; margin: 20px 24px; overflow-wrap: anywhere } pre { white-space: pre-wrap }',
+}
 const nativeModelsAdapter = computed(() => nativeProvider.value && visibleFields.value.some(field => field.type === 'models') ? fields.adapter : undefined)
 const officialPrices = computed(() => new Map((record.value?.official_model_prices ?? []).map(option => [modelKey(option), option])))
 const selectedOfficialPrice = model => nativeModels.value.find(option => modelKey(option) === modelKey(model) && option.official_pricing)
@@ -62,6 +73,7 @@ const visibleSections = computed(() => (settings.value?.sections ?? []).map(sect
     return section
 }))
 const requiresReason = computed(() => operation.value && operation.value.action !== 'export' &&
+    !(noticeEditing.value && operation.value.action === 'create') &&
     (operation.value.requireReason || settings.value?.requireReason !== false))
 const retailCapability = computed(() => fields.capability ?? record.value?.capability)
 const financeKeys = ['estimated_revenue_micros', 'estimated_cost_micros', 'usage_cost_micros', 'revenue_micros', 'cost_micros', 'margin_micros']
@@ -238,6 +250,11 @@ async function open(item) {
     for (const field of item.fields) {
         const value = (item.action === 'edit' ? record.value?.[field.key] : undefined) ?? item.defaults?.[field.key]
         fields[field.key] = field.type === 'models' ? (value ?? []).map(model => ({ ...model })) : value
+        if (field.type === 'rich-text') {
+            const plain = record.value?.body || ''
+            const escaped = plain.replace(/[&<>]/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[character])
+            fields[field.key] = value ?? (plain ? '<p>' + escaped.replace(/\r\n?|\n/g, '<br>') + '</p>' : '')
+        }
         if (field.type === 'money') fields[field.key] = yuan(value)
         if (field.type === 'retail-meter') fields.meter ||= standardMeterOptions(retailCapability.value)[0].value
         if (field.type === 'model-costs') {
@@ -625,6 +642,7 @@ function exportAudit() {
                     <a-descriptions bordered size="small" :column="{xs:1,sm:1,md:2,xl:3}">
                         <a-descriptions-item v-for="key in settings.details" :key="key" :label="titleFor(key)" :span="wideDetailKeys.has(key) && !isPhone ? 3 : 1">
                             <a-tag v-if="statusKeys.has(key)" :color="statusColors[valueFor(record,key)]">{{ display(valueFor(record,key),key) }}</a-tag>
+                            <div v-else-if="route.name === 'system-notices' && key === 'body' && record.body_html" class="notice-content" v-html="record.body_html" />
                             <span v-else class="detail-value">{{ display(valueFor(record,key),key) }}</span>
                         </a-descriptions-item>
                     </a-descriptions>
@@ -661,8 +679,10 @@ function exportAudit() {
             </div>
         </a-spin>
 
-        <a-modal :open="Boolean(operation)" :title="operation?.title" :width="isPhone ? 'calc(100vw - 24px)' : 720" :confirm-loading="pending" :closable="!pending"
-            :mask-closable="false" :keyboard="!pending" :body-style="wizardSteps ? { maxHeight:'66vh', overflowY:'auto' } : undefined"
+        <a-modal :open="Boolean(operation)" :title="operation?.title" :width="noticeEditing ? 'min(1120px, calc(100vw - 24px))' : isPhone ? 'calc(100vw - 24px)' : 720"
+            :style="noticeEditing ? { top: '3vh' } : undefined" :confirm-loading="pending" :closable="!pending"
+            :mask-closable="false" :keyboard="!pending"
+            :body-style="noticeEditing ? { maxHeight: '78vh', overflowY: 'auto' } : wizardSteps ? { maxHeight: '66vh', overflowY: 'auto' } : undefined"
             ok-text="确认提交" cancel-text="取消" @ok="submit" @cancel="closeOperation">
             <a-steps v-if="wizardSteps" class="wizard-steps" size="small" :current="activeStep"
                 :items="wizardSteps.map(step => ({ title: step.title }))" />
@@ -672,9 +692,9 @@ function exportAudit() {
             <a-alert v-if="fields.adapter === 'VOLC_VISUAL' && visibleFields.some(field => field.key === 'concurrency')"
                 class="dialog-alert" type="info" show-icon
                 message="通用 3.0 文生图、SeedEdit 3.0 图生图和图像特效。免费试用并发为 1。" />
-            <a-form layout="vertical" :disabled="pending" :class="{ 'routing-fields': wizardStep?.title === '能力与模型' }">
+            <a-form layout="vertical" :disabled="pending" :class="{ 'routing-fields': wizardStep?.title === '能力与模型', 'notice-fields': noticeEditing }">
                 <a-form-item v-for="item in visibleFields" :key="item.key" :label="operationLabel(item)" :required="!item.optional"
-                    :class="{ 'full-width': item.type === 'models' }"
+                    :class="{ 'full-width': item.type === 'models' || item.type === 'rich-text', 'notice-summary': noticeEditing && item.key === 'summary' }"
                     :extra="operationExtra(item)">
                     <ProviderPresetField v-if="item.type === 'provider-preset'" :adapter="fields.adapter" v-model:name="fields.name"
                         :endpoint="fields.endpoint" @update:adapter="changeProviderAdapter" @update:endpoint="updateProviderEndpoint" />
@@ -684,6 +704,8 @@ function exportAudit() {
                     <OperationSelect v-else-if="item.type === 'select'" v-model:value="fields[item.key]"
                         :options="item.options"
                         @change="value => route.name === 'billing-prices' && item.key === 'capability' && changeRetailCapability(value)" />
+                    <Editor v-else-if="item.type === 'rich-text'" v-model="fields[item.key]"
+                        :options="noticeEditorOptions" :disabled="pending" />
                     <a-textarea v-else-if="item.type === 'area'" v-model:value="fields[item.key]" :rows="4" />
                     <div v-else-if="item.type === 'model-costs'" class="model-costs">
                         <div v-for="model in fields.model_costs" :key="modelKey(model)" class="model-cost">
@@ -745,14 +767,9 @@ function exportAudit() {
                     <a-switch v-else-if="item.type === 'switch'" v-model:checked="fields[item.key]" />
                     <a-input v-else v-model:value="fields[item.key]" :placeholder="item.placeholder" :type="item.type === 'date' ? 'datetime-local' : 'text'" />
                 </a-form-item>
-                <a-form-item v-if="requiresReason" label="操作原因" required>
+                <a-form-item v-if="requiresReason" class="full-width" label="操作原因" required>
                     <a-textarea v-model:value="fields.reason" :maxlength="500" :rows="3" show-count />
                 </a-form-item>
-                <a-card v-if="route.name === 'system-notices' && fields.title" size="small" title="公告预览">
-                    <h3>{{ fields.title }}</h3>
-                    <p>{{ fields.summary }}</p>
-                    <div class="detail-value">{{ fields.body }}</div>
-                </a-card>
             </a-form>
             <template v-if="wizardSteps" #footer>
                 <a-button v-if="activeStep > 0" :disabled="pending" @click="previousStep">上一步</a-button>
@@ -764,6 +781,17 @@ function exportAudit() {
 </template>
 
 <style scoped>
+.notice-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:16px}
+.notice-fields .full-width{grid-column:1/-1}
+.notice-summary{grid-column:span 2}
+.notice-content{line-height:1.65;overflow-wrap:anywhere}
+.notice-content :deep(ul){list-style:disc;padding-inline-start:1.5em}
+.notice-content :deep(ol){list-style:decimal;padding-inline-start:1.5em}
+.notice-content :deep(pre){white-space:pre-wrap}
+@media(max-width:680px){
+    .notice-fields{grid-template-columns:minmax(0,1fr)}
+    .notice-summary{grid-column:auto}
+}
 .operation-view,.detail-stack{display:grid;gap:16px}
 .page-heading{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .page-heading h1{margin:4px 0 0;font-size:23px}

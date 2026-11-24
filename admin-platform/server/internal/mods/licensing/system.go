@@ -22,6 +22,7 @@ type SystemNotice struct {
 	Title       string     `gorm:"size:120" json:"title"`
 	Summary     string     `gorm:"size:260" json:"summary"`
 	Body        string     `gorm:"type:text" json:"body"`
+	BodyHTML    string     `gorm:"type:text" json:"body_html,omitempty"`
 	Audience    string     `gorm:"size:16" json:"audience"`
 	MinVersion  string     `gorm:"size:30" json:"min_version"`
 	MaxVersion  string     `gorm:"size:30" json:"max_version"`
@@ -54,6 +55,7 @@ func (s *Service) changeNotice(c *gin.Context) {
 		Title       string     `json:"title"`
 		Summary     string     `json:"summary"`
 		Body        string     `json:"body"`
+		BodyHTML    *string    `json:"body_html"`
 		Audience    string     `json:"audience"`
 		MinVersion  string     `json:"min_version"`
 		MaxVersion  string     `json:"max_version"`
@@ -61,11 +63,11 @@ func (s *Service) changeNotice(c *gin.Context) {
 	}
 	adminMutation(s, c, "notice", func(tx *gorm.DB, actor string, input payload) (SystemNotice, error) {
 		var item SystemNotice
+		creating := c.Param("id") == ""
 		reason := strings.TrimSpace(input.Reason)
-		if !validReason(reason) {
+		if (!creating || reason != "") && !validReason(reason) {
 			return item, bad("请填写公告操作原因")
 		}
-		creating := c.Param("id") == ""
 		if creating {
 			item.ID, item.State = newID(), "draft"
 		} else {
@@ -85,14 +87,24 @@ func (s *Service) changeNotice(c *gin.Context) {
 			if item.State != "draft" && item.State != "withdrawn" {
 				return item, errConflict
 			}
-			if !boundedText(input.Title, 120) || !boundedText(input.Summary, 260) || !boundedText(input.Body, 6000) ||
+			if !boundedText(input.Title, 120) || !boundedText(input.Summary, 260) ||
 				(input.Audience != "all" && input.Audience != "active") ||
 				(input.MinVersion != "" && !semverPattern.MatchString(input.MinVersion)) ||
 				(input.MaxVersion != "" && !semverPattern.MatchString(input.MaxVersion)) ||
 				(input.MinVersion != "" && input.MaxVersion != "" && compareVersion(input.MinVersion, input.MaxVersion) > 0) {
 				return item, bad("请检查公告内容、受众和版本范围")
 			}
-			item.Title, item.Summary, item.Body = strings.TrimSpace(input.Title), strings.TrimSpace(input.Summary), strings.TrimSpace(input.Body)
+			item.Title, item.Summary = strings.TrimSpace(input.Title), strings.TrimSpace(input.Summary)
+			item.Body, item.BodyHTML = strings.TrimSpace(input.Body), ""
+			if input.BodyHTML != nil {
+				plain, rich, err := sanitizeNoticeBody(*input.BodyHTML)
+				if err != nil {
+					return item, err
+				}
+				item.Body, item.BodyHTML = plain, rich
+			} else if !boundedText(item.Body, 6000) {
+				return item, bad("请填写公告正文，最多 6000 字")
+			}
 			item.Audience, item.MinVersion, item.MaxVersion = input.Audience, input.MinVersion, input.MaxVersion
 			item.State, item.PublishedAt = "draft", nil
 			if creating {
@@ -141,6 +153,8 @@ func (s *Service) desktopNotices(c *gin.Context) {
 				return errNotFound
 			}
 			query = query.Where("id = ?", id)
+		} else {
+			query = query.Omit("BodyHTML")
 		}
 		return query.Order("published_at DESC, id DESC").Find(&rows).Error
 	})
