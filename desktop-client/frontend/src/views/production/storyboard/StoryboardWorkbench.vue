@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {
-  ArrowLeftOutlined, DownloadOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined,
+  ArrowLeftOutlined, DownloadOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, VideoCameraOutlined,
 } from '@ant-design/icons-vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -72,7 +72,11 @@ const currentScript = computed(() => savedScript(JSON.stringify([outputId.value,
 const episodeProgress = computed(() => new Map(progress.value.filter((item) => item.outputId === outputId.value).map((item) => [item.episode, item])))
 const activeProgress = computed(() => episodeProgress.value.get(episode.value))
 const done = computed(() => [...episodeProgress.value.values()].filter((item) => item.state === 'done' && episodes.value.some(({ name }) => name === item.episode)).length)
-const visibleEpisodes = computed(() => episodes.value.filter(({ name }) => name.toLowerCase().includes(filter.value.trim().toLowerCase())))
+const visibleEpisodes = computed(() => {
+  const term = filter.value.trim().toLowerCase()
+  return episodes.value.map(({ name }, index) => ({ name, number: index + 1 }))
+    .filter(({ name }) => name.toLowerCase().includes(term))
+})
 const selection = computed<OutputEpisodeSelection | undefined>(() => output.value && episode.value
   ? { dramaId, outputId: output.value.id, episode: episode.value } : undefined)
 const versionRuns = computed(() => runs.value.filter(({ shot }) => shot?.outputId === outputId.value && shot.episode === episode.value))
@@ -338,32 +342,33 @@ onUnmounted(() => {
 
 <template>
     <div class="story-workbench">
-      <header class="workbench-nav">
-        <nav aria-label="演算台导航">
-          <button v-for="item in navigation" :key="item.key" type="button" :aria-current="section === item.key ? 'page' : undefined"
-            @click="section = item.key">{{ item.label }}</button>
-        </nav>
-        <a-space wrap>
-          <AppearancePicker />
-          <RouteButton :to="{ name: RouteName.dramaDetail, params: { dramaId }, query: { tab: 'storyboard' } }" size="small">
-            <ArrowLeftOutlined /> 返回剧目详情
-          </RouteButton>
-        </a-space>
-      </header>
-      <header class="workbench-toolbar">
-        <div class="workbench-title">
-          <h1>{{ title }}</h1>
-          <span v-if="episode && section === 'shots'">{{ episode }}</span>
+      <header class="storyboard-header">
+        <div class="workbench-nav">
+          <nav aria-label="演算台导航">
+            <button v-for="item in navigation" :key="item.key" type="button" :aria-current="section === item.key ? 'page' : undefined"
+              @click="section = item.key">{{ item.label }}</button>
+          </nav>
+          <a-space wrap>
+            <AppearancePicker />
+            <RouteButton :to="{ name: RouteName.dramaDetail, params: { dramaId }, query: { tab: 'storyboard' } }" size="small">
+              <ArrowLeftOutlined /> 返回剧目详情
+            </RouteButton>
+          </a-space>
         </div>
-        <a-space wrap>
-          <a-button :loading="loading" size="small" @click="refresh(true)" aria-label="刷新工作台"><ReloadOutlined /></a-button>
-          <template v-if="section === 'shots'">
-            <a-button size="small" :disabled="!selection" @click="playSource()"><PlayCircleOutlined /> 预览成片</a-button>
-            <a-button size="small" :disabled="!shots.length" @click="exportShots"><DownloadOutlined /> 导出分镜</a-button>
-            <a-button size="small" type="primary" :disabled="!selection || busyAnalysis || loadingShots || !!shots.length" :loading="analyzing"
-              @click="analysisConfirm = selection">{{ activeProgress?.state === 'failed' ? '重新分析' : '分析分镜' }}</a-button>
-          </template>
-        </a-space>
+        <div class="workbench-toolbar">
+          <div class="workbench-title">
+            <h1>{{ title }}</h1>
+          </div>
+          <a-space wrap>
+            <a-button :loading="loading" size="small" @click="refresh(true)" aria-label="刷新工作台"><ReloadOutlined /></a-button>
+            <template v-if="section === 'shots'">
+              <a-button size="small" :disabled="!selection" @click="playSource()"><PlayCircleOutlined /> 预览成片</a-button>
+              <a-button size="small" :disabled="!shots.length" @click="exportShots"><DownloadOutlined /> 导出分镜</a-button>
+              <a-button size="small" type="primary" :disabled="!selection || busyAnalysis || loadingShots || !!shots.length" :loading="analyzing"
+                @click="analysisConfirm = selection">{{ activeProgress?.state === 'failed' ? '重新分析' : '分析分镜' }}</a-button>
+            </template>
+          </a-space>
+        </div>
       </header>
       <a-alert v-if="statusError || actionError" class="workbench-alert" type="error" show-icon :message="statusError || actionError" />
       <a-empty v-if="detail === null" description="找不到这部剧" />
@@ -378,7 +383,8 @@ onUnmounted(() => {
           </div>
           <div class="episode-nav">
             <button v-for="item in visibleEpisodes" :key="item.name" type="button" :aria-current="episode === item.name ? 'true' : undefined" @click="episode = item.name">
-              <span :title="item.name">{{ item.name }}</span>
+              <span class="episode-number" aria-hidden="true">{{ String(item.number).padStart(2, '0') }}</span>
+              <span class="episode-name" :title="item.name">{{ item.name }}</span>
               <i :class="episodeProgress.get(item.name)?.state" :aria-label="episodeProgress.get(item.name)?.state === 'done' ? '已分析' : '待完成'"></i>
             </button>
             <p v-if="!visibleEpisodes.length">暂无分集</p>
@@ -399,9 +405,14 @@ onUnmounted(() => {
           </header>
           <a-alert v-if="shotsError" type="warning" show-icon :message="shotsError" />
           <a-spin v-if="loadingShots || loading && !detail" class="shots-empty" />
-          <a-empty v-else-if="!shots.length" class="shots-empty"
-            :description="!selection ? '完成转码后即可分析分镜' : busyAnalysis ? '任务正在处理，可在「任务」查看进度'
-              : activeProgress?.state === 'done' ? '镜头结果不可读取，可刷新工作台' : '分析当前分集后可查看镜头、四宫格和画面提示词'" />
+          <section v-else-if="!shots.length" class="shots-empty shots-empty-state" aria-label="当前分集的分镜状态">
+            <div class="shots-empty-icon"><VideoCameraOutlined aria-hidden="true" /></div>
+            <h3>{{ selection && activeProgress?.state === 'done' ? '镜头结果暂不可读' : selection && busyAnalysis ? '正在分析分镜' : '该集暂无分镜' }}</h3>
+            <p>{{ !selection ? '完成转码后可在此分析分镜。' : busyAnalysis ? '可在「任务」中查看处理进度。'
+              : activeProgress?.state === 'done' ? '刷新工作台后可重新读取镜头。' : '分析后可查看镜头、四宫格和画面提示词。' }}</p>
+            <RouteButton v-if="!selection && detail" size="small"
+              :to="{ name: RouteName.dramaDetail, params: { dramaId } }">查看剧集</RouteButton>
+          </section>
           <StoryboardShotCard v-for="(shot, index) in shots" :key="shotKey(index)" :shot="shot" :index="index" :notes="notesFor(shot, index)"
             :runs="versionRuns.filter((run) => run.shot?.index === index)" :characters="project?.characters ?? []" :script="currentScript" :saving="saving"
             @preview="(kind, id) => kind === 'source' ? playSource(shot) : id && playGenerated(id)"
@@ -487,18 +498,20 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.story-workbench { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; background-color: var(--paper); background-image: var(--page-glow, none); color: var(--ink-900); font-size: 13px; }
-.workbench-nav, .workbench-toolbar { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); padding-inline: var(--sp-6); border-bottom: 1px solid var(--line); background: var(--surface); }
+.story-workbench { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; background: var(--paper); color: var(--ink-900); font-size: 13px; }
+.storyboard-header { flex: 0 0 auto; padding: 0 var(--sp-5) var(--sp-3); border-block-end: 1px solid var(--line); background: var(--surface); }
+.workbench-nav, .workbench-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.workbench-nav { background: var(--surface); }
 .workbench-nav { min-height: 48px; }
 .workbench-nav nav { display: flex; flex-wrap: wrap; gap: var(--sp-3); }
 .workbench-nav nav button { padding: var(--sp-3) var(--sp-2); background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--ink-500); font: inherit; cursor: pointer; }
 .workbench-nav nav button[aria-current=page] { color: var(--signal); border-bottom-color: var(--signal); font-weight: 700; }
-.workbench-toolbar { min-height: 56px; padding-block: var(--sp-2); }
+.workbench-toolbar { min-height: 54px; padding: var(--sp-2) var(--sp-4); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); background-image: var(--overview-background, none); }
 .workbench-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-2); min-width: 0; }
 .workbench-title h1 { margin: 0; font-size: 20px; overflow-wrap: anywhere; }
-.workbench-title span, .rail-heading span, .shot-summary span:not(.ant-tag), .workbench-section header > span { color: var(--ink-500); }
+.rail-heading span, .shot-summary span:not(.ant-tag), .workbench-section header > span { color: var(--ink-500); }
 .workbench-alert { margin: var(--sp-3) var(--sp-4) 0; }
-.shot-workspace { display: grid; grid-template-columns: var(--episode-width) var(--divider-width) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; }
+.shot-workspace { display: grid; grid-template-columns: var(--episode-width) var(--divider-width) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; margin: var(--sp-3) var(--sp-5) var(--sp-4); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--card-shadow); }
 .episode-rail { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: var(--sp-3); background: var(--surface); }
 .episode-divider { position: relative; cursor: col-resize; touch-action: none; }
 .episode-divider::before { content: ''; position: absolute; inset: 0 auto 0 calc(50% - .5px); width: 1px; background: var(--line-strong); }
@@ -514,17 +527,22 @@ onUnmounted(() => {
 .episode-nav button:hover { background: var(--surface-alt); color: var(--ink-900); }
 .episode-nav button[aria-current=true] { border-color: var(--line); background: var(--signal-soft); color: var(--ink-900); }
 .episode-nav button:focus-visible { outline-offset: -2px; }
-.episode-nav button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.episode-number { flex: 0 0 25px; color: var(--ink-500); font-size: 11px; font-variant-numeric: tabular-nums; }
+.episode-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .episode-nav i { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong); }
 .episode-nav i.done { background: var(--monitor); }
 .episode-nav i.working { background: var(--info); }
 .episode-nav i.failed { background: var(--danger); }
-.shot-main { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--sp-3); min-width: 0; min-height: 0; overflow: auto; padding: var(--sp-4); container-type: inline-size; }
+.shot-main { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--sp-3); min-width: 0; min-height: 0; overflow: auto; padding: var(--sp-4); container-type: inline-size; background: var(--surface-alt); }
 .shot-summary { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-3); padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
 .shot-summary > div { min-width: 0; overflow-wrap: anywhere; }
 .shot-summary h2 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
 .shot-summary .ant-tag { margin-inline-end: 0; }
 .shots-empty { min-height: 210px; padding: var(--sp-10) var(--sp-3); }
+.shots-empty-state { justify-items: center; display: grid; align-content: start; gap: var(--sp-2); margin: 0; color: var(--ink-900); text-align: center; }
+.shots-empty-icon { display: grid; place-items: center; width: 48px; aspect-ratio: 1; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); color: var(--signal); font-size: 20px; }
+.shots-empty-state h3 { margin: var(--sp-1) 0 0; font-size: 16px; }
+.shots-empty-state p { margin: 0 0 var(--sp-1); color: var(--ink-500); }
 .workbench-section { flex: 1; min-height: 0; overflow: auto; width: min(100%, 1180px); margin: 0 auto; padding: var(--sp-6); }
 .workbench-section header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-3); margin-bottom: var(--sp-4); }
 .workbench-section h2 { margin: 0; font-size: 18px; }
@@ -538,7 +556,8 @@ onUnmounted(() => {
 .task-info span { color: var(--ink-500); font-size: 12px; }
 .preview-video { width: 100%; max-height: 68vh; background: var(--media-background); }
 @media (max-width: 760px) {
-  .shot-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, min(200px, 35%)) minmax(0, 1fr); }
+  .storyboard-header { padding-inline: var(--sp-3); }
+  .shot-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, min(200px, 35%)) minmax(0, 1fr); margin-inline: var(--sp-3); }
   .episode-rail { border-bottom: 1px solid var(--line); }
   .episode-divider { display: none; }
 }

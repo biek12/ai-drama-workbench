@@ -157,8 +157,7 @@ function enterPreview(): void {
   min-height: 100%;
   place-items: center;
   padding: 64px 24px 24px;
-  background-color: var(--paper);
-  background-image: var(--page-glow, none);
+  background: var(--paper);
 
   /* 工位台面上方一道墨色压顶，暗示机身质感 */
   position: relative;
@@ -179,6 +178,7 @@ function enterPreview(): void {
 
 .activation-card {
   width: min(100%, 420px);
+  background-image: var(--overview-background, none);
 
   :deep(.ant-card-body) {
     padding: 32px;

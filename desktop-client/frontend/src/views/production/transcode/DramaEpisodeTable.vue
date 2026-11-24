@@ -84,8 +84,7 @@ watch([page, pageSize], () => {
 }
 
 .episode-scroll {
-  // 给母表的表头、剧目行及分集分页留出空间。
-  block-size: clamp(102px, calc(100cqh - 164px), 170px);
+  block-size: clamp(102px, 24vh, 170px);
   overflow: auto;
   scroll-padding-block-start: 34px;
   border-radius: var(--radius-md) var(--radius-md) 0 0;

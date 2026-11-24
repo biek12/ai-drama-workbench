@@ -228,11 +228,16 @@ async function checkClient(client, url, desktop) {
   }
   const glowHome = await client.evaluate('(() => { const styles = (selector) => getComputedStyle(document.querySelector(selector)); ' +
     'return { background: styles(".page-content").backgroundImage, overview: styles(".overview-card.panel-signal").backgroundImage, ' +
-    'radius: styles(".overview-card").borderTopLeftRadius, button: styles(".header-actions a.ant-btn").borderTopLeftRadius }; })()')
-  assert.match(glowHome.background, /radial-gradient/, '柔光页面有渐变')
+    'radius: styles(".overview-card").borderTopLeftRadius, primary: styles(".page-heading .ant-btn-primary").borderTopLeftRadius, ' +
+    'secondary: styles(".header-actions a.ant-btn").borderTopLeftRadius }; })()')
+  assert.equal(glowHome.background, 'none', '柔光内容底色保持平整')
   assert.match(glowHome.overview, /radial-gradient/, '柔光概览卡有渐变')
-  assert.equal(glowHome.radius, '22px', '柔光概览卡圆角')
-  assert.equal(glowHome.button, '999px', '柔光胶囊按钮')
+  assert.equal(glowHome.radius, '18px', '柔光概览卡圆角')
+  assert.equal(glowHome.primary, '999px', '柔光主操作圆角')
+  assert.notEqual(glowHome.secondary, '999px', '柔光次操作保留控件圆角')
+  assert.ok(await client.evaluate('(() => { const group = document.querySelector(".home-overview"); ' +
+    'return Math.abs(group.lastElementChild.getBoundingClientRect().right - group.getBoundingClientRect().right) < 2; })()'),
+    '首页概览卡随实际数量排满当行')
   await chooseTheme(client, 'dark')
   const dark = await checkPalette(client, 'dark', desktop, false)
   assert.notEqual(dark.paper, light.paper)
@@ -242,18 +247,35 @@ async function checkClient(client, url, desktop) {
   if (desktop) assert.notEqual(dark.chrome, light.chrome)
 
   await client.click(textElement('a.sidebar-link', '剧目管理'))
+  await client.wait('Boolean(document.querySelector(".library-table tbody .library-drama"))', '剧目列表载入')
+  await chooseTheme(client, 'glow')
+  await checkPalette(client, 'glow', desktop, false)
+  const library = await client.evaluate('(() => { const table = document.querySelector(".library-table-wrap"); return { ' +
+    'height: table.clientHeight, viewport: innerHeight, locationInPanel: Boolean(document.querySelector(".drama-library > .library-location")), ' +
+    'emptySelectionBar: Boolean(document.querySelector(".library-selection")), banner: getComputedStyle(document.querySelector(".library-masthead")).backgroundImage }; })()')
+  assert.ok(library.locationInPanel && !library.emptySelectionBar, '工作目录与剧目列表同属一处，且未勾选时收起批量操作')
+  assert.ok(library.height < library.viewport / 2, '剧目少时列表高度随内容变化')
+  assert.match(library.banner, /radial-gradient/)
+  await client.click(element('.library-table tbody .ant-checkbox-wrapper'))
+  await client.wait('Boolean(document.querySelector(".library-selection"))', '选中剧目后出现批量操作')
+  await client.click(textElement('.library-selection button', '清空'))
+  await client.click(element('.library-table tbody .library-drama'))
+  await client.wait('Boolean(document.querySelector(".episode-scroll")?.clientHeight)', '列表内展开分集')
+  await client.click(element('.library-table tbody .library-drama'))
   const details = 'Array.from(document.querySelectorAll(".ant-table a")).filter(e => e.textContent.trim() === "详情")[' + (desktop ? 0 : 1) + ']'
   await client.click(details)
+  await client.wait('document.querySelectorAll(".overview .material-list > .material").length === 4', '详情制作材料分行显示')
+  assert.match(await client.evaluate('getComputedStyle(document.querySelector(".overview-copy")).backgroundImage'), /radial-gradient/)
   await client.click(textElement('[role=tab]', '分镜演算台'))
   await client.click(textElement('a', '打开演算台'))
   await client.wait('Boolean(document.querySelector(".episode-nav button"))', '逐集列表')
-  await checkPalette(client, 'dark', desktop, true)
-
-  const finalWidth = await checkRail(client)
-  await chooseTheme(client, 'glow')
+  assert.equal(await client.evaluate('document.querySelector(".episode-nav .episode-number").textContent.trim()'), '01', '长文件名旁保留可辨认的集序')
   const glow = await checkPalette(client, 'glow', desktop, true)
   assert.notEqual(glow.paper, light.paper)
-  assert.match(await client.evaluate('getComputedStyle(document.querySelector(".story-workbench")).backgroundImage'), /radial-gradient/)
+  assert.equal(await client.evaluate('getComputedStyle(document.querySelector(".story-workbench")).backgroundImage'), 'none')
+  assert.match(await client.evaluate('getComputedStyle(document.querySelector(".workbench-toolbar")).backgroundImage'), /radial-gradient/)
+  assert.equal(await client.evaluate('getComputedStyle(document.querySelector(".shot-workspace")).borderTopLeftRadius'), '18px')
+  const finalWidth = await checkRail(client)
   await client.click(textElement('.workbench-nav button', '角色一致性'))
   await client.click(textElement('button', '添加角色'))
   await client.wait('Boolean(document.querySelector(".ant-modal-content"))', '角色弹窗')

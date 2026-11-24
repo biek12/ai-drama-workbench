@@ -180,48 +180,50 @@ function canExpand(drama: LibraryDrama): boolean {
 
 <template>
   <div class="library-page">
-    <PageHeading title="剧目管理" description="管理本机剧目，直接发起转码、补图和工程图制作。" />
+    <PageHeading title="剧目管理" class="library-masthead">
+      <dl v-if="production.library" class="library-metrics">
+        <div><dt>在库剧目</dt><dd>{{ dramas.length }}</dd></div>
+        <div><dt>源素材集数</dt><dd>{{ episodeCount }}</dd></div>
+      </dl>
+    </PageHeading>
 
-    <section class="library-location" aria-labelledby="library-location-heading">
-      <div class="library-location-icon"><FolderOpenOutlined aria-hidden="true" /></div>
-      <div class="library-location-body">
-        <h2 id="library-location-heading">工作目录</h2>
-        <div v-if="production.library?.directory" class="library-path" :title="production.library.directory">
-          {{ production.library.directory }}
-        </div>
-        <div v-else class="library-location-hint">选择包含各部剧子目录的文件夹，每个子目录放一部剧。</div>
-      </div>
-      <a-space wrap>
-        <a-button :disabled="production.busy || !production.library?.directory" @click="openWorkDirectory">
-          <template #icon><FolderOpenOutlined aria-hidden="true" /></template>
-          打开目录
-        </a-button>
-        <a-button :disabled="production.busy" @click="production.readLibrary(true)">选择目录</a-button>
-        <a-button :disabled="production.busy || (!production.library?.directory && !production.error)" @click="production.readLibrary()">
-          <template #icon><ReloadOutlined /></template>
-          重新扫描
-        </a-button>
-      </a-space>
-    </section>
-
-    <a-alert v-if="production.error" class="library-error" show-icon type="error" :message="production.error"
-      :description="production.library?.scanError && dramas.length ? '下方显示上次入库的资料。恢复目录后可重新扫描。' : undefined"
-    />
     <section class="drama-library" aria-labelledby="drama-library-heading">
+      <div class="library-location" role="group" aria-labelledby="library-location-heading">
+        <div class="library-location-icon"><FolderOpenOutlined aria-hidden="true" /></div>
+        <div class="library-location-body">
+          <span id="library-location-heading">工作目录</span>
+          <div v-if="production.library?.directory" class="library-path" :title="production.library.directory">
+            {{ production.library.directory }}
+          </div>
+          <div v-else class="library-location-hint">选择包含各部剧子目录的文件夹。</div>
+        </div>
+        <a-space wrap>
+          <a-button size="small" :disabled="production.busy || !production.library?.directory" @click="openWorkDirectory">打开目录</a-button>
+          <a-button size="small" :type="production.library?.directory ? 'default' : 'primary'"
+            :disabled="production.busy" @click="production.readLibrary(true)">选择目录</a-button>
+          <a-button size="small" :disabled="production.busy || (!production.library?.directory && !production.error)"
+            @click="production.readLibrary()">
+            <template #icon><ReloadOutlined /></template>
+            重新扫描
+          </a-button>
+        </a-space>
+      </div>
+      <a-alert v-if="production.error" class="library-error" show-icon type="error" :message="production.error"
+        :description="production.library?.scanError && dramas.length ? '下方显示上次入库的资料。恢复目录后可重新扫描。' : undefined" />
       <header class="library-header">
         <div>
           <h2 id="drama-library-heading">剧目素材</h2>
-          <p v-if="dramas.length">{{ dramas.length }} 部剧 · {{ episodeCount }} 集</p>
+          <p v-if="search.trim()">找到 {{ visible.length }} 部剧</p>
         </div>
         <a-input v-model:value="search" allow-clear class="library-search" aria-label="搜索剧名" placeholder="搜索原剧名或新剧名">
           <template #prefix><SearchOutlined /></template>
         </a-input>
       </header>
 
-      <div class="library-selection">
+      <div v-if="production.selected.length" class="library-selection">
         <div class="library-selection-count" aria-live="polite">
           已选 <strong>{{ production.selected.length }}</strong> 部
-          <a-button v-if="production.selected.length" type="link" size="small" @click="production.checked.clear()">清空</a-button>
+          <a-button type="link" size="small" @click="production.checked.clear()">清空</a-button>
         </div>
         <a-space wrap>
           <ADropdown :disabled="actionsBlocked || !production.selected.length" :trigger="['click']">
@@ -381,15 +383,39 @@ function canExpand(drama: LibraryDrama): boolean {
   > :not(.drama-library) { flex-shrink: 0; }
 }
 
-@media (max-height: 760px) {
-  .library-page > .page-heading { display: none; }
+.library-masthead {
+  align-items: center;
+  min-height: 80px;
+  margin-bottom: var(--sp-4);
+  padding: var(--sp-3) var(--sp-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  background-image: var(--overview-background, none);
 }
 
-.library-location,
+.library-metrics {
+  display: flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: var(--sp-3) var(--sp-5);
+  margin: 0;
+
+  > div {
+    display: grid;
+    min-inline-size: 80px;
+    padding-inline-start: var(--sp-4);
+    border-inline-start: 1px solid var(--line-strong);
+  }
+  dt { grid-row: 2; color: var(--ink-500); font-size: 12px; }
+  dd { margin: 0; font-size: 24px; line-height: 1.15; font-weight: 700; font-variant-numeric: tabular-nums; }
+}
+
 .drama-library {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
+  box-shadow: var(--card-shadow);
 }
 
 .library-location {
@@ -397,19 +423,21 @@ function canExpand(drama: LibraryDrama): boolean {
   align-items: center;
   flex-wrap: wrap;
   gap: var(--sp-3);
-  padding: var(--sp-4);
-  margin-bottom: var(--sp-4);
+  flex-shrink: 0;
+  padding: var(--sp-3) var(--sp-4);
+  border-block-end: 1px solid var(--line);
+  background: var(--surface-alt);
 }
 
 .library-location-icon {
   display: grid;
   place-items: center;
-  width: 42px;
-  height: 42px;
+  width: 34px;
+  height: 34px;
   border-radius: var(--radius-md);
-  background: var(--paper);
+  background: var(--surface);
   color: var(--ink-700);
-  font-size: 19px;
+  font-size: 16px;
 }
 
 .library-location-body {
@@ -417,7 +445,7 @@ function canExpand(drama: LibraryDrama): boolean {
   min-width: 0;
 }
 
-.library-location h2,
+.library-location-body > span { font-weight: 650; }
 .library-header h2 {
   margin: 0;
   font-size: 16px;
@@ -439,12 +467,13 @@ function canExpand(drama: LibraryDrama): boolean {
 }
 
 .library-error {
-  margin-bottom: var(--sp-4);
+  flex-shrink: 0;
+  margin: var(--sp-3) var(--sp-4) 0;
 }
 
 .drama-library {
   display: flex;
-  flex: 1 1 0;
+  flex: 0 1 auto;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
@@ -469,7 +498,7 @@ function canExpand(drama: LibraryDrama): boolean {
 .library-selection {
   padding-block: var(--sp-2);
   border-block: 1px solid var(--line);
-  background: var(--surface-alt);
+  background: var(--signal-soft);
 }
 
 .library-selection-count {
@@ -482,14 +511,13 @@ function canExpand(drama: LibraryDrama): boolean {
 .library-loading,
 .library-loading :deep(.ant-spin-container) {
   display: flex;
-  flex: 1 1 0;
+  flex: 0 1 auto;
   flex-direction: column;
   min-height: 0;
 }
 
 .library-table-wrap {
-  container-type: size;
-  flex: 1 1 0;
+  flex: 0 1 auto;
   min-height: 0;
   overflow: auto;
   scroll-padding-block-start: 40px;
@@ -577,8 +605,12 @@ function canExpand(drama: LibraryDrama): boolean {
 }
 
 .library-empty {
-  flex: 1 1 0;
+  flex: 0 1 auto;
   margin: 0;
   padding: var(--sp-6);
+}
+
+@media (max-height: 760px) {
+  .library-masthead { min-height: 62px; margin-bottom: var(--sp-3); padding-block: var(--sp-2); }
 }
 </style>

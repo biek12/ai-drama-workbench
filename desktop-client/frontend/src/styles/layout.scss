@@ -28,8 +28,7 @@ body {
   min-height: 0;
   overflow: auto;
   padding: 24px 32px 40px;
-  background-color: var(--paper);
-  background-image: var(--page-glow, none);
+  background: var(--paper);
 }
 
 .content-width {
@@ -147,9 +146,7 @@ body {
 }
 
 :root[data-theme='glow'] {
-  .ant-btn:not(.ant-btn-icon-only),
-  .sidebar-link,
-  .appearance-picker {
+  .ant-btn-primary {
     border-radius: 999px;
   }
 
@@ -158,12 +155,16 @@ body {
   }
 
   .overview-card.panel-signal {
-    background-image: radial-gradient(ellipse at 92% 0%, #e3efac 0%, #f7f9eb 54%, transparent 84%);
+    background-image: var(--overview-background);
   }
 
   .overview-card.panel-amber {
-    background-image: radial-gradient(ellipse at 92% 0%, #f6d8c1 0%, #fcf0e9 54%, transparent 84%);
+    background-image: var(--warm-overview-background);
   }
+
+  .overview-card.panel-strip::before { display: none; }
+
+  .workbench-main:has(.page-heading) .header-title-main { display: none; }
 }
 
 .ant-card-head-title {
