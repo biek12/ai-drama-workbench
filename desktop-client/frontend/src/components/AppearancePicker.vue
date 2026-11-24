@@ -159,6 +159,6 @@ function choose(value: ThemePreference) {
 .appearance-preview i { background: var(--sample-surface); border-bottom: 1px solid var(--sample-line); }
 .appearance-preview i::before { content: ''; display: block; width: 35%; height: 2px; margin: 2px 0 0 3px; background: var(--sample-accent); border-radius: 2px; }
 .appearance-preview b { margin: 3px; border: 1px solid var(--sample-line); border-radius: 2px; background: var(--sample-surface); }
-.appearance-option[data-theme-choice='glow'] .appearance-preview b { background: linear-gradient(135deg, #f9f8f2, #e0ead7 70%, #f0dfd1); }
+.appearance-option[data-theme-choice='glow'] .appearance-preview b { background: linear-gradient(135deg, #fcfcfd, #eeeef1 70%, #e7e3f2); }
 @media (max-width: 370px) { .appearance-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 </style>

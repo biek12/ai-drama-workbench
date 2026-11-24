@@ -269,6 +269,7 @@ watch(() => auth.active, (active) => {
 
     &::before {
       content: '';
+      display: var(--sidebar-marker-display, block);
       position: absolute;
       inset: 8px auto 8px calc(-1 * var(--sp-3));
       width: 3px;
@@ -289,7 +290,7 @@ watch(() => auth.active, (active) => {
   min-height: var(--workbench-header-height);
   padding-inline: 20px;
   white-space: nowrap;
-  border-bottom: 1px solid var(--chrome-line);
+  border-bottom: var(--shell-divider, 1px solid var(--chrome-line));
 
   > .anticon {
     flex: 0 0 auto;
@@ -312,6 +313,7 @@ watch(() => auth.active, (active) => {
     }
 
     small {
+      display: var(--brand-decoration-display, block);
       color: var(--chrome-muted);
       font-size: 10px;
       font-weight: 600;
@@ -323,6 +325,7 @@ watch(() => auth.active, (active) => {
 
 /* 录制红点：预览会话的呼吸标识 */
 .brand-rec {
+  display: var(--brand-decoration-display, block);
   width: 6px;
   height: 6px;
   margin-left: auto;
@@ -341,7 +344,7 @@ watch(() => auth.active, (active) => {
   gap: var(--sp-1);
   margin: auto var(--sp-3) var(--sp-4);
   padding-top: var(--sp-3);
-  border-top: 1px solid var(--chrome-line);
+  border-top: var(--shell-divider, 1px solid var(--chrome-line));
 }
 
 .workbench-main > .workbench-header {
@@ -352,8 +355,8 @@ watch(() => auth.active, (active) => {
   height: var(--workbench-header-height);
   gap: var(--sp-4);
   padding-inline: var(--sp-6);
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
+  border-bottom: var(--shell-divider, 1px solid var(--line));
+  background: var(--shell-header-background, var(--surface));
   line-height: normal;
 }
 

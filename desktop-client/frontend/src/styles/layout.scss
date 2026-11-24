@@ -150,6 +150,60 @@ body {
     border-radius: 999px;
   }
 
+  .ant-btn-default {
+    border-color: transparent;
+    background: var(--surface-alt);
+    box-shadow: none;
+  }
+
+  .header-actions .ant-btn-default {
+    background: transparent;
+  }
+
+  .ant-btn-default:not(:disabled):hover {
+    border-color: transparent;
+    background: var(--chrome-hover);
+    color: var(--ink-900);
+  }
+
+  .ant-input,
+  .ant-input-affix-wrapper,
+  .ant-input-number,
+  .ant-select:not(.ant-select-customize-input) .ant-select-selector {
+    border-color: transparent;
+    background-color: var(--surface-alt);
+    box-shadow: none;
+  }
+
+  .ant-input:focus,
+  .ant-input-affix-wrapper:focus-within,
+  .ant-input-number:focus-within,
+  .ant-select.ant-select-focused:not(.ant-select-customize-input) .ant-select-selector {
+    border-color: var(--signal);
+    background-color: var(--surface);
+  }
+
+  .ant-input-affix-wrapper > .ant-input {
+    background-color: transparent;
+  }
+
+  .ant-card,
+  .ant-card-head {
+    border-width: 0;
+  }
+
+  .workbench-panel {
+    border-radius: var(--radius-lg);
+  }
+
+  .workbench-panel > .ant-card-head .ant-card-head-title::before {
+    display: none;
+  }
+
+  .workbench-panel .task-row {
+    border-bottom: 0;
+  }
+
   .overview-card {
     border-radius: var(--radius-lg);
   }
@@ -165,6 +219,144 @@ body {
   .overview-card.panel-strip::before { display: none; }
 
   .workbench-main:has(.page-heading) .header-title-main { display: none; }
+
+  .ant-table-wrapper .ant-table-thead > tr > th,
+  .ant-table-wrapper .ant-table .ant-table-tbody > tr:last-child > td {
+    border-bottom: 0;
+  }
+
+  .ant-table-wrapper .ant-table .ant-table-tbody > tr > td {
+    border-top: 0;
+  }
+
+  .ant-table-thead > tr > th::before {
+    display: none;
+  }
+
+  .ant-pagination .ant-pagination-item-active {
+    border-color: transparent;
+    background: var(--signal-soft);
+  }
+
+  .ant-tabs-nav::before,
+  .ant-tabs-ink-bar {
+    display: none;
+  }
+
+  .ant-tabs-tab {
+    border-radius: var(--radius-md);
+  }
+
+  .ant-tabs-tab.ant-tabs-tab-active {
+    background: var(--signal-soft);
+  }
+
+  .library-page {
+    .library-masthead {
+      min-height: 56px;
+      padding: 0 var(--sp-1);
+      border: 0;
+      background: transparent;
+    }
+
+    .library-metrics > div {
+      min-inline-size: 0;
+      padding-inline-start: 0;
+      border-inline-start: 0;
+    }
+
+    .drama-library {
+      border: 0;
+    }
+
+    .library-location,
+    .library-pagination {
+      padding-inline: var(--sp-5);
+      border: 0;
+      background: transparent;
+    }
+
+    .library-location {
+      padding-block: var(--sp-4) var(--sp-3);
+    }
+
+    .library-location-icon {
+      background: var(--surface-alt);
+    }
+
+    .library-header {
+      padding: var(--sp-2) var(--sp-5) var(--sp-3);
+    }
+
+    .library-selection {
+      margin: 0 var(--sp-3) var(--sp-2);
+      border: 0;
+      border-radius: var(--radius-md);
+    }
+
+    .library-table-wrap {
+      margin-inline: var(--sp-3);
+    }
+
+    .library-table .ant-table-thead > tr > th {
+      background: var(--surface);
+    }
+
+    .library-table .ant-table-tbody > tr.ant-table-row > td {
+      padding-block: var(--sp-2);
+    }
+  }
+
+  .overview,
+  .detail-panel,
+  .episode-panel {
+    border-width: 0;
+  }
+
+  .overview-copy {
+    background-image: none;
+  }
+
+  .material + .material,
+  .synopsis,
+  .episode-pagination,
+  .episode-table :is(th, td) {
+    border: 0;
+  }
+
+  .storyboard-header,
+  .workbench-nav,
+  .story-workbench .workbench-toolbar {
+    border: 0;
+    background: var(--paper);
+  }
+
+  .story-workbench .workbench-toolbar {
+    padding-inline: 0;
+  }
+
+  .workbench-nav nav button[aria-current='page'] {
+    border-block-end-color: transparent;
+    border-radius: 999px;
+    background: var(--signal-soft);
+  }
+
+  .shot-workspace,
+  .shot-summary,
+  .shots-empty-icon,
+  .episode-rail {
+    border-width: 0;
+  }
+
+  .shot-main {
+    background: var(--surface);
+  }
+
+  .episode-divider::before {
+    inset-block: calc(50% - 13px) auto;
+    height: 26px;
+    border-radius: var(--radius-sm);
+  }
 }
 
 .ant-card-head-title {

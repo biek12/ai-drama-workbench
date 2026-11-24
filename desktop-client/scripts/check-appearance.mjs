@@ -136,9 +136,13 @@ async function configureDesktop(client) {
 }
 
 async function chooseTheme(client, name) {
-  await client.click(element('.appearance-picker'))
+  const trigger = element('.appearance-picker')
+  await client.wait(trigger + '?.getAttribute("aria-expanded") === "false"', '上一次主题菜单已关闭')
+  await client.click(trigger)
   const option = element('.ant-popover:not(.ant-popover-hidden) [data-theme-choice="' + name + '"]')
-  await client.wait('Boolean(' + option + '?.getClientRects().length)', name + ' 主题选项')
+  await client.wait('(() => { const button = ' + option + '; const popup = button?.closest(".ant-popover"); ' +
+    'return Boolean(button?.getClientRects().length) && !popup.getAnimations().length && !/-(?:appear|enter|leave)\\b/.test(popup.className); })()',
+    name + ' 主题选项已展开')
   await client.click(option, 0.35)
 }
 
@@ -150,18 +154,19 @@ async function checkPalette(client, name, desktop, storyboard) {
     'const background = (selector) => getComputedStyle(document.querySelector(selector)).backgroundColor; ' +
     'const page = document.querySelector(".story-workbench, .page-content"); const list = document.querySelector(".episode-nav") || page; ' +
     'const ant = document.querySelector(".workbench-toolbar .ant-btn, .header-actions .ant-btn:not(.ant-btn-text)"); ' +
-    'return { page: getComputedStyle(page).backgroundColor, paper: token("--paper"), ant: getComputedStyle(ant).backgroundColor, surface: token("--surface"), ' +
+    'return { page: getComputedStyle(page).backgroundColor, paper: token("--paper"), ant: getComputedStyle(ant).backgroundColor, surface: token("--surface"), inset: token("--surface-alt"), ' +
     'navigation: background(document.querySelector(".workbench-nav") ? ".workbench-nav" : ".workbench-header"), ' +
     'titlebar: document.querySelector(".titlebar") ? background(".titlebar") : null, chrome: token("--chrome"), ' +
     'scrollbar: getComputedStyle(list).scrollbarColor, thumb: token("--scrollbar-thumb"), width: getComputedStyle(list).scrollbarWidth, ' +
     'modal: document.querySelector(".ant-modal-content") ? background(".ant-modal-content") : null, scheme: colors.colorScheme }; })()'
+  const buttonBackground = (state) => name === 'glow' ? storyboard ? state.inset : 'rgba(0, 0, 0, 0)' : state.surface
   const state = await waitFor(async () => {
     const current = await client.evaluate(snapshot)
-    return current.page === current.paper && current.ant === current.surface ? current : undefined
+    return current.page === current.paper && current.ant === buttonBackground(current) ? current : undefined
   }, name + ' 页面与组件配色')
   assert.equal(state.page, state.paper, name + ' 页面背景')
-  assert.equal(state.ant, state.surface, name + ' Ant Design 控件')
-  assert.equal(state.navigation, state.surface, name + ' 顶部导航')
+  assert.equal(state.ant, buttonBackground(state), name + ' Ant Design 控件')
+  assert.equal(state.navigation, name === 'glow' ? state.paper : state.surface, name + ' 顶部导航')
   assert.equal(state.width, 'thin', name + ' 滚动条宽度')
   assert.match(state.scrollbar, new RegExp('^' + state.thumb.replace(/[()]/g, '\\$&') + ' rgba\\(0, 0, 0, 0\\)$'), name + ' 滚动条颜色')
   assert.equal(state.scheme, ['dark', 'midnight', 'violet'].includes(name) ? 'dark' : 'light', name + ' 原生控件配色')
@@ -252,10 +257,27 @@ async function checkClient(client, url, desktop) {
   await checkPalette(client, 'glow', desktop, false)
   const library = await client.evaluate('(() => { const table = document.querySelector(".library-table-wrap"); return { ' +
     'height: table.clientHeight, viewport: innerHeight, locationInPanel: Boolean(document.querySelector(".drama-library > .library-location")), ' +
-    'emptySelectionBar: Boolean(document.querySelector(".library-selection")), banner: getComputedStyle(document.querySelector(".library-masthead")).backgroundImage }; })()')
+    'emptySelectionBar: Boolean(document.querySelector(".library-selection")) }; })()')
   assert.ok(library.locationInPanel && !library.emptySelectionBar, '工作目录与剧目列表同属一处，且未勾选时收起批量操作')
   assert.ok(library.height < library.viewport / 2, '剧目少时列表高度随内容变化')
-  assert.match(library.banner, /radial-gradient/)
+  const seams = await client.evaluate('(() => { const style = selector => getComputedStyle(document.querySelector(selector)); ' +
+    'const shell = [".titlebar", ".workbench-header", ".sidebar", ".page-content"].filter(selector => document.querySelector(selector)); ' +
+    'return { canvases: shell.map(selector => style(selector).backgroundColor), ' +
+    'dividers: [".titlebar", ".workbench-header", ".brand", ".library-location", ".library-masthead", ".library-table th", ".library-table .ant-table-row td"] ' +
+    '.filter(selector => document.querySelector(selector)).filter(selector => style(selector).borderBottomWidth !== "0px"), ' +
+    'footer: style(".library-pagination").borderTopWidth, stat: style(".library-metrics > div").borderLeftWidth, ' +
+    'banner: style(".library-masthead").backgroundColor, bannerGradient: style(".library-masthead").backgroundImage, ' +
+    'column: getComputedStyle(document.querySelector(".library-table th:not(.ant-table-selection-column)"), "::before").display, ' +
+    'brandDecoration: style(".brand-rec").display, headerButton: style(".header-actions .ant-btn-default").borderTopColor }; })()')
+  assert.equal(new Set(seams.canvases).size, 1, '柔光的窗口、标题、侧栏和内容使用同一底色')
+  assert.deepEqual(seams.dividers, [], '箭头处的横向接缝已去除')
+  assert.equal(seams.footer, '0px')
+  assert.equal(seams.stat, '0px')
+  assert.equal(seams.banner, 'rgba(0, 0, 0, 0)')
+  assert.equal(seams.bannerGradient, 'none')
+  assert.equal(seams.column, 'none')
+  assert.equal(seams.brandDecoration, 'none')
+  assert.equal(seams.headerButton, 'rgba(0, 0, 0, 0)')
   await client.click(element('.library-table tbody .ant-checkbox-wrapper'))
   await client.wait('Boolean(document.querySelector(".library-selection"))', '选中剧目后出现批量操作')
   await client.click(textElement('.library-selection button', '清空'))
@@ -265,7 +287,7 @@ async function checkClient(client, url, desktop) {
   const details = 'Array.from(document.querySelectorAll(".ant-table a")).filter(e => e.textContent.trim() === "详情")[' + (desktop ? 0 : 1) + ']'
   await client.click(details)
   await client.wait('document.querySelectorAll(".overview .material-list > .material").length === 4', '详情制作材料分行显示')
-  assert.match(await client.evaluate('getComputedStyle(document.querySelector(".overview-copy")).backgroundImage'), /radial-gradient/)
+  assert.equal(await client.evaluate('getComputedStyle(document.querySelector(".overview-copy")).backgroundImage'), 'none')
   await client.click(textElement('[role=tab]', '分镜演算台'))
   await client.click(textElement('a', '打开演算台'))
   await client.wait('Boolean(document.querySelector(".episode-nav button"))', '逐集列表')
@@ -273,7 +295,8 @@ async function checkClient(client, url, desktop) {
   const glow = await checkPalette(client, 'glow', desktop, true)
   assert.notEqual(glow.paper, light.paper)
   assert.equal(await client.evaluate('getComputedStyle(document.querySelector(".story-workbench")).backgroundImage'), 'none')
-  assert.match(await client.evaluate('getComputedStyle(document.querySelector(".workbench-toolbar")).backgroundImage'), /radial-gradient/)
+  assert.equal(await client.evaluate('getComputedStyle(document.querySelector(".workbench-toolbar")).backgroundImage'), 'none')
+  assert.equal(await client.evaluate('getComputedStyle(document.querySelector(".episode-divider"), "::before").height'), '26px')
   assert.equal(await client.evaluate('getComputedStyle(document.querySelector(".shot-workspace")).borderTopLeftRadius'), '18px')
   const finalWidth = await checkRail(client)
   await client.click(textElement('.workbench-nav button', '角色一致性'))

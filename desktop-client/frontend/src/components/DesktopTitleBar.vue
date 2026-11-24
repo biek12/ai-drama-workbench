@@ -181,7 +181,7 @@ onBeforeUnmount(() => offMaximized?.())
   user-select: none;
   color: var(--chrome-text);
   background: var(--chrome);
-  border-bottom: 1px solid var(--chrome-line);
+  border-bottom: var(--shell-divider, 1px solid var(--chrome-line));
   /* 整条标题栏都可拖拽（含中间空白区）；仅右侧按钮区排除 */
   -webkit-app-region: drag;
   app-region: drag;
