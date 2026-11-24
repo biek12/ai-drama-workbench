@@ -281,18 +281,9 @@ body {
     display: none;
   }
 
-  .ant-tabs-tab {
-    border-radius: var(--radius-md);
-    transition: background-color 180ms var(--motion-ease);
-  }
-
   .ant-tabs-ink-bar {
     border-radius: 999px;
     background: var(--loading-color);
-  }
-
-  .ant-tabs-tab.ant-tabs-tab-active {
-    background: var(--signal-soft);
   }
 
   .library-page {
@@ -388,9 +379,8 @@ body {
     padding-inline: 0;
   }
 
-  .workbench-nav nav button[aria-current='page'] {
-    border-radius: 999px;
-    background: var(--glow-selection);
+  .workbench-nav nav button:hover {
+    background-color: transparent;
   }
 
   .shot-workspace,

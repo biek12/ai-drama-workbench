@@ -172,6 +172,10 @@ onBeforeUnmount(() => offMaximized?.())
 
 <style scoped lang="scss">
 .titlebar {
+  --caption-color: var(--chrome-muted);
+  --caption-hover-color: var(--chrome-text);
+  --caption-hover-background: color-mix(in srgb, var(--chrome-text) 10%, transparent);
+  --caption-focus-color: var(--chrome-accent);
   position: relative;
   z-index: 100;
   display: flex;
@@ -194,20 +198,15 @@ onBeforeUnmount(() => offMaximized?.())
 }
 
 .titlebar--integrated {
+  --caption-color: var(--ink-500);
+  --caption-hover-color: var(--ink-900);
+  --caption-hover-background: color-mix(in srgb, var(--ink-900) 9%, transparent);
+  --caption-focus-color: var(--signal);
   flex: 0 0 auto;
   height: 100%;
   background: transparent;
   -webkit-app-region: no-drag;
   app-region: no-drag;
-
-  .titlebar-button {
-    color: var(--ink-500);
-
-    &:hover {
-      background: var(--surface-alt);
-      color: var(--ink-900);
-    }
-  }
 }
 
 .titlebar-controls {
@@ -219,6 +218,8 @@ onBeforeUnmount(() => offMaximized?.())
 }
 
 .titlebar-button {
+  position: relative;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -226,25 +227,42 @@ onBeforeUnmount(() => offMaximized?.())
   height: 100%;
   padding: 0;
   border: 0;
-  color: var(--chrome-muted);
+  color: var(--caption-color);
   background: transparent;
   cursor: pointer;
   font-size: 13px;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: color 0.15s ease;
 
-  &:hover {
-    background: var(--chrome-hover);
-    color: var(--chrome-text);
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 50% 6px auto;
+    z-index: -1;
+    height: 28px;
+    transform: translateY(-50%);
+    border-radius: var(--radius-sm);
+    background: var(--caption-hover-background);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s ease;
+  }
+
+  &:is(:hover, :focus-visible) {
+    color: var(--caption-hover-color);
+
+    &::before { opacity: 1; }
   }
 
   &.is-close:hover {
-    background: var(--danger-fill);
     color: var(--on-primary);
+
+    &::before { background: var(--danger-fill); }
   }
 
   &:focus-visible {
-    outline: 2px solid var(--chrome-accent);
-    outline-offset: -2px;
+    outline: none;
+
+    &::before { outline: 2px solid var(--caption-focus-color); }
   }
 }
 
