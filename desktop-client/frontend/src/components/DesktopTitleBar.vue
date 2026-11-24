@@ -8,7 +8,7 @@
  * 仅在 Electron 环境渲染；Web / mock 模式由外层不挂载本组件。
  */
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { Modal } from 'ant-design-vue'
+import { App } from 'ant-design-vue'
 import {
   CopyOutlined,
   CloseOutlined,
@@ -20,6 +20,7 @@ import { useProductionStore } from '../stores/production'
 import { metrics } from '../styles/theme'
 
 const production = useProductionStore()
+const { modal } = App.useApp()
 const maximized = ref(false)
 const closeOpen = ref(false)
 const acting = ref(false)
@@ -78,7 +79,7 @@ async function chooseQuit(): Promise<void> {
     if (running > 0) {
       // 二次确认：明确告知将中断 n 个任务
       const confirmed = await new Promise<boolean>((resolve) => {
-        Modal.confirm({
+        modal.confirm({
           title: '仍有任务正在处理',
           content: `当前有 ${running} 个任务正在处理中。退出程序会中断这些任务，且无法在后台继续。确定要全部退出吗？`,
           okText: '仍然退出',
@@ -178,9 +179,9 @@ onBeforeUnmount(() => offMaximized?.())
   flex: 0 0 var(--titlebar-height);
   height: var(--titlebar-height);
   user-select: none;
-  color: #fff;
-  background: var(--ink-850);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  color: var(--chrome-text);
+  background: var(--chrome);
+  border-bottom: 1px solid var(--chrome-line);
   /* 整条标题栏都可拖拽（含中间空白区）；仅右侧按钮区排除 */
   -webkit-app-region: drag;
   app-region: drag;
@@ -199,7 +200,7 @@ onBeforeUnmount(() => offMaximized?.())
 
 .titlebar-logo {
   font-size: 15px;
-  color: var(--signal);
+  color: var(--chrome-accent);
   line-height: 1;
 }
 
@@ -226,24 +227,24 @@ onBeforeUnmount(() => offMaximized?.())
   height: 100%;
   padding: 0;
   border: 0;
-  color: var(--ink-300);
+  color: var(--chrome-muted);
   background: transparent;
   cursor: pointer;
   font-size: 13px;
   transition: background 0.15s ease, color 0.15s ease;
 
   &:hover {
-    background: rgba(255, 255, 255, 0.1);
-    color: #fff;
+    background: var(--chrome-hover);
+    color: var(--chrome-text);
   }
 
   &.is-close:hover {
-    background: var(--signal);
-    color: #fff;
+    background: var(--primary-fill);
+    color: var(--on-primary);
   }
 
   &:focus-visible {
-    outline: 2px solid var(--signal);
+    outline: 2px solid var(--chrome-accent);
     outline-offset: -2px;
   }
 }

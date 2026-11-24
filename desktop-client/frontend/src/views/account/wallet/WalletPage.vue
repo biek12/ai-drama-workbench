@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
-import { message } from 'ant-design-vue'
+import { App } from 'ant-design-vue'
 import type { LedgerEntry, Wallet } from '../../../../../shared/licensing'
 import { displayDate, formatAIBalance, licenseRequest } from '../../../api/licensing'
 import { errorMessage } from '../../../api/settings'
@@ -8,6 +8,7 @@ import { useLicenseStore } from '../../../stores/license'
 import { usePreviewStore } from '../../../stores/preview'
 
 const auth = useLicenseStore()
+const { message } = App.useApp()
 const preview = usePreviewStore()
 const wallets = ref<Wallet[]>([])
 const entries = ref<LedgerEntry[]>([])

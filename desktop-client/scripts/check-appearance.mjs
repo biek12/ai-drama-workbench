@@ -1,0 +1,330 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+
+const root = fileURLToPath(new URL('../', import.meta.url))
+const require = createRequire(import.meta.url)
+const browserPath = [
+  process.env.CHROMIUM_PATH,
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+].find((candidate) => candidate && existsSync(candidate))
+assert.ok(browserPath, '找不到 Chromium 浏览器。请设置 CHROMIUM_PATH 指向 Chrome、Edge 或 Chromium。')
+
+const tempParent = await realpath(tmpdir())
+const temp = await mkdtemp(path.join(tempParent, 'drama-appearance-'))
+const fixture = path.join(temp, 'app')
+const frontend = path.join(fixture, 'public', 'dist')
+const profile = path.join(temp, 'profile')
+const documents = path.join(temp, 'documents')
+const desktopBinary = require('electron')
+
+async function waitFor(read, label) {
+  const deadline = Date.now() + 12_000
+  while (Date.now() < deadline) {
+    const value = await read()
+    if (value) return value
+    await delay(80)
+  }
+  throw new Error('等待超时：' + label)
+}
+
+async function connect(profilePath, child) {
+  const target = await waitFor(async () => {
+    if (child.exitCode !== null) throw new Error('检查进程提前退出，退出码 ' + child.exitCode)
+    try {
+      const [port] = (await readFile(path.join(profilePath, 'DevToolsActivePort'), 'utf8')).split(/\r?\n/)
+      const pages = await fetch('http://127.0.0.1:' + Number(port) + '/json/list', { signal: AbortSignal.timeout(1500) }).then((result) => result.json())
+      return pages.find(({ type }) => type === 'page')
+    } catch {
+      return undefined
+    }
+  }, 'DevTools 本地连接')
+  const socket = new WebSocket(target.webSocketDebuggerUrl)
+  await new Promise((resolve, reject) => {
+    socket.addEventListener('open', resolve, { once: true })
+    socket.addEventListener('error', reject, { once: true })
+  })
+
+  let sequence = 0
+  const pending = new Map()
+  const errors = []
+  socket.addEventListener('message', ({ data }) => {
+    const response = JSON.parse(data)
+    if (response.method === 'Runtime.exceptionThrown') {
+      const { exceptionDetails } = response.params
+      errors.push(exceptionDetails.exception?.description || exceptionDetails.text)
+    }
+    const callback = pending.get(response.id)
+    if (!callback) return
+    pending.delete(response.id)
+    if (response.error) callback.reject(new Error(response.error.message))
+    else callback.resolve(response.result)
+  })
+  socket.addEventListener('close', () => {
+    for (const callback of pending.values()) callback.reject(new Error('DevTools 已关闭'))
+    pending.clear()
+  })
+
+  function command(method, params = {}) {
+    const id = ++sequence
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject })
+      socket.send(JSON.stringify({ id, method, params }))
+    })
+  }
+
+  async function evaluate(expression) {
+    const result = await command('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text)
+    return result.result.value
+  }
+
+  async function wait(expression, label = expression) {
+    return waitFor(() => evaluate(expression), label)
+  }
+
+  async function mouse(type, x, y, pressed = false) {
+    await command('Input.dispatchMouseEvent', {
+      type, x, y, button: type === 'mouseMoved' && !pressed ? 'none' : 'left', buttons: pressed ? 1 : 0, clickCount: 1,
+    })
+  }
+
+  async function click(expression) {
+    const [x, y] = await wait('(() => { const element = ' + expression + '; if (!element?.getClientRects().length) return; ' +
+      'const box = element.getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2]; })()')
+    await mouse('mousePressed', x, y, true)
+    await mouse('mouseReleased', x, y)
+  }
+
+  return { command, evaluate, wait, mouse, click, errors, close: () => socket.close() }
+}
+
+function element(selector) {
+  return 'document.querySelector(' + JSON.stringify(selector) + ')'
+}
+
+function textElement(selector, label) {
+  return 'Array.from(document.querySelectorAll(' + JSON.stringify(selector) + ')).find(element => ' +
+    'element.getClientRects().length && element.textContent.replace(/\\s/g, "") === ' + JSON.stringify(label.replace(/\s/g, '')) + ')'
+}
+
+async function configureDesktop(client) {
+  const workDir = path.join(temp, '素材')
+  const outputDir = path.join(temp, '成片')
+  const draftDir = path.join(temp, '剪映草稿')
+  const episodes = path.join(workDir, '用于验证长文件名滚动的示例剧目')
+  await Promise.all([episodes, outputDir, draftDir].map((dir) => mkdir(dir, { recursive: true })))
+  await Promise.all(Array.from({ length: 72 }, (_, index) =>
+    writeFile(path.join(episodes, '用于验证超长分集名称是否会使列表横向溢出的剧目-第' + (index + 1) + '集.mp4'), 'fixture')))
+  const directories = JSON.stringify({ workDir, outputDir, draftDir })
+  const result = await client.evaluate('(async () => { const {invoke} = window.electron.ipcRenderer; ' +
+    'const current = await invoke("controller/settings/get"); if (current.error) return current; ' +
+    'return invoke("controller/settings/update", { expectedRevision: current.data.revision, values: {...current.data.values, ...' + directories + '} }); })()')
+  assert.equal(result.error, undefined, JSON.stringify(result.error))
+}
+
+async function chooseTheme(client, label) {
+  await client.click(element('.appearance-picker .ant-select-selector'))
+  const option = textElement('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content', label)
+  await client.wait('Boolean(' + option + ')', label + ' 主题选项')
+  await client.evaluate('(' + option + ').click()')
+}
+
+async function checkPalette(client, name, desktop, storyboard) {
+  await client.wait('document.documentElement.dataset.theme === ' + JSON.stringify(name), name + ' 主题应用')
+  const snapshot = '(() => { ' +
+    'const colors = getComputedStyle(document.documentElement); const token = (name) => { const node = document.createElement("i"); ' +
+    'node.style.color = colors.getPropertyValue(name); document.body.append(node); const color = getComputedStyle(node).color; node.remove(); return color; }; ' +
+    'const background = (selector) => getComputedStyle(document.querySelector(selector)).backgroundColor; ' +
+    'const page = document.querySelector(".story-workbench, .page-content"); const list = document.querySelector(".episode-nav") || page; ' +
+    'const ant = document.querySelector(".appearance-picker .ant-select-selector"); ' +
+    'return { page: getComputedStyle(page).backgroundColor, paper: token("--paper"), ant: getComputedStyle(ant).backgroundColor, surface: token("--surface"), ' +
+    'navigation: background(document.querySelector(".workbench-nav") ? ".workbench-nav" : ".workbench-header"), ' +
+    'titlebar: document.querySelector(".titlebar") ? background(".titlebar") : null, chrome: token("--chrome"), ' +
+    'scrollbar: getComputedStyle(list).scrollbarColor, thumb: token("--scrollbar-thumb"), width: getComputedStyle(list).scrollbarWidth, ' +
+    'modal: document.querySelector(".ant-modal-content") ? background(".ant-modal-content") : null, scheme: colors.colorScheme }; })()'
+  const state = await waitFor(async () => {
+    const current = await client.evaluate(snapshot)
+    return current.page === current.paper && current.ant === current.surface ? current : undefined
+  }, name + ' 页面与组件配色')
+  assert.equal(state.page, state.paper, name + ' 页面背景')
+  assert.equal(state.ant, state.surface, name + ' Ant Design 控件')
+  assert.equal(state.navigation, state.surface, name + ' 顶部导航')
+  assert.equal(state.width, 'thin', name + ' 滚动条宽度')
+  assert.match(state.scrollbar, new RegExp('^' + state.thumb.replace(/[()]/g, '\\$&') + ' rgba\\(0, 0, 0, 0\\)$'), name + ' 滚动条颜色')
+  assert.equal(state.scheme, name === 'dark' ? 'dark' : 'light', name + ' 原生控件配色')
+  if (desktop) assert.equal(state.titlebar, state.chrome, name + ' Electron 标题栏')
+  if (storyboard && state.modal) assert.equal(state.modal, state.surface, name + ' 弹窗')
+  return state
+}
+
+async function checkRail(client) {
+  const width = () => client.evaluate('document.querySelector(".episode-rail").getBoundingClientRect().width')
+  const initial = await width()
+  const [x, y] = await client.evaluate('(() => { const box = document.querySelector(".episode-divider").getBoundingClientRect(); return [box.x + box.width / 2, box.y + 40]; })()')
+  assert.equal(await client.evaluate('document.elementFromPoint(' + x + ',' + y + ')?.className'), 'episode-divider', '鼠标命中分隔线')
+  await client.mouse('mousePressed', x, y, true)
+  await client.wait('Boolean(document.querySelector(".shot-workspace.is-resizing"))', '分隔线捕获指针')
+  await client.mouse('mouseMoved', x + 130, y, true)
+  await client.wait('Number(document.querySelector(".episode-divider").getAttribute("aria-valuenow")) === ' + (initial + 130))
+  await client.mouse('mouseReleased', x + 130, y)
+  await waitFor(async () => await width() === initial + 130, '鼠标拖宽分集栏')
+
+  await client.mouse('mousePressed', x + 130, y, true)
+  await client.wait('Boolean(document.querySelector(".shot-workspace.is-resizing"))', '分隔线再次捕获指针')
+  await client.mouse('mouseMoved', x + 85, y, true)
+  await client.wait('Number(document.querySelector(".episode-divider").getAttribute("aria-valuenow")) === ' + (initial + 85))
+  await client.mouse('mouseReleased', x + 85, y)
+  await waitFor(async () => await width() === initial + 85, '鼠标拖窄分集栏')
+
+  await client.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 })
+  await client.wait('Number(document.querySelector(".episode-divider").getAttribute("aria-valuenow")) === ' + (initial + 69))
+
+  const overflow = await client.evaluate('(() => { const list = document.querySelector(".episode-nav"); const main = document.querySelector(".shot-main"); ' +
+    'list.scrollTop = 160; return { listTop: list.scrollTop, mainTop: main.scrollTop, scrollWidth: list.scrollWidth, clientWidth: list.clientWidth, ' +
+    'workbenchOverflow: getComputedStyle(document.querySelector(".story-workbench")).overflowY }; })()')
+  assert.ok(overflow.listTop > 0, '长分集列表可纵向滚动')
+  assert.equal(overflow.mainTop, 0, '分集和内容各自滚动')
+  assert.equal(overflow.scrollWidth, overflow.clientWidth, '分集列表无横向滚动')
+  assert.equal(overflow.workbenchOverflow, 'hidden', '取消演算台外层重复滚动')
+  return initial + 69
+}
+
+async function checkClient(client, url, desktop) {
+  await client.command('Page.enable')
+  await client.command('Runtime.enable')
+  await client.command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+  if (!desktop) {
+    await client.command('Page.navigate', { url })
+    await client.click(textElement('button', '进入原型预览'))
+  } else {
+    await client.wait('typeof window.electron?.ipcRenderer?.invoke === "function"', 'Electron preload')
+    await configureDesktop(client)
+    await client.evaluate('sessionStorage.setItem("drama-workbench.preview", "active"); history.replaceState(null, "", "#/")')
+    await client.command('Page.reload')
+  }
+
+  await client.wait('Boolean(document.querySelector(".page-content .page-heading"))', '工作台首页')
+  const light = await checkPalette(client, 'light', desktop, false)
+  await chooseTheme(client, '深色')
+  const dark = await checkPalette(client, 'dark', desktop, false)
+  assert.notEqual(dark.paper, light.paper)
+  assert.notEqual(dark.thumb, light.thumb)
+  if (desktop) assert.notEqual(dark.chrome, light.chrome)
+
+  await client.click(textElement('a.sidebar-link', '剧目管理'))
+  const details = 'Array.from(document.querySelectorAll(".ant-table a")).filter(e => e.textContent.trim() === "详情")[' + (desktop ? 0 : 1) + ']'
+  await client.click(details)
+  await client.click(textElement('[role=tab]', '分镜演算台'))
+  await client.click(textElement('a', '打开演算台'))
+  await client.wait('Boolean(document.querySelector(".episode-nav button"))', '逐集列表')
+  await checkPalette(client, 'dark', desktop, true)
+
+  const finalWidth = await checkRail(client)
+  await chooseTheme(client, '暖色')
+  const warm = await checkPalette(client, 'warm', desktop, true)
+  assert.notEqual(warm.paper, light.paper)
+  await client.click(textElement('.workbench-nav button', '角色一致性'))
+  await client.click(textElement('button', '添加角色'))
+  await client.wait('Boolean(document.querySelector(".ant-modal-content"))', '角色弹窗')
+  assert.equal((await checkPalette(client, 'warm', desktop, true)).modal, warm.surface)
+  await client.click(textElement('.ant-modal-footer button', '取消'))
+  await client.click(textElement('.workbench-nav button', '分镜演算台'))
+
+  await client.command('Page.reload')
+  await client.wait('Boolean(document.querySelector(".episode-nav button"))', '重载分镜')
+  await checkPalette(client, 'warm', desktop, true)
+  assert.equal(await client.evaluate('document.querySelector(".episode-rail").getBoundingClientRect().width'), finalWidth, '重载后恢复分集栏宽度')
+
+  await chooseTheme(client, '跟随系统')
+  for (const value of ['dark', 'light']) {
+    await client.command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] })
+    await checkPalette(client, value, desktop, true)
+  }
+  assert.deepEqual(client.errors, [], '渲染进程异常')
+}
+
+async function stop(child, client) {
+  if (child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise((resolve) => child.once('exit', resolve))
+    if (client) void client.command('Browser.close').catch(() => undefined)
+    await Promise.race([exited, delay(1000)])
+    if (child.exitCode === null && child.signalCode === null) child.kill()
+    await exited
+  }
+  client?.close()
+}
+
+async function runClient(binary, args, profilePath, url, desktop = false) {
+  const child = spawn(binary, args, { cwd: desktop ? fixture : root, stdio: 'ignore', windowsHide: true })
+  let client
+  try {
+    client = await connect(profilePath, child)
+    await checkClient(client, url, desktop)
+    console.log((desktop ? 'Electron 桌面端' : 'Chromium 浏览器') + '通过主题、弹窗、滚动条、分隔线、持久化和跟随系统检查。')
+  } finally {
+    await stop(child, client)
+  }
+}
+
+const server = createServer(async (request, response) => {
+  const url = new URL(request.url, 'http://127.0.0.1')
+  const name = path.resolve(frontend, '.' + (url.pathname === '/' ? '/index.html' : url.pathname))
+  if (!name.startsWith(frontend + path.sep)) {
+    response.writeHead(404).end()
+    return
+  }
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' }
+  try {
+    const data = await readFile(name)
+    response.writeHead(200, { 'content-type': types[path.extname(name)] ?? 'application/octet-stream' }).end(data)
+  } catch {
+    response.writeHead(404).end()
+  }
+})
+
+try {
+  await mkdir(documents)
+  // 使用本次前端构建和正式 Electron 主进程。隔离窗口、测试资料和账户配置。
+  process.chdir(path.join(root, 'frontend'))
+  try {
+    const { build } = await import('vite')
+    await build({ logLevel: 'error', build: { outDir: frontend } })
+  } finally {
+    process.chdir(root)
+  }
+  await cp(path.join(root, 'public/electron'), path.join(fixture, 'public/electron'), { recursive: true })
+  await cp(path.join(root, 'public/images'), path.join(fixture, 'public/images'), { recursive: true })
+  await symlink(path.join(root, 'node_modules'), path.join(fixture, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
+  await writeFile(path.join(fixture, 'package.json'), JSON.stringify({ name: 'drama-workbench-appearance', main: 'smoke.cjs', version: '1.0.0' }))
+  await writeFile(path.join(fixture, 'smoke.cjs'),
+    'const { app } = require("electron");\n' +
+    'app.setPath("userData", ' + JSON.stringify(profile) + ');\n' +
+    'app.setPath("documents", ' + JSON.stringify(documents) + ');\n' +
+    'app.on("browser-window-created", (_event, window) => { window.setSkipTaskbar(true); window.setOpacity(0); window.setFocusable(false); });\n' +
+    'require("./public/electron/main.js");\n')
+  await mkdir(profile)
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const url = 'http://127.0.0.1:' + server.address().port
+  const browserProfile = path.join(temp, 'browser')
+  await runClient(browserPath, ['--headless=new', '--no-first-run', '--disable-extensions', '--remote-debugging-port=0',
+    '--user-data-dir=' + browserProfile, '--window-size=1440,940', 'about:blank'], browserProfile, url)
+  await runClient(desktopBinary, [fixture, '--env=prod', '--remote-debugging-port=0', '--user-data-dir=' + profile], profile, undefined, true)
+} finally {
+  server.close()
+  const resolved = await realpath(temp)
+  if (path.dirname(resolved) === tempParent && path.basename(resolved).startsWith('drama-appearance-')) {
+    await rm(path.join(fixture, 'node_modules'), { force: true })
+    await rm(resolved, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 })
+  }
+}

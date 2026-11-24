@@ -1,0 +1,53 @@
+import { defineStore } from 'pinia'
+import { computed, onScopeDispose, ref, watchEffect } from 'vue'
+import { createAntdTheme, themes, type ThemePreference } from '../styles/theme'
+
+const storageKey = 'drama-workbench.theme'
+
+function parsePreference(value: string | null): ThemePreference {
+  if (value === 'system' || value === 'light' || value === 'dark' || value === 'warm') return value
+  return 'light'
+}
+
+export const useAppearanceStore = defineStore('appearance', () => {
+  const systemScheme = window.matchMedia('(prefers-color-scheme: dark)')
+  const systemDark = ref(systemScheme.matches)
+  const preference = ref(parsePreference(localStorage.getItem(storageKey)))
+  const resolved = computed(() => preference.value === 'system'
+    ? systemDark.value ? 'dark' : 'light'
+    : preference.value)
+  const antdTheme = computed(() => createAntdTheme(resolved.value))
+
+  function updateSystem(event: MediaQueryListEvent) {
+    systemDark.value = event.matches
+  }
+
+  function updateFromStorage(event: StorageEvent) {
+    if (event.storageArea === localStorage && (event.key === storageKey || event.key === null)) {
+      preference.value = parsePreference(event.newValue)
+    }
+  }
+
+  function setPreference(next: ThemePreference) {
+    preference.value = next
+    localStorage.setItem(storageKey, next)
+  }
+
+  systemScheme.addEventListener('change', updateSystem)
+  window.addEventListener('storage', updateFromStorage)
+  onScopeDispose(() => {
+    systemScheme.removeEventListener('change', updateSystem)
+    window.removeEventListener('storage', updateFromStorage)
+  })
+
+  // html 上的变量也覆盖挂载到 body 的菜单、下拉框和弹窗。
+  watchEffect(() => {
+    const root = document.documentElement
+    const { palette, scheme } = themes[resolved.value]
+    root.dataset.theme = resolved.value
+    root.style.colorScheme = scheme
+    for (const [property, color] of Object.entries(palette)) root.style.setProperty(property, color)
+  }, { flush: 'sync' })
+
+  return { preference, antdTheme, setPreference }
+})

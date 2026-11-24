@@ -1,34 +1,10 @@
 /**
  * CUT ROOM / 剪辑间 — 全局基础样式
  *
- * 变量值与 antd 主题保持同源（见 styles/theme.ts）。
+ * 颜色由全局主题提供（见 styles/theme.ts）。
  * 桌面客户端 CSP 限制 font-src 'self'，字体一律使用本机字体栈。
  */
 :root {
-  --ink-900: #151c21;
-  --ink-850: #1b242b;
-  --ink-800: #222d35;
-  --ink-700: #33414a;
-  --ink-500: #5d6b74;
-  --ink-400: #8b979e;
-  --ink-300: #b7c0c4;
-
-  --paper: #ecf0ee;
-  --surface: #ffffff;
-  --surface-alt: #f6f8f7;
-  --line: #d9e0dc;
-  --line-strong: #c6d0cb;
-
-  --signal: #d8402f;
-  --signal-dark: #c33425;
-  --signal-soft: #fceae7;
-  --monitor: #15805b;
-  --monitor-soft: #e5f4ed;
-  --amber: #b77a15;
-  --amber-soft: #fcf1de;
-  --info: #2c6e9c;
-  --info-soft: #e7f0f7;
-
   --font-sans: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
     'Microsoft YaHei', 'Source Han Sans SC', sans-serif;
   --font-mono: 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
@@ -45,6 +21,29 @@
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 10px;
+
+  --media-background: #12181c;
+  --media-overlay: #12181cde;
+  --on-media: #fff;
+  --on-primary: #fff;
+  --card-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+}
+
+html, body {
+  background: var(--paper);
+}
+
+/* 覆盖窗口、内嵌滚动区和挂到 body 的弹层。 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+@supports not (scrollbar-width: thin) {
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 8px; }
+  ::-webkit-scrollbar-button { display: none; }
 }
 
 /**

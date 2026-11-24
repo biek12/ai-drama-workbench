@@ -2,7 +2,6 @@
 import {
   ArrowLeftOutlined, DownloadOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined,
 } from '@ant-design/icons-vue'
-import { theme } from 'ant-design-vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type {
@@ -14,10 +13,12 @@ import { materialRequest } from '../../../api/materials'
 import { mediaRequest } from '../../../api/media'
 import { errorMessage } from '../../../api/settings'
 import RouteButton from '../../../components/RouteButton.vue'
+import AppearancePicker from '../../../components/AppearancePicker.vue'
 import { RouteName } from '../../../router/names'
 import { useProductionStore } from '../../../stores/production'
 import { ipcMode } from '../../../utils/ipcRenderer'
 import StoryboardShotCard from './StoryboardShotCard.vue'
+import { useEpisodeRail } from './useEpisodeRail'
 
 const route = useRoute()
 const production = useProductionStore()
@@ -50,17 +51,11 @@ const generation = ref<{ selection: OutputEpisodeSelection; index: number; promp
 const quote = ref<StoryboardVideoQuote>()
 const quoteBusy = ref(false)
 const quoteError = ref('')
+const rail = useEpisodeRail()
+const { workspace } = rail
 let timer: number | undefined
 let live = true
 
-const dark = {
-  algorithm: theme.darkAlgorithm,
-  token: {
-    colorPrimary: '#548dff', colorBgContainer: '#161e2e', colorBgElevated: '#1b2537', borderRadius: 6,
-    colorText: '#e4eafa', colorTextDisabled: '#8191ab', colorTextPlaceholder: '#9aabc4',
-    colorBgContainerDisabled: '#192235', colorBorder: '#34445e', colorBorderSecondary: '#2a384e',
-  },
-}
 const output = computed(() => detail.value?.outputs.find(({ id }) => id === outputId.value))
 const outputOptions = computed(() => detail.value?.outputs.map(({ id, name }) => ({ value: id, label: name })) ?? [])
 const title = computed(() => detail.value?.drama.outputTitle.trim() || detail.value?.drama.name || '分镜演算台')
@@ -342,16 +337,18 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <a-config-provider :theme="dark">
     <div class="story-workbench">
       <header class="workbench-nav">
         <nav aria-label="演算台导航">
           <button v-for="item in navigation" :key="item.key" type="button" :aria-current="section === item.key ? 'page' : undefined"
             @click="section = item.key">{{ item.label }}</button>
         </nav>
-        <RouteButton :to="{ name: RouteName.dramaDetail, params: { dramaId }, query: { tab: 'storyboard' } }" size="small">
-          <ArrowLeftOutlined /> 返回剧目详情
-        </RouteButton>
+        <a-space wrap>
+          <AppearancePicker />
+          <RouteButton :to="{ name: RouteName.dramaDetail, params: { dramaId }, query: { tab: 'storyboard' } }" size="small">
+            <ArrowLeftOutlined /> 返回剧目详情
+          </RouteButton>
+        </a-space>
       </header>
       <header class="workbench-toolbar">
         <div class="workbench-title">
@@ -370,8 +367,10 @@ onUnmounted(() => {
       </header>
       <a-alert v-if="statusError || actionError" class="workbench-alert" type="error" show-icon :message="statusError || actionError" />
       <a-empty v-if="detail === null" description="找不到这部剧" />
-      <div v-else-if="section === 'shots'" class="shot-workspace">
-        <aside class="episode-rail" aria-label="分集选择">
+      <div v-else-if="section === 'shots'" ref="workspace" class="shot-workspace"
+        :class="{ 'is-resizing': rail.dragging.value }"
+        :style="{ '--episode-width': rail.railWidth.value + 'px', '--divider-width': rail.dividerWidth + 'px' }">
+        <aside id="storyboard-episode-rail" class="episode-rail" aria-label="分集选择">
           <div class="rail-heading"><h2>分集</h2><span>{{ done }} / {{ episodes.length }} 已分析</span></div>
           <div class="rail-filters">
             <a-select v-if="outputOptions.length" v-model:value="outputId" :options="outputOptions" aria-label="成片版本" size="small" />
@@ -385,6 +384,11 @@ onUnmounted(() => {
             <p v-if="!visibleEpisodes.length">暂无分集</p>
           </div>
         </aside>
+        <div class="episode-divider" role="separator" tabindex="0"
+          aria-label="调整分集栏宽度" aria-orientation="vertical" aria-controls="storyboard-episode-rail"
+          :aria-valuemin="rail.minimum" :aria-valuemax="rail.maximum.value" :aria-valuenow="rail.railWidth.value"
+          @pointerdown="rail.start" @pointermove="rail.move" @pointerup="rail.end" @pointercancel="rail.end"
+          @lostpointercapture="rail.end" @keydown="rail.resizeByKey" @dblclick="rail.reset" />
         <main class="shot-main">
           <header class="shot-summary">
             <div><h2>{{ episode || '分集分镜' }}</h2><span v-if="output">{{ output.name }}</span></div>
@@ -480,57 +484,62 @@ onUnmounted(() => {
         <a-checkbox v-model:checked="generation.useReference">上传主画面作为云端生成的参考图</a-checkbox>
       </a-form>
     </a-modal>
-  </a-config-provider>
 </template>
 
 <style scoped>
-.story-workbench { --sb-bg: #0d1421; --sb-panel: #151d2c; --sb-media: #0a101c; --sb-line: #2a384e; --sb-text: #e4eafa; --sb-muted: #a1afc6; --sb-accent: #7da8ff;
-  --signal: #7da8ff; --signal-dark: #ff9da4; --signal-soft: #372332; --line: #2a384e;
-  --monitor: #8de2bb; --monitor-soft: #1e3936; --amber: #ecc47b; --amber-soft: #392e22;
-  display: flex; flex-direction: column; height: 100%; overflow: auto; background: var(--sb-bg); color: var(--sb-text); font-size: 13px; }
-.workbench-nav, .workbench-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-inline: clamp(14px, 2vw, 28px); border-bottom: 1px solid var(--sb-line); }
+.story-workbench { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; background: var(--paper); color: var(--ink-900); font-size: 13px; }
+.workbench-nav, .workbench-toolbar { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); padding-inline: var(--sp-6); border-bottom: 1px solid var(--line); background: var(--surface); }
 .workbench-nav { min-height: 48px; }
-.workbench-nav nav { display: flex; flex-wrap: wrap; gap: clamp(4px, 1.2vw, 18px); }
-.workbench-nav nav button { padding: 13px 8px 11px; background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--sb-muted); font: inherit; cursor: pointer; }
-.workbench-nav nav button[aria-current=page] { color: var(--sb-text); border-bottom-color: var(--sb-accent); font-weight: 650; }
-.workbench-toolbar { min-height: 60px; padding-block: 10px; background: var(--sb-panel); }
-.workbench-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; min-width: 0; }
+.workbench-nav nav { display: flex; flex-wrap: wrap; gap: var(--sp-3); }
+.workbench-nav nav button { padding: var(--sp-3) var(--sp-2); background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--ink-500); font: inherit; cursor: pointer; }
+.workbench-nav nav button[aria-current=page] { color: var(--signal); border-bottom-color: var(--signal); font-weight: 700; }
+.workbench-toolbar { min-height: 56px; padding-block: var(--sp-2); }
+.workbench-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-2); min-width: 0; }
 .workbench-title h1 { margin: 0; font-size: 20px; overflow-wrap: anywhere; }
-.workbench-title span, .rail-heading span, .shot-summary span:not(.ant-tag), .workbench-section header > span { color: var(--sb-muted); }
-.workbench-alert { margin: 12px 16px 0; }
-.shot-workspace { display: grid; grid-template-columns: minmax(158px, 200px) minmax(0, 1fr); flex: 1; min-height: 480px; }
-.episode-rail { display: flex; flex-direction: column; min-width: 0; max-height: calc(100vh - 125px); position: sticky; top: 0; padding: 12px; border-right: 1px solid var(--sb-line); }
-.rail-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.workbench-title span, .rail-heading span, .shot-summary span:not(.ant-tag), .workbench-section header > span { color: var(--ink-500); }
+.workbench-alert { margin: var(--sp-3) var(--sp-4) 0; }
+.shot-workspace { display: grid; grid-template-columns: var(--episode-width) var(--divider-width) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; }
+.episode-rail { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: var(--sp-3); background: var(--surface); }
+.episode-divider { position: relative; cursor: col-resize; touch-action: none; }
+.episode-divider::before { content: ''; position: absolute; inset: 0 auto 0 calc(50% - .5px); width: 1px; background: var(--line-strong); }
+.episode-divider:hover::before, .episode-divider:focus-visible::before, .is-resizing .episode-divider::before { width: 2px; background: var(--signal); }
+.episode-divider:focus-visible { outline-offset: -2px; }
+.is-resizing, .is-resizing * { cursor: col-resize; }
+.rail-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-1); }
 .rail-heading h2 { margin: 0; font-size: 14px; }
-.rail-heading span { font-size: 11px; }
-.rail-filters { display: grid; gap: 6px; margin-block: 10px; }
-.episode-nav { display: grid; align-content: start; gap: 4px; overflow: auto; }
-.episode-nav button { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; padding: 8px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--sb-muted); text-align: left; cursor: pointer; }
-.episode-nav button:hover, .episode-nav button[aria-current=true] { border-color: var(--sb-line); background: #1b2c46; color: var(--sb-text); }
-.episode-nav button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.episode-nav i { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: #52627b; }
-.episode-nav i.done { background: #59c99e; }
-.episode-nav i.working { background: #78aaff; }
-.episode-nav i.failed { background: #ef7880; }
-.shot-main { display: grid; align-content: start; gap: 12px; min-width: 0; padding: 14px; }
-.shot-summary { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--sb-line); border-left: 3px solid var(--sb-accent); border-radius: 6px; background: var(--sb-panel); }
+.rail-heading span { font-size: 12px; }
+.rail-filters { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); margin-block: var(--sp-3); }
+.episode-nav { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--sp-1); min-height: 0; overflow: hidden auto; }
+.episode-nav button { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); min-width: 0; padding: var(--sp-2); border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: var(--ink-500); text-align: left; cursor: pointer; }
+.episode-nav button:hover { background: var(--surface-alt); color: var(--ink-900); }
+.episode-nav button[aria-current=true] { border-color: var(--line); background: var(--signal-soft); color: var(--ink-900); }
+.episode-nav button:focus-visible { outline-offset: -2px; }
+.episode-nav button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.episode-nav i { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong); }
+.episode-nav i.done { background: var(--monitor); }
+.episode-nav i.working { background: var(--info); }
+.episode-nav i.failed { background: var(--signal); }
+.shot-main { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--sp-3); min-width: 0; min-height: 0; overflow: auto; padding: var(--sp-4); container-type: inline-size; }
+.shot-summary { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-3); padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
+.shot-summary > div { min-width: 0; overflow-wrap: anywhere; }
 .shot-summary h2 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
 .shot-summary .ant-tag { margin-inline-end: 0; }
-.shots-empty { min-height: 210px; padding: 46px 12px; }
-.workbench-section { width: min(100%, 1120px); margin: 0 auto; padding: 22px; }
-.workbench-section header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.shots-empty { min-height: 210px; padding: var(--sp-10) var(--sp-3); }
+.workbench-section { flex: 1; min-height: 0; overflow: auto; width: min(100%, 1180px); margin: 0 auto; padding: var(--sp-6); }
+.workbench-section header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-3); margin-bottom: var(--sp-4); }
 .workbench-section h2 { margin: 0; font-size: 18px; }
 .script-select { min-width: 140px; }
-.character-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(245px, 1fr)); gap: 12px; }
-.character-grid article { padding: 14px; background: var(--sb-panel); border: 1px solid var(--sb-line); border-radius: 8px; }
+.character-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr)); gap: var(--sp-3); }
+.character-grid article { padding: var(--sp-4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); }
 .character-grid h3, .character-grid dl { margin: 0; }
-.character-grid dt { color: var(--sb-muted); }
-.character-grid dd { margin: 3px 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.task-info { display: grid; gap: 4px; }
-.task-info span { color: var(--sb-muted); font-size: 12px; }
-.preview-video { width: 100%; max-height: 68vh; background: #0a101c; }
+.character-grid dt { color: var(--ink-500); }
+.character-grid dd { margin: var(--sp-1) 0 var(--sp-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-info { display: grid; gap: var(--sp-1); }
+.task-info span { color: var(--ink-500); font-size: 12px; }
+.preview-video { width: 100%; max-height: 68vh; background: var(--media-background); }
 @media (max-width: 760px) {
-  .shot-workspace { grid-template-columns: 1fr; }
-  .episode-rail { position: static; max-height: 200px; border-bottom: 1px solid var(--sb-line); border-right: 0; }
+  .shot-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, min(200px, 35%)) minmax(0, 1fr); }
+  .episode-rail { border-bottom: 1px solid var(--line); }
+  .episode-divider { display: none; }
 }
 </style>

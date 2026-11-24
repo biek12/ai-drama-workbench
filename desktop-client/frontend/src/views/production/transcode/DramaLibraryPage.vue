@@ -3,7 +3,7 @@ import {
   DownOutlined, RightOutlined, EllipsisOutlined, FolderOpenOutlined,
   PlayCircleOutlined, ReloadOutlined, SearchOutlined, ThunderboltOutlined,
 } from '@ant-design/icons-vue'
-import { Dropdown as ADropdown, Menu as AMenu, MenuItem as AMenuItem, Pagination as APagination, Tooltip as ATooltip, message } from 'ant-design-vue'
+import { App, Dropdown as ADropdown, Menu as AMenu, MenuItem as AMenuItem, Pagination as APagination, Tooltip as ATooltip } from 'ant-design-vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import type { DramaSource, LibraryDrama } from '../../../../../shared/production'
@@ -20,6 +20,7 @@ import { canUseDrama, formatMediaSize, useProductionStore } from '../../../store
 import { ipcMode } from '../../../utils/ipcRenderer'
 
 const production = useProductionStore()
+const { message } = App.useApp()
 const router = useRouter()
 const search = ref('')
 const dramaPage = ref(1)

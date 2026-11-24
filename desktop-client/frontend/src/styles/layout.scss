@@ -29,7 +29,6 @@ body {
   overflow: auto;
   padding: 24px 32px 40px;
   background: var(--paper);
-  scrollbar-color: var(--line-strong) transparent;
 }
 
 .content-width {
@@ -143,7 +142,7 @@ body {
 /* 卡片：描边 + 极轻阴影，标题加粗 */
 .ant-card {
   border-color: var(--line);
-  box-shadow: 0 1px 2px rgba(21, 28, 33, 0.05);
+  box-shadow: var(--card-shadow);
 }
 
 .ant-card-head-title {
@@ -232,11 +231,11 @@ body {
 }
 
 .ant-steps-item-finish > .ant-steps-item-container > .ant-steps-item-icon {
-  background: var(--ink-800);
-  border-color: var(--ink-800);
+  background: var(--chrome);
+  border-color: var(--chrome);
 
   .ant-steps-icon {
-    color: #fff;
+    color: var(--chrome-text);
   }
 }
 

@@ -9,12 +9,13 @@ import {
   VideoCameraOutlined,
 } from '@ant-design/icons-vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { message } from 'ant-design-vue'
+import { App } from 'ant-design-vue'
 import { licenseRequest } from '../api/licensing'
 import { errorMessage } from '../api/settings'
 import { useLicenseStore } from '../stores/license'
 import { useRoute, useRouter } from 'vue-router'
 import RouteButton from '../components/RouteButton.vue'
+import AppearancePicker from '../components/AppearancePicker.vue'
 import { RouteName } from '../router/names'
 import { usePreviewStore } from '../stores/preview'
 import { useProductionStore } from '../stores/production'
@@ -26,6 +27,7 @@ const router = useRouter()
 const preview = usePreviewStore()
 const auth = useLicenseStore()
 const production = useProductionStore()
+const { message } = App.useApp()
 const leaving = ref(false)
 let heartbeat: number | undefined
 const productionNavigation = [
@@ -181,6 +183,7 @@ watch(() => auth.active, (active) => {
           </nav>
         </div>
         <a-space :size="10" class="header-actions">
+          <AppearancePicker />
           <a-tag v-if="preview.active && route.meta.section !== 'settings'" color="processing">
             <span class="status-dot"></span>{{ ipcMode === 'mock' ? 'Web Mock' : '原型预览' }}
           </a-tag>
@@ -211,7 +214,7 @@ watch(() => auth.active, (active) => {
 
 <style scoped lang="scss">
 .workbench > .sidebar {
-  background: var(--ink-850);
+  background: var(--chrome);
 
   :deep(.ant-layout-sider-children) {
     display: flex;
@@ -233,7 +236,7 @@ watch(() => auth.active, (active) => {
   h2 {
     margin: 0;
     padding: var(--sp-2) var(--sp-3);
-    color: var(--ink-300);
+    color: var(--chrome-muted);
     font-size: 12px;
     font-weight: 600;
   }
@@ -247,7 +250,7 @@ watch(() => auth.active, (active) => {
   min-height: 40px;
   padding-inline: var(--sp-3);
   border-radius: var(--radius-md);
-  color: var(--ink-300);
+  color: var(--chrome-muted);
   transition: color 0.18s ease, background 0.18s ease;
 
   :deep(.anticon) {
@@ -255,13 +258,13 @@ watch(() => auth.active, (active) => {
   }
 
   &:hover {
-    color: var(--surface);
-    background: rgba(255, 255, 255, 0.07);
+    color: var(--chrome-text);
+    background: var(--chrome-hover);
   }
 
   &.is-selected {
-    color: var(--surface);
-    background: rgba(255, 255, 255, 0.1);
+    color: var(--chrome-text);
+    background: var(--chrome-hover);
     font-weight: 600;
 
     &::before {
@@ -270,11 +273,11 @@ watch(() => auth.active, (active) => {
       inset: 8px auto 8px calc(-1 * var(--sp-3));
       width: 3px;
       border-radius: 0 3px 3px 0;
-      background: var(--signal);
+      background: var(--chrome-accent);
     }
 
     :deep(.anticon) {
-      color: var(--signal);
+      color: var(--chrome-accent);
     }
   }
 }
@@ -286,12 +289,12 @@ watch(() => auth.active, (active) => {
   min-height: var(--workbench-header-height);
   padding-inline: 20px;
   white-space: nowrap;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  border-bottom: 1px solid var(--chrome-line);
 
   > .anticon {
     flex: 0 0 auto;
     font-size: 22px;
-    color: var(--signal);
+    color: var(--chrome-accent);
   }
 
   .brand-text {
@@ -301,7 +304,7 @@ watch(() => auth.active, (active) => {
     min-width: 0;
 
     strong {
-      color: #fff;
+      color: var(--chrome-text);
       font-size: 14px;
       font-weight: 700;
       letter-spacing: 0.01em;
@@ -309,7 +312,7 @@ watch(() => auth.active, (active) => {
     }
 
     small {
-      color: var(--ink-400);
+      color: var(--chrome-muted);
       font-size: 10px;
       font-weight: 600;
       letter-spacing: 0.14em;
@@ -324,15 +327,13 @@ watch(() => auth.active, (active) => {
   height: 6px;
   margin-left: auto;
   border-radius: 50%;
-  background: var(--signal);
-  box-shadow: 0 0 0 0 rgba(216, 64, 47, 0.5);
+  background: var(--chrome-accent);
   animation: brand-rec 2.4s ease-out infinite;
 }
 
 @keyframes brand-rec {
-  0% { box-shadow: 0 0 0 0 rgba(216, 64, 47, 0.5); }
-  70% { box-shadow: 0 0 0 6px rgba(216, 64, 47, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(216, 64, 47, 0); }
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--chrome-accent) 50%, transparent); }
+  70%, 100% { box-shadow: 0 0 0 6px transparent; }
 }
 
 .sidebar-help {
@@ -340,7 +341,7 @@ watch(() => auth.active, (active) => {
   gap: var(--sp-1);
   margin: auto var(--sp-3) var(--sp-4);
   padding-top: var(--sp-3);
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  border-top: 1px solid var(--chrome-line);
 }
 
 .workbench-main > .workbench-header {

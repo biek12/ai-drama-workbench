@@ -306,5 +306,5 @@ onUnmounted(() => window.clearInterval(timer))
 .panel-alert { margin: 0 var(--sp-4) var(--sp-3); }
 .version-select { min-width: 160px; }
 .row-note { display: block; overflow: hidden; color: var(--ink-500); text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-.episode-video { display: block; width: 100%; max-height: 65vh; background: #080a0d; }
+.episode-video { display: block; width: 100%; max-height: 65vh; background: var(--media-background); }
 </style>

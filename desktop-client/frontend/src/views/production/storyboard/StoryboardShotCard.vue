@@ -76,7 +76,7 @@ function selectVersion(id: string) {
     <div class="shot-content">
       <header class="shot-title">
         <h2>镜头 {{ String(index + 1).padStart(2, '0') }}</h2>
-        <a-tag color="cyan">{{ notes.checks.length }} / {{ checkOptions.length }} 项通过</a-tag>
+        <a-tag :color="notes.checks.length === checkOptions.length ? 'success' : undefined">{{ notes.checks.length }} / {{ checkOptions.length }} 项通过</a-tag>
         <span>{{ duration }}</span>
       </header>
       <a-tabs v-model:active-key="tab" size="small">
@@ -119,7 +119,7 @@ function selectVersion(id: string) {
         <ul v-else class="version-ceiling">
           <li v-for="(run, position) in runs" :key="run.id">
             <span>V{{ runs.length - position }} · {{ run.shot?.duration }} 秒 · {{ run.shot?.aspectRatio }}</span>
-            <a-tag v-if="run.id === notes.selectedVideoId && run.state === 'done'" color="cyan">已采用</a-tag>
+            <a-tag v-if="run.id === notes.selectedVideoId && run.state === 'done'" color="success">已采用</a-tag>
             <span v-else-if="run.state !== 'done'" class="muted">{{ run.state === 'working' ? '生成中' : '失败' }}</span>
             <div v-if="run.state === 'done'">
               <a-button type="link" size="small" @click="emit('preview', 'generated', run.id)">播放</a-button>
@@ -143,30 +143,30 @@ function selectVersion(id: string) {
 </template>
 
 <style scoped>
-.shot-card { display: grid; grid-template-columns: minmax(205px, 1fr) minmax(225px, 1.08fr) minmax(155px, .67fr); gap: 16px; padding: 14px; background: var(--sb-panel); border: 1px solid var(--sb-line); border-radius: 10px; }
+.shot-card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr) minmax(0, .67fr); gap: var(--sp-4); padding: var(--sp-4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); }
 .shot-media, .shot-content, .shot-inspector { min-width: 0; }
-.main-still { position: relative; display: grid; place-items: center; aspect-ratio: 16 / 10; overflow: hidden; background: var(--sb-media); border: 1px solid var(--sb-line); border-radius: 6px; color: var(--sb-muted); }
+.main-still { position: relative; display: grid; place-items: center; aspect-ratio: 16 / 10; overflow: hidden; background: var(--media-background); border: 1px solid var(--line); border-radius: var(--radius-md); color: var(--on-media); }
 .main-still img, .shot-grid img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; position: absolute; inset: 0; }
-.preview-button { position: absolute; left: 9px; bottom: 9px; }
-.main-still time, .shot-grid time { position: absolute; bottom: 7px; right: 7px; padding: 2px 5px; background: #070b13d9; color: #fff; border-radius: 4px; font-family: var(--font-mono); font-size: 11px; }
+.preview-button { position: absolute; inset: auto auto var(--sp-2) var(--sp-2); }
+.main-still time, .shot-grid time { position: absolute; inset: auto var(--sp-2) var(--sp-2) auto; padding: 2px var(--sp-1); background: var(--media-overlay); color: var(--on-media); border-radius: var(--radius-sm); font-family: var(--font-mono); font-size: 11px; }
 .grid-heading { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; min-height: 26px; }
 .grid-heading h3 { margin: 0; }
 .shot-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-.shot-grid button { position: relative; display: block; aspect-ratio: 16 / 9; padding: 0; overflow: hidden; background: var(--sb-media); border: 1px solid var(--sb-line); border-radius: 5px; cursor: pointer; }
-.shot-grid button[aria-pressed=true] { border-color: var(--sb-accent); }
+.shot-grid button { position: relative; display: block; aspect-ratio: 16 / 9; padding: 0; overflow: hidden; background: var(--media-background); border: 1px solid var(--line); border-radius: var(--radius-sm); cursor: pointer; }
+.shot-grid button[aria-pressed=true] { border-color: var(--signal); }
 .shot-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 h2 { margin: 0; font-size: 16px; }
-h3 { margin: 0 0 6px; font-size: 12px; font-weight: 650; color: var(--sb-text); }
-.shot-title > span:not(.ant-tag), .muted { color: var(--sb-muted); font-size: 12px; }
+h3 { margin: 0 0 6px; font-size: 12px; font-weight: 650; color: var(--ink-900); }
+.shot-title > span:not(.ant-tag), .muted { color: var(--ink-500); font-size: 12px; }
 dl { display: grid; gap: 4px; margin: 0; }
-dt { color: var(--sb-muted); font-size: 12px; }
+dt { color: var(--ink-500); font-size: 12px; }
 dd { margin: 0 0 7px; }
 dd, p, li { white-space: pre-wrap; overflow-wrap: anywhere; }
 .script-copy { max-height: 340px; overflow: auto; }
 .shot-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 10px; }
-.shot-inspector { padding-left: 14px; border-left: 1px solid var(--sb-line); }
-.shot-inspector section + section { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--sb-line); }
-.shot-inspector p, .shot-inspector ul { margin: 0; color: var(--sb-muted); font-size: 12px; }
+.shot-inspector { padding-inline-start: var(--sp-3); border-inline-start: 1px solid var(--line); }
+.shot-inspector section + section { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line); }
+.shot-inspector p, .shot-inspector ul { margin: 0; color: var(--ink-500); font-size: 12px; }
 .shot-inspector ul { padding: 0; list-style: none; }
 .shot-inspector :deep(.ant-checkbox-group) { display: grid; gap: 4px; }
 .shot-inspector :deep(.ant-checkbox-wrapper) { font-size: 12px; }
@@ -174,10 +174,10 @@ dd, p, li { white-space: pre-wrap; overflow-wrap: anywhere; }
 .version-ceiling li + li { margin-top: 8px; }
 .version-ceiling .ant-btn { padding-inline: 0; margin-inline-end: 8px; }
 .version-ceiling .ant-tag { margin-inline: 5px 0; }
-@media (max-width: 1110px) {
-  .shot-card { grid-template-columns: minmax(220px, 1fr) minmax(240px, 1.1fr); }
-  .shot-inspector { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 12px 0 0; border-inline-start: 0; border-top: 1px solid var(--sb-line); }
+@container (max-width: 800px) {
+  .shot-card { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); }
+  .shot-inspector { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); padding: var(--sp-3) 0 0; border-inline-start: 0; border-top: 1px solid var(--line); }
   .shot-inspector section + section { margin: 0; padding: 0; border: 0; }
 }
-@media (max-width: 670px) { .shot-card, .shot-inspector { grid-template-columns: 1fr; } }
+@container (max-width: 510px) { .shot-card, .shot-inspector { grid-template-columns: minmax(0, 1fr); } }
 </style>

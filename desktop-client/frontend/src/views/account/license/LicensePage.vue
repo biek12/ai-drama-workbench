@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { message } from 'ant-design-vue'
+import { App } from 'ant-design-vue'
 import type { Eligibility, LicenseDevice, UnbindRequest } from '../../../../../shared/licensing'
 import { displayDate, licenseRequest, licenseStateLabels } from '../../../api/licensing'
 import { errorMessage } from '../../../api/settings'
@@ -8,6 +8,7 @@ import { useLicenseStore } from '../../../stores/license'
 import { usePreviewStore } from '../../../stores/preview'
 
 const auth = useLicenseStore()
+const { message } = App.useApp()
 const preview = usePreviewStore()
 const license = computed(() => auth.authorization?.license)
 const device = computed(() => auth.authorization?.device)

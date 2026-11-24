@@ -27,8 +27,9 @@ const sortedDramas = computed(() => isTranscode.value ?
   [...props.run.dramas].sort((a, b) => transcodeOrder(a.state, props.run.pauseState) - transcodeOrder(b.state, props.run.pauseState)) :
   props.run.dramas)
 
-const progressColors: Record<ProductionEpisodeResult['state'], string> = {
-  waiting: '#d9d9d9', working: '#1677ff', succeeded: '#52c41a', failed: '#ff4d4f',
+const progressColors: Record<ProductionState, string> = {
+  waiting: 'var(--line-strong)', working: 'var(--info)', succeeded: 'var(--monitor)',
+  failed: 'var(--signal)', partial: 'var(--amber)',
 }
 
 function asState(value: unknown): ProductionState {
@@ -44,8 +45,7 @@ function stateLabel(value: unknown): string {
 }
 
 function progressColor(value: unknown): string {
-  const state = asState(value)
-  return state === 'partial' ? '#faad14' : progressColors[state as ProductionEpisodeResult['state']] ?? '#d9d9d9'
+  return progressColors[asState(value)]
 }
 
 function hasOutput(drama: unknown): boolean {

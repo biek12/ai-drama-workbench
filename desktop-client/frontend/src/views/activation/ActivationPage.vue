@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { VideoCameraOutlined } from '@ant-design/icons-vue'
-import { Modal, message, theme } from 'ant-design-vue'
+import { App } from 'ant-design-vue'
 import { useRouter } from 'vue-router'
 import { computed, onMounted, ref } from 'vue'
 import { LicenseError, licenseRequest } from '../../api/licensing'
@@ -9,6 +9,7 @@ import { useLicenseStore } from '../../stores/license'
 import { RouteName } from '../../router/names'
 import { usePreviewStore } from '../../stores/preview'
 import { isEE } from '../../utils/ipcRenderer'
+import AppearancePicker from '../../components/AppearancePicker.vue'
 
 const router = useRouter()
 const preview = usePreviewStore()
@@ -20,7 +21,7 @@ const failure = ref('')
 const unreadable = ref(false)
 const canReset = computed(() => unreadable.value || auth.verificationCode === 'CREDENTIAL_UNREADABLE')
 const canActivate = computed(() => !!licenseKey.value.trim() && !busy.value)
-const { token } = theme.useToken()
+const { modal, message } = App.useApp()
 
 function showFailure(error: unknown): void {
   failure.value = errorMessage(error)
@@ -39,7 +40,7 @@ async function loadDevice(): Promise<void> {
 onMounted(loadDevice)
 
 function resetCredentials(): void {
-  Modal.confirm({
+  modal.confirm({
     title: '重置本机凭证',
     content: '重置后需要重新输入卡密。如需处理旧设备绑定，请联系发卡方。',
     okText: '重置凭证',
@@ -105,11 +106,12 @@ function enterPreview(): void {
 </script>
 
 <template>
-  <main class="activation-screen" :style="{ backgroundColor: token.colorBgLayout }">
+  <main class="activation-screen">
+    <AppearancePicker class="activation-appearance" />
     <a-card class="activation-card panel-strip panel-signal">
       <a-space direction="vertical" size="large" class="w-full">
         <div>
-          <VideoCameraOutlined :style="{ color: token.colorPrimary, fontSize: '26px' }" />
+          <VideoCameraOutlined />
           <a-typography-title :level="2" class="mt-3">激活工作台</a-typography-title>
           <a-typography-text type="secondary">输入发卡方提供的卡密，验证后绑定本机。</a-typography-text>
         </div>
@@ -154,7 +156,8 @@ function enterPreview(): void {
   display: grid;
   min-height: 100%;
   place-items: center;
-  padding: 24px;
+  padding: 64px 24px 24px;
+  background: var(--paper);
 
   /* 工位台面上方一道墨色压顶，暗示机身质感 */
   position: relative;
@@ -164,8 +167,13 @@ function enterPreview(): void {
     position: absolute;
     inset: 0 0 auto 0;
     height: 6px;
-    background: var(--ink-850);
+    background: var(--chrome);
   }
+}
+
+.activation-appearance {
+  position: absolute;
+  inset: var(--sp-5) var(--sp-6) auto auto;
 }
 
 .activation-card {
@@ -178,6 +186,7 @@ function enterPreview(): void {
   /* 品牌图标尺寸 */
   :deep(.anticon-video-camera) {
     font-size: 28px;
+    color: var(--signal);
   }
 
   /* 标题紧凑、正文留白，突出「进入预览」主按钮 */

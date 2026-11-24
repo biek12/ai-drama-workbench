@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
-import { antdTheme, metrics } from './styles/theme'
+import { useAppearanceStore } from './stores/appearance'
+import { metrics } from './styles/theme'
 import { isEE } from './utils/ipcRenderer.js'
 import DesktopTitleBar from './components/DesktopTitleBar.vue'
+
+const appearance = useAppearanceStore()
 </script>
 
 <template>
-  <a-config-provider :locale="zhCN" :theme="antdTheme">
+  <a-config-provider :locale="zhCN" :theme="appearance.antdTheme">
     <a-app>
       <div
         class="app-shell"
