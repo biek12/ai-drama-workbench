@@ -180,8 +180,7 @@ onBeforeUnmount(() => offMaximized?.())
   height: var(--titlebar-height);
   user-select: none;
   color: var(--chrome-text);
-  background: var(--chrome);
-  border-bottom: var(--shell-divider, 1px solid var(--chrome-line));
+  background: var(--chrome-canvas, var(--chrome));
   /* 整条标题栏都可拖拽（含中间空白区）；仅右侧按钮区排除 */
   -webkit-app-region: drag;
   app-region: drag;

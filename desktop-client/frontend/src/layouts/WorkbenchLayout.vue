@@ -214,7 +214,7 @@ watch(() => auth.active, (active) => {
 
 <style scoped lang="scss">
 .workbench > .sidebar {
-  background: var(--chrome);
+  background: var(--chrome-canvas, var(--chrome));
 
   :deep(.ant-layout-sider-children) {
     display: flex;
@@ -265,6 +265,7 @@ watch(() => auth.active, (active) => {
   &.is-selected {
     color: var(--chrome-text);
     background: var(--chrome-hover);
+    background-image: var(--glow-selection, none);
     font-weight: 600;
 
     &::before {
@@ -290,7 +291,6 @@ watch(() => auth.active, (active) => {
   min-height: var(--workbench-header-height);
   padding-inline: 20px;
   white-space: nowrap;
-  border-bottom: var(--shell-divider, 1px solid var(--chrome-line));
 
   > .anticon {
     flex: 0 0 auto;
@@ -344,7 +344,7 @@ watch(() => auth.active, (active) => {
   gap: var(--sp-1);
   margin: auto var(--sp-3) var(--sp-4);
   padding-top: var(--sp-3);
-  border-top: var(--shell-divider, 1px solid var(--chrome-line));
+  border-top: var(--sidebar-footer-divider, 1px solid var(--chrome-line));
 }
 
 .workbench-main > .workbench-header {
@@ -355,8 +355,7 @@ watch(() => auth.active, (active) => {
   height: var(--workbench-header-height);
   gap: var(--sp-4);
   padding-inline: var(--sp-6);
-  border-bottom: var(--shell-divider, 1px solid var(--line));
-  background: var(--shell-header-background, var(--surface));
+  background: var(--content-canvas, var(--paper));
   line-height: normal;
 }
 

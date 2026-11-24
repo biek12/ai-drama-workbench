@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
 import { useAppearanceStore } from './stores/appearance'
+import { useLoadingStore } from './stores/loading'
 import { metrics } from './styles/theme'
 import { isEE } from './utils/ipcRenderer.js'
 import DesktopTitleBar from './components/DesktopTitleBar.vue'
+import { RouteName } from './router/names'
 
 const appearance = useAppearanceStore()
+const loading = useLoadingStore()
 </script>
 
 <template>
@@ -17,8 +20,17 @@ const appearance = useAppearanceStore()
         :class="{ 'app-shell--desktop': isEE }"
       >
         <DesktopTitleBar v-if="isEE" />
+        <Transition name="loading-line">
+          <div v-show="loading.busy" class="app-loading" role="progressbar" aria-label="正在加载"><span /></div>
+        </Transition>
         <div class="app-shell__body">
-          <RouterView />
+          <RouterView v-slot="{ Component, route }">
+            <Transition name="workspace-route">
+              <div v-if="Component" :key="route.name === RouteName.storyboardWorkbench ? route.path : route.matched[0]?.path" class="app-route">
+                <component :is="Component" />
+              </div>
+            </Transition>
+          </RouterView>
         </div>
       </div>
     </a-app>
@@ -27,14 +39,87 @@ const appearance = useAppearanceStore()
 
 <style scoped lang="scss">
 .app-shell {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100vh;
+  background: var(--paper);
+  background-image: var(--shell-light, none);
 }
 
 .app-shell__body {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   height: calc(100vh - var(--titlebar-height));
+}
+
+.app-route {
+  height: 100%;
+}
+
+.workspace-route-enter-active {
+  position: relative;
+  z-index: 1;
+  transition: opacity 240ms var(--motion-ease), transform 240ms var(--motion-ease);
+}
+
+.workspace-route-leave-active {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+
+.workspace-route-enter-from {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.workspace-route-leave-to {
+  opacity: 0;
+}
+
+.app-loading {
+  position: absolute;
+  inset: var(--titlebar-height) 0 auto;
+  z-index: 5;
+  height: 3px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--signal) 15%, transparent);
+  pointer-events: none;
+}
+
+.app-loading span {
+  display: block;
+  width: 42%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--loading-color, var(--signal));
+  animation: loading-sweep 1.1s var(--motion-ease) infinite;
+}
+
+.loading-line-enter-active {
+  transition: opacity 130ms ease 100ms;
+}
+
+.loading-line-leave-active {
+  transition: opacity 120ms ease;
+}
+
+.loading-line-enter-from,
+.loading-line-leave-to {
+  opacity: 0;
+}
+
+@keyframes loading-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(240%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-route-enter-from { transform: none; }
+  .loading-line-enter-active { transition-delay: 0s; }
+  .app-loading span { width: 100%; animation: none; }
 }
 </style>

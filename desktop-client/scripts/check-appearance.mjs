@@ -160,17 +160,17 @@ async function checkPalette(client, name, desktop, storyboard) {
     'scrollbar: getComputedStyle(list).scrollbarColor, thumb: token("--scrollbar-thumb"), width: getComputedStyle(list).scrollbarWidth, ' +
     'modal: document.querySelector(".ant-modal-content") ? background(".ant-modal-content") : null, scheme: colors.colorScheme }; })()'
   const buttonBackground = (state) => name === 'glow' ? storyboard ? state.inset : 'rgba(0, 0, 0, 0)' : state.surface
+  const canvas = (state) => name === 'glow' ? 'rgba(0, 0, 0, 0)' : state.paper
   const state = await waitFor(async () => {
     const current = await client.evaluate(snapshot)
-    return current.page === current.paper && current.ant === buttonBackground(current) ? current : undefined
+    return current.page === canvas(current) && current.ant === buttonBackground(current) ? current : undefined
   }, name + ' 页面与组件配色')
-  assert.equal(state.page, state.paper, name + ' 页面背景')
   assert.equal(state.ant, buttonBackground(state), name + ' Ant Design 控件')
-  assert.equal(state.navigation, name === 'glow' ? state.paper : state.surface, name + ' 顶部导航')
+  assert.equal(state.navigation, storyboard && name !== 'glow' ? state.surface : canvas(state), name + ' 顶部导航')
   assert.equal(state.width, 'thin', name + ' 滚动条宽度')
   assert.match(state.scrollbar, new RegExp('^' + state.thumb.replace(/[()]/g, '\\$&') + ' rgba\\(0, 0, 0, 0\\)$'), name + ' 滚动条颜色')
   assert.equal(state.scheme, ['dark', 'midnight', 'violet'].includes(name) ? 'dark' : 'light', name + ' 原生控件配色')
-  if (desktop) assert.equal(state.titlebar, state.chrome, name + ' Electron 标题栏')
+  if (desktop) assert.equal(state.titlebar, name === 'glow' ? canvas(state) : state.chrome, name + ' Electron 标题栏')
   if (storyboard && state.modal) assert.equal(state.modal, state.surface, name + ' 弹窗')
   return state
 }
@@ -232,10 +232,10 @@ async function checkClient(client, url, desktop) {
     backgrounds.add(state.paper)
   }
   const glowHome = await client.evaluate('(() => { const styles = (selector) => getComputedStyle(document.querySelector(selector)); ' +
-    'return { background: styles(".page-content").backgroundImage, overview: styles(".overview-card.panel-signal").backgroundImage, ' +
+    'return { background: styles(".app-shell").backgroundImage, overview: styles(".overview-card.panel-signal").backgroundImage, ' +
     'radius: styles(".overview-card").borderTopLeftRadius, primary: styles(".page-heading .ant-btn-primary").borderTopLeftRadius, ' +
     'secondary: styles(".header-actions a.ant-btn").borderTopLeftRadius }; })()')
-  assert.equal(glowHome.background, 'none', '柔光内容底色保持平整')
+  assert.match(glowHome.background, /radial-gradient/, '柔光沿窗口使用连续的渐变背景')
   assert.match(glowHome.overview, /radial-gradient/, '柔光概览卡有渐变')
   assert.equal(glowHome.radius, '18px', '柔光概览卡圆角')
   assert.equal(glowHome.primary, '999px', '柔光主操作圆角')
@@ -287,7 +287,7 @@ async function checkClient(client, url, desktop) {
   const details = 'Array.from(document.querySelectorAll(".ant-table a")).filter(e => e.textContent.trim() === "详情")[' + (desktop ? 0 : 1) + ']'
   await client.click(details)
   await client.wait('document.querySelectorAll(".overview .material-list > .material").length === 4', '详情制作材料分行显示')
-  assert.equal(await client.evaluate('getComputedStyle(document.querySelector(".overview-copy")).backgroundImage'), 'none')
+  assert.match(await client.evaluate('getComputedStyle(document.querySelector(".overview-copy")).backgroundImage'), /radial-gradient/)
   await client.click(textElement('[role=tab]', '分镜演算台'))
   await client.click(textElement('a', '打开演算台'))
   await client.wait('Boolean(document.querySelector(".episode-nav button"))', '逐集列表')

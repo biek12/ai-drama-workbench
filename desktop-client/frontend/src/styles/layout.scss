@@ -14,13 +14,15 @@ body {
 }
 
 /* 无框窗口下由 App.vue 的 app-shell 统一分配高度，这里只占满父容器 */
-.workbench {
+.workbench.ant-layout {
   height: 100%;
   overflow: hidden;
+  background: var(--content-canvas, var(--paper));
 }
 
-.workbench-main {
+.workbench-main.ant-layout {
   min-width: 0;
+  background: var(--content-canvas, var(--paper));
 }
 
 /* 内容区：紧凑留白，让一屏承载更多有效信息 */
@@ -28,7 +30,7 @@ body {
   min-height: 0;
   overflow: auto;
   padding: 24px 32px 40px;
-  background: var(--paper);
+  background: var(--content-canvas, var(--paper));
 }
 
 .content-width {
@@ -75,9 +77,12 @@ body {
  * 与设计稿同款：淡入 + 轻微上移，克制且短促。
  * 所有 RouterView 都用 <Transition name="page"> 包裹。
  */
-.page-enter-active,
+.page-enter-active {
+  transition: opacity 220ms var(--motion-ease), transform 220ms var(--motion-ease);
+}
+
 .page-leave-active {
-  transition: opacity 0.22s ease, transform 0.22s ease;
+  transition: opacity 120ms ease, transform 120ms ease;
 }
 
 .page-enter-from {
@@ -90,11 +95,26 @@ body {
   transform: translateY(-4px);
 }
 
+.ant-tabs-tabpane-active,
+.section-reveal {
+  animation: panel-reveal 250ms var(--motion-ease) both;
+}
+
+@keyframes panel-reveal {
+  from { opacity: 0; transform: translateY(7px); }
+  to { opacity: 1; transform: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .page-enter-from,
   .page-leave-to {
     opacity: 1;
     transform: none;
+  }
+
+  .ant-tabs-tabpane-active,
+  .section-reveal {
+    animation: none;
   }
 }
 
@@ -148,6 +168,14 @@ body {
 :root[data-theme='glow'] {
   .ant-btn-primary {
     border-radius: 999px;
+  }
+
+  .ant-btn-primary:not(:disabled) {
+    background-image: linear-gradient(115deg, #8653b8, #6340a7 64%, #5358b1);
+  }
+
+  .ant-btn-primary:not(:disabled):hover {
+    background-image: linear-gradient(115deg, #7845ae, #59369b 64%, #484da7);
   }
 
   .ant-btn-default {
@@ -238,13 +266,18 @@ body {
     background: var(--signal-soft);
   }
 
-  .ant-tabs-nav::before,
-  .ant-tabs-ink-bar {
+  .ant-tabs-nav::before {
     display: none;
   }
 
   .ant-tabs-tab {
     border-radius: var(--radius-md);
+    transition: background-color 180ms var(--motion-ease);
+  }
+
+  .ant-tabs-ink-bar {
+    border-radius: 999px;
+    background: var(--loading-color);
   }
 
   .ant-tabs-tab.ant-tabs-tab-active {
@@ -265,6 +298,9 @@ body {
       border-inline-start: 0;
     }
 
+    .library-metrics dd { color: var(--signal); }
+    .library-metrics > div:nth-child(2) dd { color: var(--info); }
+
     .drama-library {
       border: 0;
     }
@@ -281,7 +317,8 @@ body {
     }
 
     .library-location-icon {
-      background: var(--surface-alt);
+      background: #f9e7f3;
+      color: #81456d;
     }
 
     .library-header {
@@ -314,8 +351,12 @@ body {
   }
 
   .overview-copy {
-    background-image: none;
+    background-image: var(--overview-background);
   }
+
+  .material-symbol { background: var(--signal-soft); color: var(--signal); }
+  .material:nth-child(2) .material-symbol { background: #fce8dc; color: #8e4d35; }
+  .material:nth-child(3) .material-symbol { background: var(--info-soft); color: var(--info); }
 
   .material + .material,
   .synopsis,
@@ -324,11 +365,12 @@ body {
     border: 0;
   }
 
+  .story-workbench,
   .storyboard-header,
   .workbench-nav,
   .story-workbench .workbench-toolbar {
     border: 0;
-    background: var(--paper);
+    background: transparent;
   }
 
   .story-workbench .workbench-toolbar {
@@ -336,9 +378,8 @@ body {
   }
 
   .workbench-nav nav button[aria-current='page'] {
-    border-block-end-color: transparent;
     border-radius: 999px;
-    background: var(--signal-soft);
+    background: var(--glow-selection);
   }
 
   .shot-workspace,
@@ -350,6 +391,14 @@ body {
 
   .shot-main {
     background: var(--surface);
+  }
+
+  .shot-summary {
+    background: var(--overview-background);
+  }
+
+  .shots-empty-icon {
+    background: var(--warm-overview-background);
   }
 
   .episode-divider::before {

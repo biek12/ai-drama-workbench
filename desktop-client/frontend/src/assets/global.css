@@ -27,20 +27,29 @@
   --on-media: #fff;
   --on-primary: #fff;
   --card-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+  --motion-ease: cubic-bezier(.2, .7, .25, 1);
 }
 
 :root[data-theme='glow'] {
+  --shell-light:
+    radial-gradient(ellipse 58% 76% at 46% 8%, #ffddd8, transparent 76%),
+    radial-gradient(ellipse 67% 89% at 95% 0%, #dfd1fa, transparent 78%),
+    radial-gradient(ellipse 78% 84% at 93% 102%, #d5e5ff, transparent 79%),
+    radial-gradient(ellipse 42% 69% at 3% 87%, #e4d9f5, transparent 82%);
   --overview-background:
-    radial-gradient(ellipse at 90% 4%, #e7e3f2, transparent 67%),
-    linear-gradient(120deg, #fbfafc, #f3f2f7);
+    radial-gradient(ellipse at 96% -5%, #d8cdfc, transparent 72%),
+    linear-gradient(122deg, #faeeff, #ece9ff 58%, #e0efff);
   --warm-overview-background:
-    radial-gradient(ellipse at 92% 4%, #f0e3df, transparent 68%),
-    linear-gradient(120deg, #fcfaf9, #f8f3f3);
-  --shell-divider: none;
-  --shell-header-background: var(--paper);
+    radial-gradient(ellipse at 94% 4%, #f6c5cd, transparent 72%),
+    linear-gradient(120deg, #fff5e6, #ffecdf 58%, #f9e2f2);
+  --glow-selection: linear-gradient(110deg, #efe2fa, #e6e6ff);
+  --loading-color: linear-gradient(90deg, #bf72b0, #7652c7 55%, #5c85db);
+  --content-canvas: transparent;
+  --chrome-canvas: transparent;
+  --sidebar-footer-divider: none;
   --brand-decoration-display: none;
   --sidebar-marker-display: none;
-  --card-shadow: 0 7px 24px rgb(40 38 56 / 6%);
+  --card-shadow: 0 8px 26px rgb(89 64 117 / 9%);
 }
 
 html, body {

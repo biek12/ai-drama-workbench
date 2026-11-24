@@ -10,6 +10,7 @@ import { errorMessage } from '../../../api/settings'
 import PageHeading from '../../../components/PageHeading.vue'
 import RouteButton from '../../../components/RouteButton.vue'
 import { RouteName } from '../../../router/names'
+import { useLoadingStore } from '../../../stores/loading'
 import { canUseDrama, formatMediaSize, useProductionStore } from '../../../stores/production'
 import { ipcMode } from '../../../utils/ipcRenderer'
 import MaterialsDialog from '../MaterialsDialog.vue'
@@ -19,6 +20,7 @@ import DramaOverview from './DramaOverview.vue'
 const route = useRoute()
 const router = useRouter()
 const production = useProductionStore()
+const pageLoading = useLoadingStore()
 const isPreview = ipcMode === 'mock'
 const dramaId = String(route.params.dramaId)
 const detail = ref<DramaDetail | null>()
@@ -95,8 +97,9 @@ const storyColumns = [
   { title: '制作进度', key: 'progress', width: 250 },
 ]
 
-async function refresh(): Promise<void> {
+async function refresh(showProgress = false): Promise<void> {
   if (loading.value) return
+  const finish = showProgress ? pageLoading.begin() : undefined
   loading.value = true
   const id = { dramaId }
   try {
@@ -122,12 +125,13 @@ async function refresh(): Promise<void> {
     storyboardError.value = progress.status === 'rejected' ? errorMessage(progress.reason) : ''
   } finally {
     loading.value = false
+    finish?.()
   }
 }
 
 async function changeTab(key: string | number) {
   await router.replace({ query: { ...route.query, tab: key === 'episodes' ? undefined : String(key) } })
-  if (key === 'storyboard' || key === 'episodes') void refresh()
+  if (key === 'storyboard' || key === 'episodes') void refresh(true)
 }
 
 async function play(episode: string) {
@@ -186,7 +190,7 @@ function closeMaterials() {
 }
 
 onMounted(() => {
-  void refresh()
+  void refresh(true)
   timer = window.setInterval(() => { if (!document.hidden) void refresh() }, 4000)
 })
 onUnmounted(() => window.clearInterval(timer))
@@ -197,7 +201,7 @@ onUnmounted(() => window.clearInterval(timer))
     <a-space wrap>
       <RouteButton :to="{ name: RouteName.transcode }">返回剧目管理</RouteButton>
       <a-button v-if="detail" @click="materialDialog = 'cost'">生成材料</a-button>
-      <a-button :loading="loading" @click="refresh"><template #icon><ReloadOutlined /></template>刷新状态</a-button>
+      <a-button :loading="loading" @click="refresh(true)"><template #icon><ReloadOutlined /></template>刷新状态</a-button>
     </a-space>
   </PageHeading>
   <div class="section-space">

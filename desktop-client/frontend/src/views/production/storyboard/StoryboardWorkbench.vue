@@ -15,6 +15,7 @@ import { errorMessage } from '../../../api/settings'
 import RouteButton from '../../../components/RouteButton.vue'
 import AppearancePicker from '../../../components/AppearancePicker.vue'
 import { RouteName } from '../../../router/names'
+import { useLoadingStore } from '../../../stores/loading'
 import { useProductionStore } from '../../../stores/production'
 import { ipcMode } from '../../../utils/ipcRenderer'
 import StoryboardShotCard from './StoryboardShotCard.vue'
@@ -22,6 +23,7 @@ import { useEpisodeRail } from './useEpisodeRail'
 
 const route = useRoute()
 const production = useProductionStore()
+const pageLoading = useLoadingStore()
 const dramaId = String(route.params.dramaId)
 const isPreview = ipcMode === 'mock'
 const detail = ref<DramaDetail | null>()
@@ -101,6 +103,7 @@ function notesFor(shot: StoryboardShot, index: number): ShotNotes {
 
 async function refresh(full = false) {
   if (loading.value) return
+  const finish = full ? pageLoading.begin() : undefined
   loading.value = true
   statusError.value = ''
   try {
@@ -116,6 +119,7 @@ async function refresh(full = false) {
     statusError.value = errorMessage(cause)
   } finally {
     loading.value = false
+    finish?.()
   }
 }
 
@@ -141,12 +145,16 @@ watch(scriptOptions, (next) => {
 
 watch([() => selection.value?.outputId, episode, () => activeProgress.value?.state === 'done' ? activeProgress.value.runId : undefined],
   async ([, , runId], _, onCleanup) => {
-    let stale = false
-    onCleanup(() => { stale = true })
     shots.value = []
     shotsError.value = ''
     loadingShots.value = Boolean(selection.value && runId)
     if (!selection.value || !runId) return
+    const finish = pageLoading.begin()
+    let stale = false
+    onCleanup(() => {
+      stale = true
+      finish()
+    })
     try {
       const result = await materialRequest('controller/materials/readStoryboard', selection.value)
       if (!stale) shots.value = result
@@ -154,6 +162,7 @@ watch([() => selection.value?.outputId, episode, () => activeProgress.value?.sta
       if (!stale) shotsError.value = errorMessage(cause)
     } finally {
       if (!stale) loadingShots.value = false
+      finish()
     }
   }, { immediate: true })
 
@@ -372,7 +381,7 @@ onUnmounted(() => {
       </header>
       <a-alert v-if="statusError || actionError" class="workbench-alert" type="error" show-icon :message="statusError || actionError" />
       <a-empty v-if="detail === null" description="找不到这部剧" />
-      <div v-else-if="section === 'shots'" ref="workspace" class="shot-workspace"
+      <div v-else-if="section === 'shots'" ref="workspace" class="shot-workspace section-reveal"
         :class="{ 'is-resizing': rail.dragging.value }"
         :style="{ '--episode-width': rail.railWidth.value + 'px', '--divider-width': rail.dividerWidth + 'px' }">
         <aside id="storyboard-episode-rail" class="episode-rail" aria-label="分集选择">
@@ -419,7 +428,7 @@ onUnmounted(() => {
             @save="(notes, saved) => saveNotes(index, notes, saved)" @generate="openGeneration(index, $event)" />
         </main>
       </div>
-      <main v-else class="workbench-section">
+      <main v-else :key="section" class="workbench-section section-reveal">
         <template v-if="section === 'scripts'">
           <header><h2>剧本库</h2><a-space wrap>
             <a-select v-model:value="scriptEpisode" :options="scriptOptions" aria-label="剧本范围" class="script-select" />
@@ -504,8 +513,11 @@ onUnmounted(() => {
 .workbench-nav { background: var(--surface); }
 .workbench-nav { min-height: 48px; }
 .workbench-nav nav { display: flex; flex-wrap: wrap; gap: var(--sp-3); }
-.workbench-nav nav button { padding: var(--sp-3) var(--sp-2); background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--ink-500); font: inherit; cursor: pointer; }
-.workbench-nav nav button[aria-current=page] { color: var(--signal); border-bottom-color: var(--signal); font-weight: 700; }
+.workbench-nav nav button { position: relative; padding: var(--sp-3) var(--sp-2); background: transparent; border: 0; color: var(--ink-500); font: inherit; cursor: pointer; transition: color 180ms ease, background-color 180ms ease; }
+.workbench-nav nav button::after { content: ''; position: absolute; inset: auto var(--sp-2) 2px; height: 2px; border-radius: 999px; background: var(--loading-color, var(--signal)); transform: scaleX(0); transition: transform 220ms var(--motion-ease); }
+.workbench-nav nav button:hover { color: var(--ink-900); background-color: var(--surface-alt); border-radius: var(--radius-md); }
+.workbench-nav nav button[aria-current=page] { color: var(--signal); font-weight: 700; }
+.workbench-nav nav button[aria-current=page]::after { transform: scaleX(1); }
 .workbench-toolbar { min-height: 54px; padding: var(--sp-2) var(--sp-4); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); background-image: var(--overview-background, none); }
 .workbench-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-2); min-width: 0; }
 .workbench-title h1 { margin: 0; font-size: 20px; overflow-wrap: anywhere; }
