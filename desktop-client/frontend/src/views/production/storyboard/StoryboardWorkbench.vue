@@ -518,7 +518,7 @@ onUnmounted(() => {
 .episode-nav i { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong); }
 .episode-nav i.done { background: var(--monitor); }
 .episode-nav i.working { background: var(--info); }
-.episode-nav i.failed { background: var(--signal); }
+.episode-nav i.failed { background: var(--danger); }
 .shot-main { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--sp-3); min-width: 0; min-height: 0; overflow: auto; padding: var(--sp-4); container-type: inline-size; }
 .shot-summary { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-3); padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
 .shot-summary > div { min-width: 0; overflow-wrap: anywhere; }

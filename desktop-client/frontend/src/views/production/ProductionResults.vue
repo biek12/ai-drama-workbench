@@ -29,7 +29,7 @@ const sortedDramas = computed(() => isTranscode.value ?
 
 const progressColors: Record<ProductionState, string> = {
   waiting: 'var(--line-strong)', working: 'var(--info)', succeeded: 'var(--monitor)',
-  failed: 'var(--signal)', partial: 'var(--amber)',
+  failed: 'var(--danger)', partial: 'var(--amber)',
 }
 
 function asState(value: unknown): ProductionState {

@@ -133,10 +133,10 @@ async function configureDesktop(client) {
   assert.equal(result.error, undefined, JSON.stringify(result.error))
 }
 
-async function chooseTheme(client, label) {
-  await client.click(element('.appearance-picker .ant-select-selector'))
-  const option = textElement('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content', label)
-  await client.wait('Boolean(' + option + ')', label + ' 主题选项')
+async function chooseTheme(client, name) {
+  await client.click(element('.appearance-picker'))
+  const option = element('.ant-popover:not(.ant-popover-hidden) [data-theme-choice="' + name + '"]')
+  await client.wait('Boolean(' + option + '?.getClientRects().length)', name + ' 主题选项')
   await client.evaluate('(' + option + ').click()')
 }
 
@@ -147,7 +147,7 @@ async function checkPalette(client, name, desktop, storyboard) {
     'node.style.color = colors.getPropertyValue(name); document.body.append(node); const color = getComputedStyle(node).color; node.remove(); return color; }; ' +
     'const background = (selector) => getComputedStyle(document.querySelector(selector)).backgroundColor; ' +
     'const page = document.querySelector(".story-workbench, .page-content"); const list = document.querySelector(".episode-nav") || page; ' +
-    'const ant = document.querySelector(".appearance-picker .ant-select-selector"); ' +
+    'const ant = document.querySelector(".workbench-toolbar .ant-btn, .header-actions .ant-btn:not(.ant-btn-text)"); ' +
     'return { page: getComputedStyle(page).backgroundColor, paper: token("--paper"), ant: getComputedStyle(ant).backgroundColor, surface: token("--surface"), ' +
     'navigation: background(document.querySelector(".workbench-nav") ? ".workbench-nav" : ".workbench-header"), ' +
     'titlebar: document.querySelector(".titlebar") ? background(".titlebar") : null, chrome: token("--chrome"), ' +
@@ -162,7 +162,7 @@ async function checkPalette(client, name, desktop, storyboard) {
   assert.equal(state.navigation, state.surface, name + ' 顶部导航')
   assert.equal(state.width, 'thin', name + ' 滚动条宽度')
   assert.match(state.scrollbar, new RegExp('^' + state.thumb.replace(/[()]/g, '\\$&') + ' rgba\\(0, 0, 0, 0\\)$'), name + ' 滚动条颜色')
-  assert.equal(state.scheme, name === 'dark' ? 'dark' : 'light', name + ' 原生控件配色')
+  assert.equal(state.scheme, ['dark', 'midnight', 'violet'].includes(name) ? 'dark' : 'light', name + ' 原生控件配色')
   if (desktop) assert.equal(state.titlebar, state.chrome, name + ' Electron 标题栏')
   if (storyboard && state.modal) assert.equal(state.modal, state.surface, name + ' 弹窗')
   return state
@@ -215,8 +215,16 @@ async function checkClient(client, url, desktop) {
   }
 
   await client.wait('Boolean(document.querySelector(".page-content .page-heading"))', '工作台首页')
+  assert.ok(await client.evaluate('document.querySelector(".sidebar-help").firstElementChild.matches(".appearance-picker")'), '主题入口位于设置与支持列表最上方')
   const light = await checkPalette(client, 'light', desktop, false)
-  await chooseTheme(client, '深色')
+  const backgrounds = new Set([light.paper])
+  for (const name of ['mist', 'pine', 'midnight', 'violet', 'warm']) {
+    await chooseTheme(client, name)
+    const state = await checkPalette(client, name, desktop, false)
+    assert.ok(!backgrounds.has(state.paper), name + ' 配色需要独立的页面背景')
+    backgrounds.add(state.paper)
+  }
+  await chooseTheme(client, 'dark')
   const dark = await checkPalette(client, 'dark', desktop, false)
   assert.notEqual(dark.paper, light.paper)
   assert.notEqual(dark.thumb, light.thumb)
@@ -231,7 +239,7 @@ async function checkClient(client, url, desktop) {
   await checkPalette(client, 'dark', desktop, true)
 
   const finalWidth = await checkRail(client)
-  await chooseTheme(client, '暖色')
+  await chooseTheme(client, 'warm')
   const warm = await checkPalette(client, 'warm', desktop, true)
   assert.notEqual(warm.paper, light.paper)
   await client.click(textElement('.workbench-nav button', '角色一致性'))
@@ -246,12 +254,25 @@ async function checkClient(client, url, desktop) {
   await checkPalette(client, 'warm', desktop, true)
   assert.equal(await client.evaluate('document.querySelector(".episode-rail").getBoundingClientRect().width'), finalWidth, '重载后恢复分集栏宽度')
 
-  await chooseTheme(client, '跟随系统')
+  await chooseTheme(client, 'system')
   for (const value of ['dark', 'light']) {
     await client.command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] })
     await checkPalette(client, value, desktop, true)
   }
+  if (desktop) {
+    await chooseTheme(client, 'violet')
+    await checkPalette(client, 'violet', true, true)
+  }
   assert.deepEqual(client.errors, [], '渲染进程异常')
+  console.log((desktop ? 'Electron 桌面端' : 'Chromium 浏览器') + '通过七套配色、弹窗、滚动条、分隔线、持久化和跟随系统检查。')
+}
+
+async function checkAfterRestart(client) {
+  await client.wait('document.documentElement?.dataset.theme === "violet" && Boolean(document.querySelector(".titlebar")) && Boolean(document.querySelector(".appearance-picker"))',
+    '完整重启后自动加载此前保存的暮紫主题')
+  const label = await client.evaluate('document.querySelector(".appearance-picker")?.getAttribute("aria-label")')
+  assert.equal(label, '切换主题，当前暮紫')
+  console.log('Electron 退出并重新启动后恢复暮紫主题。')
 }
 
 async function stop(child, client) {
@@ -265,13 +286,12 @@ async function stop(child, client) {
   client?.close()
 }
 
-async function runClient(binary, args, profilePath, url, desktop = false) {
+async function runClient(binary, args, profilePath, check, desktop = false) {
   const child = spawn(binary, args, { cwd: desktop ? fixture : root, stdio: 'ignore', windowsHide: true })
   let client
   try {
     client = await connect(profilePath, child)
-    await checkClient(client, url, desktop)
-    console.log((desktop ? 'Electron 桌面端' : 'Chromium 浏览器') + '通过主题、弹窗、滚动条、分隔线、持久化和跟随系统检查。')
+    await check(client)
   } finally {
     await stop(child, client)
   }
@@ -318,8 +338,10 @@ try {
   const url = 'http://127.0.0.1:' + server.address().port
   const browserProfile = path.join(temp, 'browser')
   await runClient(browserPath, ['--headless=new', '--no-first-run', '--disable-extensions', '--remote-debugging-port=0',
-    '--user-data-dir=' + browserProfile, '--window-size=1440,940', 'about:blank'], browserProfile, url)
-  await runClient(desktopBinary, [fixture, '--env=prod', '--remote-debugging-port=0', '--user-data-dir=' + profile], profile, undefined, true)
+    '--user-data-dir=' + browserProfile, '--window-size=1440,940', 'about:blank'], browserProfile, (client) => checkClient(client, url, false))
+  const desktopArgs = [fixture, '--env=prod', '--remote-debugging-port=0', '--user-data-dir=' + profile]
+  await runClient(desktopBinary, desktopArgs, profile, (client) => checkClient(client, undefined, true), true)
+  await runClient(desktopBinary, desktopArgs, profile, checkAfterRestart, true)
 } finally {
   server.close()
   const resolved = await realpath(temp)

@@ -93,6 +93,8 @@
 
 ### 本机外观验收
 
+左侧栏「设置」和「帮助与反馈」上方的「主题」提供配色预览。每次选择会自动保存，下次启动时恢复。
+
 在桌面端目录运行 `npm run test:appearance`，同时用 Chromium 浏览器和真实 Electron 客户端检查主题、弹窗、滚动条、分集栏拖拽和设置持久化。Windows 会查找 Edge 或 Chrome，也可以通过 `CHROMIUM_PATH` 指定浏览器的可执行文件。验收使用独立的本机目录和窗口配置。
 
 - ✒️ [安装文档](https://www.kaka996.com/pages/e64ff6/)

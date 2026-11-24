@@ -239,7 +239,7 @@ onBeforeUnmount(() => offMaximized?.())
   }
 
   &.is-close:hover {
-    background: var(--primary-fill);
+    background: var(--danger-fill);
     color: var(--on-primary);
   }
 
@@ -262,7 +262,7 @@ onBeforeUnmount(() => offMaximized?.())
 
 .close-running {
   margin: 0 0 var(--sp-3);
-  color: var(--signal);
+  color: var(--danger);
   font-size: 13px;
   font-weight: 600;
 }

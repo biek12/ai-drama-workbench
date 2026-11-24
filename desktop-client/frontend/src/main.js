@@ -37,6 +37,7 @@ import './styles/layout.scss'
 import App from './App.vue'
 import globalComponents from './components/global/index.js'
 import { createAppRouter } from './router/index.js'
+import { useAppearanceStore } from './stores/appearance'
 
 // 桌面端：禁止用鼠标选中文本。CSS（global.css 的 user-select: none）为主，
 // 这里在事件层兜底，避免第三方组件内联样式意外覆盖；表单/可编辑区域照常放行。
@@ -51,7 +52,9 @@ const app = createApp(App)
 const pinia = createPinia()
 const router = createAppRouter(pinia)
 
-app.use(pinia).use(router)
+app.use(pinia)
+useAppearanceStore(pinia)
+app.use(router)
 
 const antComponents = [
   Alert, AntApp, Button, Card, Checkbox, ConfigProvider, Descriptions, Divider, Empty,

@@ -23,7 +23,7 @@ export const taskStatusColors: Record<DemoTask['status'], string> = {
 
 export const taskProgressColors: Record<DemoTask['status'], string> = {
   部分成功: 'var(--amber)',
-  待处理: 'var(--signal)',
+  待处理: 'var(--danger)',
   已完成: 'var(--monitor)',
 }
 

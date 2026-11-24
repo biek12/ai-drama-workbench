@@ -152,6 +152,7 @@ watch(() => auth.active, (active) => {
         </section>
       </nav>
       <nav class="sidebar-help" aria-label="设置与支持">
+        <AppearancePicker sidebar />
         <RouterLink
           :to="{ name: RouteName.settingsPaths }"
           class="sidebar-link"
@@ -183,7 +184,6 @@ watch(() => auth.active, (active) => {
           </nav>
         </div>
         <a-space :size="10" class="header-actions">
-          <AppearancePicker />
           <a-tag v-if="preview.active && route.meta.section !== 'settings'" color="processing">
             <span class="status-dot"></span>{{ ipcMode === 'mock' ? 'Web Mock' : '原型预览' }}
           </a-tag>

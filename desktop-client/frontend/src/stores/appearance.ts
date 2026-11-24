@@ -1,12 +1,12 @@
 import { defineStore } from 'pinia'
 import { computed, onScopeDispose, ref, watchEffect } from 'vue'
-import { createAntdTheme, themes, type ThemePreference } from '../styles/theme'
+import { createAntdTheme, themes, type ThemeName, type ThemePreference } from '../styles/theme'
 
 const storageKey = 'drama-workbench.theme'
 
 function parsePreference(value: string | null): ThemePreference {
-  if (value === 'system' || value === 'light' || value === 'dark' || value === 'warm') return value
-  return 'light'
+  if (value === 'system') return value
+  return value && Object.hasOwn(themes, value) ? value as ThemeName : 'light'
 }
 
 export const useAppearanceStore = defineStore('appearance', () => {
@@ -49,5 +49,5 @@ export const useAppearanceStore = defineStore('appearance', () => {
     for (const [property, color] of Object.entries(palette)) root.style.setProperty(property, color)
   }, { flush: 'sync' })
 
-  return { preference, antdTheme, setPreference }
+  return { preference, resolved, antdTheme, setPreference }
 })
