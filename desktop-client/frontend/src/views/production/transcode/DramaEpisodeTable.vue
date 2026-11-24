@@ -10,20 +10,44 @@ const props = defineProps<{
 }>()
 
 const page = ref(1)
-const pageSize = ref(8)
-const pageSizeOptions = [8, 16, 32].map((value) => ({ value, label: `${value} 集/页` }))
+const preferredPageSize = ref<number | 'auto'>('auto')
 const tableScroll = ref<HTMLDivElement>()
+const tableWidth = ref(0)
+const groups = computed(() => {
+  const availableGroups = tableWidth.value ? Math.floor(tableWidth.value / 440) : 2
+  return Math.max(1, Math.min(5, props.episodes.length, availableGroups))
+})
+const automaticPageSize = computed(() => groups.value >= 4 ? 24 : groups.value === 3 ? 12 : 8)
+const pageSize = computed(() => preferredPageSize.value === 'auto' ? automaticPageSize.value : preferredPageSize.value)
+const pageSizeOptions = computed(() => [
+  { value: 'auto', label: `${automaticPageSize.value} 集/页（自适应）` },
+  ...[8, 12, 16, 24, 32].map((value) => ({ value, label: `${value} 集/页` })),
+])
 const rows = computed(() => {
   const start = (page.value - 1) * pageSize.value
   const entries = props.episodes.slice(start, start + pageSize.value).map((episode, index) => ({
     ...episode,
     number: start + index + 1,
   }))
-  return Array.from({ length: Math.ceil(entries.length / 2) }, (_, index) => entries.slice(index * 2, index * 2 + 2))
+  const groupCount = groups.value
+  return Array.from({ length: Math.ceil(entries.length / groupCount) }, (_, index) =>
+    entries.slice(index * groupCount, (index + 1) * groupCount))
 })
 
-watch([() => props.episodes.length, pageSize], ([total, size]) => {
-  page.value = Math.min(page.value, Math.max(1, Math.ceil(total / size)))
+watch(tableScroll, (element, _, onCleanup) => {
+  if (!element) return
+  const updateWidth = () => {
+    if (element.clientWidth) tableWidth.value = element.clientWidth
+  }
+  updateWidth()
+  const observer = new ResizeObserver(updateWidth)
+  observer.observe(element)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
+
+watch([() => props.episodes.length, pageSize], ([total, size], [, previousSize]) => {
+  const first = (page.value - 1) * previousSize
+  page.value = Math.min(Math.floor(first / size) + 1, Math.max(1, Math.ceil(total / size)))
 })
 watch([page, pageSize], () => {
   if (tableScroll.value) tableScroll.value.scrollTop = 0
@@ -34,14 +58,14 @@ watch([page, pageSize], () => {
   <div class="episode-panel">
     <div ref="tableScroll" class="episode-scroll" role="region" :aria-label="`${dramaName}的分集列表`" tabindex="0">
       <table class="episode-table" :aria-label="`${dramaName}的分集文件`">
-        <colgroup v-for="group in 2" :key="group">
+        <colgroup v-for="group in groups" :key="group">
           <col class="episode-number-column" />
           <col />
           <col class="episode-size-column" />
         </colgroup>
         <thead>
           <tr>
-            <template v-for="group in 2" :key="group">
+            <template v-for="group in groups" :key="group">
               <th scope="col">集序</th>
               <th scope="col">分集文件</th>
               <th scope="col">大小</th>
@@ -55,7 +79,7 @@ watch([page, pageSize], () => {
               <td :title="episode.name">{{ episode.name }}</td>
               <td class="episode-size">{{ episode.bytes === null ? '无法读取' : formatMediaSize(episode.bytes) }}</td>
             </template>
-            <td v-if="row.length === 1" colspan="3"></td>
+            <td v-if="row.length < groups" :colspan="(groups - row.length) * 3"></td>
           </tr>
         </tbody>
       </table>
@@ -71,7 +95,7 @@ watch([page, pageSize], () => {
         show-less-items
         size="small"
       />
-      <a-select v-model:value="pageSize" :aria-label="`${dramaName}的每页分集数`" :options="pageSizeOptions" size="small" />
+      <a-select v-model:value="preferredPageSize" :aria-label="`${dramaName}的每页分集数`" :options="pageSizeOptions" size="small" />
     </nav>
   </div>
 </template>
@@ -84,7 +108,7 @@ watch([page, pageSize], () => {
 }
 
 .episode-scroll {
-  block-size: clamp(102px, 24vh, 170px);
+  max-block-size: clamp(132px, 22dvh, 304px);
   overflow: auto;
   scroll-padding-block-start: 34px;
   border-radius: var(--radius-md) var(--radius-md) 0 0;
@@ -115,7 +139,7 @@ watch([page, pageSize], () => {
     white-space: nowrap;
   }
 
-  :is(th, td):nth-child(4) { border-inline-start: 1px solid var(--line); }
+  :is(th, td):nth-child(3n + 4) { border-inline-start: 1px solid var(--line); }
 
   th {
     background: var(--surface-alt);

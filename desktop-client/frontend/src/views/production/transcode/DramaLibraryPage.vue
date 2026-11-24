@@ -312,7 +312,7 @@ function canExpand(drama: LibraryDrama): boolean {
                 </div>
               </template>
             </a-table-column>
-            <a-table-column key="info" title="分集 / 大小" :width="104">
+            <a-table-column key="info" title="分集 / 大小" width="var(--library-info-width)">
               <template #default="{ record }">
                 <template v-if="canUseDrama(record)">
                   <span>{{ record.episodes.length }} 集</span>
@@ -323,7 +323,7 @@ function canExpand(drama: LibraryDrama): boolean {
                 </span>
               </template>
             </a-table-column>
-            <a-table-column key="actions" title="操作" :width="126">
+            <a-table-column key="actions" title="操作" width="var(--library-actions-width)">
               <template #default="{ record }">
                 <a-space :size="4">
                   <RouteButton type="link" size="small" :to="{ name: RouteName.dramaDetail, params: { dramaId: record.id } }">详情</RouteButton>
@@ -536,6 +536,9 @@ function canExpand(drama: LibraryDrama): boolean {
 }
 
 .library-table {
+  --library-info-width: 104px;
+  --library-actions-width: 126px;
+
   :deep(.ant-table-thead) {
     position: sticky;
     inset-block-start: 0;
@@ -566,6 +569,7 @@ function canExpand(drama: LibraryDrama): boolean {
 .library-name-field {
   display: flex;
   gap: var(--sp-1);
+  max-inline-size: 52rem;
   :deep(.ant-input) { flex: 1 1 0; min-width: 0; }
   :deep(.ant-btn) { flex-shrink: 0; }
 }
@@ -608,6 +612,13 @@ function canExpand(drama: LibraryDrama): boolean {
   flex: 0 1 auto;
   margin: 0;
   padding: var(--sp-6);
+}
+
+@media (min-width: 1800px) {
+  .library-table {
+    --library-info-width: 160px;
+    --library-actions-width: 176px;
+  }
 }
 
 @media (max-height: 760px) {

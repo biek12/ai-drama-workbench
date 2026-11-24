@@ -293,6 +293,20 @@ async function checkClient(client, url, desktop) {
   await client.click(textElement('.library-selection button', '清空'))
   await client.click(element('.library-table tbody .library-drama'))
   await client.wait('Boolean(document.querySelector(".episode-scroll")?.clientHeight)', '列表内展开分集')
+  const episodeCount = 'document.querySelectorAll(".episode-table tbody .mono").length'
+  await client.wait(episodeCount + ' === 8', '普通窗口默认显示 8 集')
+  assert.ok(await client.evaluate('document.querySelector(".library-table .ant-table-thead th:last-child").getBoundingClientRect().width <= 130'),
+    '普通窗口的操作列保持紧凑')
+  await client.command('Emulation.setDeviceMetricsOverride', { width: 2560, height: 1400, deviceScaleFactor: 1, mobile: false })
+  await client.wait(episodeCount + ' === 24', '大屏展开后默认显示 24 集')
+  const wideLibrary = await client.evaluate('(() => { const bounds = selector => document.querySelector(selector).getBoundingClientRect(); ' +
+    'return { gap: bounds(".drama-library").left - bounds(".sidebar").right, ' +
+    'width: bounds(".drama-library").width, available: bounds(".page-content").width, ' +
+    'groups: document.querySelectorAll(".episode-table colgroup").length }; })()')
+  assert.ok(wideLibrary.gap >= 24 && wideLibrary.gap <= 56 && wideLibrary.width > wideLibrary.available * 0.9 && wideLibrary.groups >= 4,
+    '大屏内容贴近侧栏并用多列展示分集')
+  await client.command('Emulation.clearDeviceMetricsOverride')
+  await client.wait(episodeCount + ' === 8', '恢复窗口大小后分集布局还原')
   await client.click(element('.library-table tbody .library-drama'))
   const details = 'Array.from(document.querySelectorAll(".ant-table a")).filter(e => e.textContent.trim() === "详情")[' + (desktop ? 0 : 1) + ']'
   await client.click(details)

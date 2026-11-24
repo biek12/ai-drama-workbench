@@ -204,7 +204,7 @@ watch(() => auth.active, (active) => {
       </a-layout-sider>
 
       <a-layout class="workbench-main">
-        <a-layout-content class="page-content">
+        <a-layout-content class="page-content" :class="{ 'page-content--library': route.name === RouteName.transcode }">
           <div class="content-width">
             <RouterView v-slot="{ Component }">
               <Transition name="page" mode="out-in">
@@ -397,6 +397,16 @@ watch(() => auth.active, (active) => {
 .content-width:has(> .workbench-bounded-view),
 .workbench-bounded-view {
   height: 100%;
+}
+
+.page-content--library > .content-width {
+  max-width: none;
+}
+
+@media (min-width: 1600px) {
+  .page-content--library {
+    padding-inline: clamp(32px, 2vw, 52px);
+  }
 }
 
 @media (max-height: 760px) {
