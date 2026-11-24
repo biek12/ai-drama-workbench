@@ -99,9 +99,11 @@ async function connect(profilePath, child) {
     })
   }
 
-  async function click(expression) {
+  async function click(expression, targetFraction = 0.5) {
     const [x, y] = await wait('(() => { const element = ' + expression + '; if (!element?.getClientRects().length) return; ' +
-      'const box = element.getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2]; })()')
+      'const box = element.getBoundingClientRect(); const x = box.x + box.width / 2; ' +
+      'const y = box.y + box.height * ' + targetFraction + '; ' +
+      'if (element.contains(document.elementFromPoint(x, y))) return [x, y]; })()')
     await mouse('mousePressed', x, y, true)
     await mouse('mouseReleased', x, y)
   }
@@ -137,7 +139,7 @@ async function chooseTheme(client, name) {
   await client.click(element('.appearance-picker'))
   const option = element('.ant-popover:not(.ant-popover-hidden) [data-theme-choice="' + name + '"]')
   await client.wait('Boolean(' + option + '?.getClientRects().length)', name + ' 主题选项')
-  await client.evaluate('(' + option + ').click()')
+  await client.click(option, 0.35)
 }
 
 async function checkPalette(client, name, desktop, storyboard) {
@@ -307,6 +309,51 @@ async function runClient(binary, args, profilePath, check, desktop = false) {
   }
 }
 
+async function checkThemeHotReload() {
+  const devRoot = path.join(fixture, 'appearance-dev')
+  const themeFile = path.join(devRoot, 'src/styles/theme.ts')
+  await mkdir(path.dirname(themeFile), { recursive: true })
+  await cp(path.join(root, 'frontend/uno.config.ts'), path.join(devRoot, 'uno.config.ts'))
+  await writeFile(themeFile, 'export const selection = "before"\n')
+  await writeFile(path.join(devRoot, 'index.html'), '<!doctype html><body><script type="module" src="/src/probe.js"></script></body>')
+  await writeFile(path.join(devRoot, 'src/probe.js'),
+    'import { selection } from "./styles/theme.ts"\n' +
+    'document.body.dataset.selection = selection\n' +
+    'window.appearanceInstance = crypto.randomUUID()\n' +
+    'if (import.meta.hot) import.meta.hot.accept("./styles/theme.ts", module => { document.body.dataset.selection = module.selection })\n')
+
+  const frontendRoot = path.join(root, 'frontend')
+  process.chdir(frontendRoot)
+  try {
+    const { createServer } = await import('vite')
+    const dev = await createServer({
+      root: devRoot, configFile: path.join(frontendRoot, 'vite.config.js'), logLevel: 'error',
+      server: { port: 0, strictPort: false },
+    })
+    try {
+      let connected = false
+      dev.ws.on('connection', () => { connected = true })
+      await dev.listen()
+      const url = dev.resolvedUrls.local[0]
+      const devProfile = path.join(temp, 'appearance-dev-browser')
+      await runClient(browserPath, ['--headless=new', '--no-first-run', '--remote-debugging-port=0',
+        '--user-data-dir=' + devProfile, 'about:blank'], devProfile, async (client) => {
+        await client.command('Page.navigate', { url })
+        const original = await client.wait('window.appearanceInstance', '外观开发环境首次载入')
+        await waitFor(() => connected, 'Vite 热更新连接')
+        await writeFile(themeFile, 'export const selection = "after"\n')
+        await client.wait('document.body?.dataset.selection === "after" && window.appearanceInstance !== ' + JSON.stringify(original),
+          '主题表变更后重载整个界面')
+      })
+    } finally {
+      await dev.close()
+    }
+  } finally {
+    process.chdir(root)
+  }
+  console.log('Vite 开发模式更新主题表时会重新载入界面。')
+}
+
 const server = createServer(async (request, response) => {
   const url = new URL(request.url, 'http://127.0.0.1')
   const name = path.resolve(frontend, '.' + (url.pathname === '/' ? '/index.html' : url.pathname))
@@ -352,6 +399,7 @@ try {
   const desktopArgs = [fixture, '--env=prod', '--remote-debugging-port=0', '--user-data-dir=' + profile]
   await runClient(desktopBinary, desktopArgs, profile, (client) => checkClient(client, undefined, true), true)
   await runClient(desktopBinary, desktopArgs, profile, checkAfterRestart, true)
+  await checkThemeHotReload()
 } finally {
   server.close()
   const resolved = await realpath(temp)

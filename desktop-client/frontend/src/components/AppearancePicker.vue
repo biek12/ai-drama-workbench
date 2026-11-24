@@ -144,6 +144,7 @@ function choose(value: ThemePreference) {
 .appearance-check { color: var(--signal); }
 .appearance-label { display: flex; align-items: center; justify-content: space-between; gap: 2px; white-space: nowrap; }
 .appearance-preview {
+  pointer-events: none;
   display: grid;
   grid-template-columns: 25% 1fr;
   grid-template-rows: 24% 1fr;
