@@ -1,0 +1,23 @@
+# 短剧制作工作台 ElectronEgg v5 开发参考
+
+> 桌面工程以 ElectronEgg v5.0.0 模板为基线，锁定 ee-core 5.0.3 与 ee-bin 5.0.0。业务页面沿用已审阅的 Vue 界面。桌面持久状态由本机 Go 服务及 data 目录承接，网页管理平台使用 Pinia 管理页面状态。
+
+- 保留模板的 electron、frontend、cmd、public、build、环境文件和 IPC 入口。页面组件及各自的 README 位于 frontend/src/views。
+- 新增桌面功能先阅读对应页面 README，沿用渲染层 API、preload、controller、service 的职责。持久状态及媒体工作交给本机 ee-go。
+- 区分应用安装资源、可写 data、日志、临时文件和用户选择的素材目录。计费和授权状态由服务端判定。
+
+## 项目入口
+
+- [桌面项目 README](README.md): 模板结构、启动命令、IPC 示例和页面索引。
+- [ElectronEgg 能力与开发参考](docs/electron-egg-v5-llms.md): ee-core、ee-bin、ee-go 能力表、数据路径、IPC、子进程和 Windows 打包。
+- [技术栈评审与开工前置](../delivery/docs/12-技术栈评审与开工前置.md): 本地数据、Go 后端、PostgreSQL、Redis 和管理网页设计。
+- [IPC 通道定义](frontend/src/api/index.js): 桌面前端的通道名称入口。
+- [预加载桥接](electron/preload/bridge.ts): Electron 渲染端可调用的 IPC 范围。
+- [ee-bin 命令配置](cmd/bin.js): 开发、资源、Go 构建和平台打包命令。
+
+## 上游参考
+
+- [ElectronEgg v5.0.0](https://github.com/dromara/electron-egg/releases/tag/v5.0.0): 模板基线和 v5 改动。
+- [ee-core 5.0.3](https://www.npmjs.com/package/ee-core/v/5.0.3): 桌面主进程运行时。
+- [ee-bin 5.0.0](https://www.npmjs.com/package/ee-bin/v/5.0.0): 构建与打包 CLI。
+- [ee-go v1.3.2 源码](https://github.com/wallace5303/ee-go/tree/v1.3.2): Go 子进程框架候选版本。

@@ -1,0 +1,47 @@
+// Adapted from ElectronEgg v5.0.0 for the workbench.
+import { app } from 'electron'
+import { getMainWindow } from 'ee-core/electron'
+import { logger } from 'ee-core/log'
+import { registerLicenseIpc } from '../service/license-ipc'
+import { registerJianyingIpc } from '../service/jianying-ipc'
+import { registerMediaIpc } from '../service/media-ipc'
+import { registerMediaPreview } from '../service/media-preview'
+import { registerMaterialsIpc } from '../service/materials-ipc'
+import { registerProductionIpc } from '../service/production-ipc'
+import { registerSettingsIpc } from '../service/settings-ipc'
+import { registerWindowControl } from '../service/window-control'
+
+export class Lifecycle {
+  ready(): void {
+    logger.info('[lifecycle] ready')
+  }
+
+  electronAppReady(): void {
+    app.on('second-instance', () => {
+      const window = getMainWindow()
+      if (window.isDestroyed()) return
+      if (window.isMinimized()) window.restore()
+      window.show()
+      window.focus()
+    })
+  }
+
+  windowReady(): void {
+    const window = getMainWindow()
+    registerWindowControl(window)
+    registerSettingsIpc(window)
+    registerLicenseIpc(window)
+    const previewMedia = registerMediaPreview(window)
+    registerMediaIpc(window, previewMedia)
+    registerMaterialsIpc(window, previewMedia)
+    registerJianyingIpc(window)
+    registerProductionIpc(window)
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    window.webContents.on('will-navigate', (event) => event.preventDefault())
+    window.once('ready-to-show', () => window.show())
+  }
+
+  beforeClose(): void {
+    logger.info('[lifecycle] before-close')
+  }
+}

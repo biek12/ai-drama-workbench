@@ -1,0 +1,645 @@
+package licensing
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+func validCapability(capability string) bool {
+	switch capability {
+	case "erase", "title", "synopsis", "poster", "storyboard", "subtitle_detect", "speech_to_text", "vocal_separation", "image_subtitle_erase", "image_effects", "image_generation", "video_generation":
+		return true
+	}
+	return false
+}
+
+func (s *Service) changePrice(c *gin.Context) {
+	type payload struct {
+		stateInput
+		Capability  string     `json:"capability"`
+		Version     string     `json:"version"`
+		Meter       string     `json:"meter,omitempty"`
+		PriceMicros *int64     `json:"price_micros"`
+		EffectiveAt *time.Time `json:"effective_at"`
+	}
+	adminMutation(s, c, "price", func(tx *gorm.DB, actor string, input payload) (AIPriceVersion, error) {
+		var item AIPriceVersion
+		id := c.Param("id")
+		reason := strings.TrimSpace(input.Reason)
+		if !validReason(reason) {
+			return item, bad("请填写价格变更原因")
+		}
+		if id == "" {
+			if !validCapability(input.Capability) || !boundedText(input.Version, 50) {
+				return item, bad("能力、版本或价格无效")
+			}
+			item = AIPriceVersion{ID: newID(), Capability: input.Capability, Version: strings.TrimSpace(input.Version),
+				Unit: aiMoneyUnit, Meter: input.Meter, PriceMicros: input.PriceMicros, State: "draft", Revision: 1}
+			if item.Meter == "" {
+				item.Meter = defaultAIMeter(item.Capability)
+			}
+			if !item.validBilling() {
+				return item, bad("请配置标准计量方式和人民币单价")
+			}
+			created := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&item)
+			if created.Error != nil {
+				return item, created.Error
+			}
+			if created.RowsAffected == 0 {
+				return item, &fault{409, "PRICE_VERSION_EXISTS", "该用途的价格版本已存在"}
+			}
+			return item, s.audit(c, tx, item.ID, actor, "create_price", reason, "", item.State)
+		}
+		item, err := findRecord[AIPriceVersion](lock(tx), c)
+		if err != nil {
+			return item, err
+		}
+		if item.Revision != input.Revision {
+			return item, errConflict
+		}
+		before := item.State
+		switch input.Action {
+		case "edit":
+			if item.State != "draft" || input.PriceMicros == nil {
+				return item, errConflict
+			}
+			item.Unit, item.PriceMicros = aiMoneyUnit, input.PriceMicros
+			if input.Meter != "" {
+				item.Meter = input.Meter
+			}
+			if item.Meter == "" {
+				item.Meter = defaultAIMeter(item.Capability)
+			}
+			if !item.validBilling() {
+				return item, bad("请配置标准计量方式和人民币单价")
+			}
+		case "publish":
+			if item.State != "draft" || !item.validBilling() {
+				return item, errConflict
+			}
+			now := time.Now().UTC()
+			if input.EffectiveAt != nil && input.EffectiveAt.After(now) {
+				now = input.EffectiveAt.UTC()
+			}
+			item.State, item.EffectiveAt = "published", &now
+		case "retire":
+			if item.State != "published" {
+				return item, errConflict
+			}
+			item.State = "retired"
+		default:
+			return item, bad("价格操作无效")
+		}
+		if err := saveRevision(tx, &item, item.Revision, map[string]any{"state": item.State, "effective_at": item.EffectiveAt, "unit": item.Unit,
+			"meter": item.Meter, "price_micros": item.PriceMicros}); err != nil {
+			return item, err
+		}
+		item.Revision++
+		return item, s.audit(c, tx, item.ID, actor, input.Action+"_price", reason, before, item.State)
+	})
+}
+
+type quoteInput struct {
+	EpisodeID  string          `json:"episode_id"`
+	Capability string          `json:"capability"`
+	Input      json.RawMessage `json:"input"`
+	AssetIDs   []string        `json:"asset_ids"`
+}
+
+func validateAIInput(input json.RawMessage) bool {
+	var payload map[string]any
+	return len(input) <= 64000 && json.Unmarshal(input, &payload) == nil && len(payload) > 0
+}
+
+func aiRequestDigest(input json.RawMessage, assetIDs []string) string {
+	return requestFingerprint(gin.H{"input": input, "asset_ids": assetIDs})
+}
+
+func validateJobAssets(capability, fingerprint string, assets []CloudAsset) error {
+	var required string
+	switch capability {
+	case "erase", "subtitle_detect":
+		required = "source_video"
+	case "speech_to_text", "vocal_separation":
+		required = "source_audio"
+	case "storyboard":
+		required = "storyboard_frame"
+	case "synopsis":
+		required = "source_text"
+	case "image_subtitle_erase", "image_effects":
+		required = "reference_image"
+	}
+	if required == "" {
+		return nil
+	}
+	if (required == "source_video" || required == "source_audio") && len(assets) != 1 {
+		return bad("该能力需要一份媒体素材")
+	}
+	for _, asset := range assets {
+		if asset.Purpose == required && (required != "source_video" || asset.SHA256 == fingerprint) {
+			return nil
+		}
+	}
+	return bad("当前用途缺少与任务相符且通过校验的输入素材")
+}
+
+func (s *Service) quoteAI(c *gin.Context) {
+	desktopMutation(s, c, "quote_ai", func(tx *gorm.DB, p principal, input quoteInput) (AIQuote, error) {
+		return s.quoteCapability(tx, p, c.Param("id"), input)
+	})
+}
+
+// quoteCapability prices a standard capability without pinning a model.
+func (s *Service) quoteCapability(tx *gorm.DB, p principal, taskID string, input quoteInput) (AIQuote, error) {
+	var quote AIQuote
+	p, err := requireActive(tx, p)
+	if err != nil {
+		return quote, err
+	}
+	task, err := loadTask(tx, taskID, p.card.ID, true)
+	if err != nil {
+		return quote, err
+	}
+	if !validID(input.EpisodeID) || !validCapability(input.Capability) || !validateAIInput(input.Input) {
+		return quote, bad("请检查分集、用途和 AI 输入")
+	}
+	if task.DeviceID != p.device.ID || (task.State != "waiting" && task.State != "running") {
+		return quote, errConflict
+	}
+	var ep ProductionEpisode
+	if err := tx.Where("id = ? AND task_id = ?", input.EpisodeID, task.ID).Take(&ep).Error; err != nil {
+		return quote, err
+	}
+	if ep.State != "waiting" && ep.State != "running" {
+		return quote, errConflict
+	}
+	if task.Kind == "materials" && input.Capability != "title" && input.Capability != "synopsis" &&
+		input.Capability != "poster" && input.Capability != "storyboard" && input.Capability != "image_effects" &&
+		input.Capability != "image_generation" && input.Capability != "video_generation" {
+		return quote, bad("该材料任务不支持此 AI 用途")
+	}
+	if task.Kind == "draft" {
+		if (input.Capability != "erase" && input.Capability != "speech_to_text") || len(input.AssetIDs) != 1 {
+			return quote, bad("剪映草稿任务仅支持单集去字幕或语音识别")
+		}
+		// Draft models, vendor parameters and price limits come from server policy.
+		input.Input = json.RawMessage(`{"workflow":"draft"}`)
+	}
+	input.Input = standardAIInput(input.Capability, input.Input)
+	if _, err := s.files.defaultStorage(tx); err != nil {
+		return quote, err
+	}
+	assets, err := s.files.readyInputs(tx, task.ID, p.card.ID, input.AssetIDs)
+	if err != nil {
+		return quote, err
+	}
+	if err := validateJobAssets(input.Capability, ep.Fingerprint, assets); err != nil {
+		return quote, err
+	}
+	if err := validateCapabilityRequest(input.Capability, input.Input, assets); err != nil {
+		return quote, err
+	}
+	now := time.Now().UTC()
+	var price AIPriceVersion
+	if err := tx.Where("capability = ? AND state = ? AND effective_at <= ? AND unit = ?", input.Capability, "published", now, aiMoneyUnit).
+		Order("effective_at DESC, created_at DESC, id DESC").Take(&price).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return quote, &fault{409, "PRICE_UNAVAILABLE", "该用途暂无生效价格"}
+		}
+		return quote, err
+	}
+	if !price.validBilling() {
+		return quote, &fault{409, "PRICE_BILLING_REQUIRED", "此能力需要发布人民币计量价格"}
+	}
+	budget, err := newAIBillingBudget(price, ep, input.Input, assets)
+	if err != nil {
+		return quote, err
+	}
+	if _, _, _, err := s.selectProvider(tx, input.Capability, aiRoutingRequest{
+		budget: &budget, assets: assets,
+	}); err != nil {
+		return quote, err
+	}
+	amount := budget.charge(budget.Limit)
+	quote = AIQuote{ID: newID(), TaskID: task.ID, EpisodeID: ep.ID, LicenseID: p.card.ID, Capability: input.Capability,
+		Meter: price.Meter, Billing: &budget, PriceID: price.ID, PriceVersion: price.Capability + "/" + price.Version,
+		Unit: price.Unit, Amount: amount, Input: input.Input, AssetIDs: input.AssetIDs,
+		InputDigest: aiRequestDigest(input.Input, input.AssetIDs), ExpiresAt: now.Add(10 * time.Minute)}
+	return quote, tx.Create(&quote).Error
+}
+
+type aiRoutingRequest struct {
+	budget   *AIBillingBudget
+	assets   []CloudAsset
+	dispatch bool
+}
+
+func (s *Service) selectProvider(tx *gorm.DB, capability string, request aiRoutingRequest) (AIProvider, ProviderModel, AIModelCost, error) {
+	var providers []AIProvider
+	eligible := tx.Where("enabled = ?", true)
+	if request.dispatch {
+		eligible = lock(eligible)
+	}
+	if err := eligible.Order("id").Find(&providers).Error; err != nil {
+		return AIProvider{}, ProviderModel{}, AIModelCost{}, err
+	}
+	var selected AIProvider
+	var selectedModel ProviderModel
+	var selectedCost AIModelCost
+	var selectedLoad int64
+	var available bool
+	for _, provider := range providers {
+		models := providerModelsFor(provider, capability)
+		if len(models) == 0 || provider.Endpoint != "" && provider.Health != "healthy" {
+			continue
+		}
+		if _, _, ok := s.adapterSettings(provider); !ok {
+			continue
+		}
+		var cost AIModelCost
+		model := models[0]
+		if request.budget != nil {
+			for _, candidate := range models {
+				if native, ok := nativeModelRoute(provider.Adapter, candidate); ok && !native.acceptsAssets(request.assets) {
+					continue
+				}
+				available = true
+				if item, ok := s.modelCost(provider, candidate); ok && request.budget.admits(item) &&
+					(cost.Meter == "" || item.compute(request.budget.Limit) < cost.compute(request.budget.Limit)) {
+					model, cost = candidate, item
+				}
+			}
+			if cost.Meter == "" {
+				continue
+			}
+			if !request.dispatch {
+				return provider, model, cost, nil
+			}
+		}
+		var active int64
+		if request.dispatch {
+			if err := tx.Model(&AIJob{}).Where("provider_id = ? AND state IN ?", provider.ID,
+				[]string{"queued", "running", "canceling"}).Count(&active).Error; err != nil {
+				return AIProvider{}, ProviderModel{}, AIModelCost{}, err
+			}
+		}
+		if selected.ID == "" || betterAIRoute(provider, active, selected, selectedLoad, capability) {
+			selected, selectedModel, selectedCost, selectedLoad = provider, model, cost, active
+		}
+	}
+	if selected.ID != "" {
+		return selected, selectedModel, selectedCost, nil
+	}
+	if available {
+		return AIProvider{}, ProviderModel{}, AIModelCost{}, &fault{503, "AI_BUDGET_UNAVAILABLE", "此能力暂无符合成本预算的模型"}
+	}
+	return AIProvider{}, ProviderModel{}, AIModelCost{}, &fault{503, "PROVIDER_UNAVAILABLE", "此能力暂无可用模型"}
+}
+
+func betterAIRoute(candidate AIProvider, load int64, current AIProvider, currentLoad int64, capability string) bool {
+	full, currentFull := load >= int64(candidate.Concurrency), currentLoad >= int64(current.Concurrency)
+	if full != currentFull {
+		return !full
+	}
+	if !full {
+		preferred, currentPreferred := preferredFor(candidate, capability), preferredFor(current, capability)
+		if preferred != currentPreferred {
+			return preferred
+		}
+		if candidate.Priority != current.Priority {
+			return candidate.Priority < current.Priority
+		}
+	}
+	return load*int64(current.Concurrency) < currentLoad*int64(candidate.Concurrency)
+}
+
+func validateCapabilityRequest(capability string, raw json.RawMessage, assets []CloudAsset) error {
+	switch capability {
+	case "title", "synopsis":
+		return validateArkQuote(capability, raw, assets)
+	case "poster", "image_effects", "image_generation":
+		_, err := visualQuoteModel(ProviderModel{Capability: capability}, raw, assets)
+		return err
+	case "video_generation":
+		var input struct {
+			Prompt string `json:"prompt"`
+		}
+		if json.Unmarshal(raw, &input) != nil || !boundedText(input.Prompt, 4000) ||
+			len(assets) > 1 || len(assets) == 1 && assets[0].Purpose != "reference_image" {
+			return bad("请填写生成提示词，可附一张参考图")
+		}
+	}
+	return nil
+}
+
+func standardAIInput(capability string, raw json.RawMessage) json.RawMessage {
+	var input map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &input)
+	keys := []string{"workflow"}
+	switch capability {
+	case "title":
+		keys = []string{"original_title"}
+	case "synopsis":
+		keys = []string{"drama_name", "old_name", "instruction"}
+	case "poster":
+		keys = []string{"title", "synopsis", "aspect_ratio", "instruction"}
+	case "image_effects":
+		keys = []string{"template_id"}
+	case "storyboard":
+		keys = []string{"title", "episode", "timestamps", "instruction"}
+	case "image_generation":
+		keys = []string{"prompt", "aspect_ratio"}
+	case "video_generation":
+		keys = []string{"prompt", "duration_ms", "aspect_ratio"}
+	}
+	standard := make(map[string]json.RawMessage)
+	for _, key := range keys {
+		if value, ok := input[key]; ok {
+			standard[key] = value
+		}
+	}
+	if len(standard) == 0 {
+		standard["workflow"] = json.RawMessage(`"production"`)
+	}
+	canonical, _ := json.Marshal(standard)
+	return canonical
+}
+
+type createAIInput struct {
+	QuoteID        string          `json:"quote_id"`
+	AcceptedAmount *int64          `json:"accepted_amount"`
+	Confirmed      bool            `json:"confirmed"`
+	Input          json.RawMessage `json:"input"`
+	AssetIDs       []string        `json:"asset_ids"`
+}
+
+func (s *Service) submitAI(c *gin.Context) {
+	desktopMutation(s, c, "submit_ai", func(tx *gorm.DB, p principal, input createAIInput) (AIJob, error) {
+		job, err := s.submitCapability(tx, p, c.Param("id"), input)
+		return job.desktopView(), err
+	})
+}
+
+// submitCapability selects a compatible model and atomically reserves the quoted allowance.
+func (s *Service) submitCapability(tx *gorm.DB, p principal, taskID string, input createAIInput) (AIJob, error) {
+	var job AIJob
+	p, err := requireActive(tx, p)
+	if err != nil {
+		return job, err
+	}
+	if !validID(input.QuoteID) {
+		return job, bad("AI 作业需要有效报价和用户确认")
+	}
+	task, err := loadTask(tx, taskID, p.card.ID, true)
+	if err != nil {
+		return job, err
+	}
+	if task.DeviceID != p.device.ID || (task.State != "waiting" && task.State != "running") {
+		return job, errConflict
+	}
+	confirmed := input.Confirmed && input.AcceptedAmount == nil && len(input.Input) == 0 && len(input.AssetIDs) == 0
+	legacyConfirmed := task.Kind != "draft" && !input.Confirmed && input.AcceptedAmount != nil && validateAIInput(input.Input)
+	if !confirmed && !legacyConfirmed {
+		return job, bad("请确认服务端生成的报价")
+	}
+	var quote AIQuote
+	if err := lock(tx).Where("id = ? AND task_id = ? AND license_id = ?", input.QuoteID, task.ID, p.card.ID).Take(&quote).Error; err != nil {
+		return job, err
+	}
+	payload, assetIDs := input.Input, input.AssetIDs
+	if confirmed {
+		payload, assetIDs = quote.Input, quote.AssetIDs
+	} else {
+		payload = standardAIInput(quote.Capability, payload)
+	}
+	now := time.Now().UTC()
+	if quote.Unit != aiMoneyUnit || quote.Billing == nil || quote.JobID != nil || !now.Before(quote.ExpiresAt) || !validateAIInput(payload) || quote.InputDigest != aiRequestDigest(payload, assetIDs) ||
+		(input.AcceptedAmount != nil && *input.AcceptedAmount != quote.Amount) {
+		return job, &fault{409, "QUOTE_CHANGED", "报价已使用、已失效或与本次确认不符"}
+	}
+	var ep ProductionEpisode
+	if err := tx.Where("id = ? AND task_id = ?", quote.EpisodeID, task.ID).Take(&ep).Error; err != nil {
+		return job, err
+	}
+	if ep.State != "waiting" && ep.State != "running" {
+		return job, errConflict
+	}
+	assets, err := s.files.readyInputs(tx, task.ID, p.card.ID, assetIDs)
+	if err != nil {
+		return job, err
+	}
+	var existing int64
+	activeJobs := tx.Model(&AIJob{}).Where("episode_id = ? AND state NOT IN ?", ep.ID, []string{"failed", "canceled"})
+	if task.Kind != "materials" {
+		activeJobs = activeJobs.Where("capability = ?", quote.Capability)
+	}
+	if err := activeJobs.Count(&existing).Error; err != nil {
+		return job, err
+	}
+	if existing != 0 {
+		return job, &fault{409, "AI_ALREADY_EXISTS", "该分集已有同用途作业，请先查看原结果"}
+	}
+	provider, model, rate, err := s.selectProvider(tx, quote.Capability, aiRoutingRequest{
+		budget: quote.Billing, assets: assets, dispatch: true,
+	})
+	if err != nil {
+		return job, err
+	}
+	file, err := s.files.register(tx, CloudAsset{TaskID: &task.ID, LicenseID: &p.card.ID, Purpose: "ai_result", State: "reserved"})
+	if err != nil {
+		return job, err
+	}
+	revenue := quote.Amount
+	cost := rate.compute(quote.Billing.Limit)
+	job = AIJob{ID: newID(), TaskID: task.ID, EpisodeID: ep.ID, LicenseID: p.card.ID, ProviderID: provider.ID, ProviderRevision: provider.Revision,
+		Capability: quote.Capability, Model: model.Model, ModelVersion: model.Version, Adapter: provider.Adapter,
+		ExecutionAdapter: resolvedExecutionAdapter(provider.Adapter, model), State: "queued", Unit: quote.Unit,
+		Amount: quote.Amount, PriceID: quote.PriceID, PriceVersion: quote.PriceVersion, Input: payload, AssetIDs: assetIDs, Revision: 1, ResultFileID: &file.ID,
+		Billing: quote.Billing, CostRate: &rate, EstimatedCostMicros: &cost, EstimatedRevenueMicros: &revenue}
+	if err := moveJobQuota(tx, &job, "reserve"); err != nil {
+		return job, err
+	}
+	if err := tx.Create(&job).Error; err != nil {
+		return job, err
+	}
+	attempt := AIAttempt{ID: newID(), JobID: job.ID, Number: 1, State: "queued", NextCheck: now, Deadline: now.Add(time.Duration(provider.TimeoutSeconds) * time.Second)}
+	if err := tx.Create(&attempt).Error; err != nil {
+		return job, err
+	}
+	if err := tx.Model(&quote).Update("job_id", job.ID).Error; err != nil {
+		return job, err
+	}
+	return job, refreshTask(tx, task)
+}
+
+func moveJobQuota(tx *gorm.DB, job *AIJob, kind string) error {
+	if job.Amount == 0 {
+		return nil
+	}
+	var wallet LicenseWallet
+	if job.Unit == aiMoneyUnit && kind == "reserve" {
+		var err error
+		wallet, err = aiWallet(tx, job.LicenseID)
+		if err != nil {
+			return err
+		}
+	} else if err := lock(tx).Where("license_id = ? AND unit = ?", job.LicenseID, job.Unit).Take(&wallet).Error; err != nil {
+		return err
+	}
+	entry := LicenseLedgerEntry{ID: newID(), WalletID: wallet.ID, LicenseID: job.LicenseID, Unit: job.Unit, Kind: kind,
+		TaskID: &job.TaskID, SubtaskID: &job.EpisodeID, SourceID: job.ID, PlanVersion: job.PriceVersion}
+	switch kind {
+	case "reserve":
+		if job.Unit == aiMoneyUnit {
+			if err := reserveAIBalance(tx, wallet, *job, time.Now().UTC()); err != nil {
+				return err
+			}
+			entry.AvailableDelta, entry.ReservedDelta = -job.Amount, job.Amount
+			job.ReservationID = &entry.ID
+			break
+		}
+		var available int64
+		if err := tx.Model(&LicenseLedgerEntry{}).Where("wallet_id = ?", wallet.ID).Select("COALESCE(SUM(available_delta), 0)").Scan(&available).Error; err != nil {
+			return err
+		}
+		if available < job.Amount {
+			return &fault{409, "INSUFFICIENT_QUOTA", "可用余额不足"}
+		}
+		entry.AvailableDelta, entry.ReservedDelta = -job.Amount, job.Amount
+		job.ReservationID = &entry.ID
+	case "settle":
+		if job.SettledAmount == nil || *job.SettledAmount < 0 || *job.SettledAmount > job.Amount {
+			return bad("结算量超过作业预占")
+		}
+		entry.ReservedDelta, entry.ConsumedDelta = -job.Amount, *job.SettledAmount
+		entry.AvailableDelta = job.Amount - entry.ConsumedDelta
+	case "release":
+		entry.ReservedDelta, entry.AvailableDelta = -job.Amount, job.Amount
+	}
+	if job.Unit == aiMoneyUnit && kind != "reserve" {
+		if err := finishAIBalance(tx, wallet, *job, entry.ConsumedDelta, false, time.Now().UTC()); err != nil {
+			return err
+		}
+	}
+	return tx.Create(&entry).Error
+}
+
+type jobDetails struct {
+	AIJob
+	Attempts         []AIAttempt `json:"attempts"`
+	ReconciliationID *string     `json:"case_id,omitempty"`
+}
+
+func (s *Service) jobDetail(tx *gorm.DB, job AIJob) (jobDetails, error) {
+	result := jobDetails{AIJob: job}
+	if job.ResultFileID != nil && job.State == "succeeded" {
+		file, err := s.files.get(tx, *job.ResultFileID)
+		if err != nil {
+			return result, err
+		}
+		result.ArtifactSHA256, result.ArtifactBytes = file.SHA256, file.SizeBytes
+	}
+	if err := tx.Where("job_id = ?", job.ID).Order("number DESC").Find(&result.Attempts).Error; err != nil {
+		return result, err
+	}
+	var dispute ReconciliationCase
+	q := tx.Select("id").Where("job_id = ?", job.ID).Limit(1).Find(&dispute)
+	if q.RowsAffected == 1 {
+		result.ReconciliationID = &dispute.ID
+	}
+	return result, q.Error
+}
+
+func (s *Service) adminAIJob(c *gin.Context) {
+	db := s.db.WithContext(c.Request.Context())
+	job, err := findRecord[AIJob](db, c)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	result, err := s.jobDetail(db, job)
+	result.AIJob = result.AIJob.withCostEvidence()
+	complete(c, result, err)
+}
+
+func (s *Service) desktopAIJob(c *gin.Context) {
+	var result jobDetails
+	err := s.withPrincipal(c, func(tx *gorm.DB, p principal) error {
+		job, err := findRecord[AIJob](tx.Where("license_id = ?", p.card.ID), c)
+		if err != nil {
+			return err
+		}
+		result, err = s.jobDetail(tx, job)
+		result.AIJob = result.AIJob.desktopView()
+		for i := range result.Attempts {
+			result.Attempts[i].ProviderJobID = ""
+		}
+		return err
+	})
+	complete(c, result, err)
+}
+
+func (s *Service) cancelAIJob(tx *gorm.DB, job AIJob) error {
+	if job.State == "canceling" {
+		return nil
+	}
+	if job.State != "queued" && job.State != "running" {
+		return errConflict
+	}
+	// A running attempt may already have reached the provider.
+	state := "canceling"
+	if job.State == "queued" {
+		state = "canceled"
+		if err := moveJobQuota(tx, &job, "release"); err != nil {
+			return err
+		}
+		if err := tx.Model(&AIAttempt{}).Where("job_id = ? AND state = ?", job.ID, "queued").Update("state", state).Error; err != nil {
+			return err
+		}
+		if err := s.files.cancelResult(tx, job.ResultFileID); err != nil {
+			return err
+		}
+	}
+	updates := map[string]any{"state": state}
+	if state == "canceled" && job.Billing != nil {
+		zero := int64(0)
+		job.applyAISettlement(aiSettlement{cost: &zero, costSource: "not_submitted"}, false)
+		updates = job.financeUpdates()
+		updates["state"] = state
+	}
+	return saveRevision(tx, &job, job.Revision, updates)
+}
+
+func (s *Service) desktopCancelAI(c *gin.Context) {
+	desktopMutation(s, c, "cancel_ai", func(tx *gorm.DB, p principal, input stateInput) (AIJob, error) {
+		job, err := findRecord[AIJob](tx.Where("license_id = ?", p.card.ID), c)
+		if err != nil {
+			return job, err
+		}
+		task, err := loadTask(tx, job.TaskID, p.card.ID, true)
+		if err != nil {
+			return job, err
+		}
+		job, err = findRecord[AIJob](tx, c)
+		if err != nil {
+			return job, err
+		}
+		if job.Revision != input.Revision {
+			return job, errConflict
+		}
+		if err := s.cancelAIJob(tx, job); err != nil {
+			return job, err
+		}
+		if err := refreshTask(tx, task); err != nil {
+			return job, err
+		}
+		job, err = findRecord[AIJob](tx, c)
+		return job.desktopView(), err
+	})
+}

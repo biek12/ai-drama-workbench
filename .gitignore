@@ -1,0 +1,25 @@
+# Local settings, credentials and runtime output
+/.openai/
+/.workbuddy/
+/desktop-client/.workbuddy/
+/desktop-client/NVIDIA Corporation/
+/desktop-client/public/dist/
+/desktop-client/public/ssl/
+/desktop-client/build/extraResources/dll/myDllDemo.dll
+*.log
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.local
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local analysis inputs and generated handoff artifacts
+/analysis/
+/output/
+/delivery/*
+!/delivery/docs/
+/sites/

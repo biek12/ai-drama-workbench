@@ -1,0 +1,1098 @@
+[
+    {
+        "code": "home",
+        "name": "经营总览",
+        "sequence": 99,
+        "type": "page",
+        "path": "/overview",
+        "status": "enabled",
+        "resources": [
+            {
+                "method": "GET",
+                "path": "/api/v1/admin/overview"
+            }
+        ]
+    },
+    {
+        "code": "system",
+        "name": "系统管理",
+        "sequence": 2,
+        "type": "page",
+        "path": "/system",
+        "status": "enabled",
+        "children": [
+            {
+                "code": "menu",
+                "name": "Menu",
+                "sequence": 90,
+                "type": "page",
+                "path": "/system/menu",
+                "status": "enabled",
+                "children": [
+                    {
+                        "code": "add",
+                        "name": "Add",
+                        "sequence": 9,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/menus"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "edit",
+                        "name": "Edit",
+                        "sequence": 8,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "PUT",
+                                "path": "/api/v1/menus/{id}"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "delete",
+                        "name": "Delete",
+                        "sequence": 7,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "DELETE",
+                                "path": "/api/v1/menus/{id}"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "search",
+                        "name": "Search",
+                        "sequence": 6,
+                        "type": "button",
+                        "status": "enabled"
+                    }
+                ],
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/menus"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/menus/{id}"
+                    }
+                ]
+            },
+            {
+                "code": "role",
+                "name": "Role",
+                "sequence": 80,
+                "type": "page",
+                "path": "/system/role",
+                "status": "enabled",
+                "children": [
+                    {
+                        "code": "add",
+                        "name": "Add",
+                        "sequence": 9,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/roles"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "edit",
+                        "name": "Edit",
+                        "sequence": 8,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "PUT",
+                                "path": "/api/v1/roles/{id}"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "delete",
+                        "name": "Delete",
+                        "sequence": 7,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "DELETE",
+                                "path": "/api/v1/roles/{id}"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "search",
+                        "name": "Search",
+                        "sequence": 6,
+                        "type": "button",
+                        "status": "enabled"
+                    }
+                ],
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/menus"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/roles"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/roles/{id}"
+                    }
+                ]
+            },
+            {
+                "code": "user",
+                "name": "User",
+                "sequence": 70,
+                "type": "page",
+                "path": "/system/user",
+                "status": "enabled",
+                "children": [
+                    {
+                        "code": "add",
+                        "name": "Add",
+                        "sequence": 9,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/users"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "edit",
+                        "name": "Edit",
+                        "sequence": 8,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "PUT",
+                                "path": "/api/v1/users/{id}"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "delete",
+                        "name": "Delete",
+                        "sequence": 7,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "DELETE",
+                                "path": "/api/v1/users/{id}"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "search",
+                        "name": "Search",
+                        "sequence": 6,
+                        "type": "button",
+                        "status": "enabled"
+                    }
+                ],
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/roles"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/users"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/users/{id}"
+                    }
+                ]
+            },
+            {
+                "code": "logger",
+                "name": "Logger",
+                "sequence": 10,
+                "type": "page",
+                "path": "/system/logger",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/loggers"
+                    }
+                ]
+            },
+            {
+                "code": "system-notices",
+                "name": "公告",
+                "path": "/system/notices",
+                "sequence": 99,
+                "type": "page",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/system/notices"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/system/notices/{id}"
+                    }
+                ],
+                "children": [
+                    {
+                        "code": "create",
+                        "name": "新建公告草稿",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/system/notices"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "configure",
+                        "name": "编辑、发布和撤回公告",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/system/notices/{id}/state"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "code": "system-releases",
+                "name": "客户端版本",
+                "path": "/system/releases",
+                "sequence": 98,
+                "type": "page",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/system/releases"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/system/releases/{id}"
+                    }
+                ],
+                "children": [
+                    {
+                        "code": "create",
+                        "name": "录入版本",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/system/releases"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "configure",
+                        "name": "验证、发布和暂停版本",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/system/releases/{id}/state"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "code": "system-health",
+                "name": "服务健康",
+                "path": "/system/health",
+                "sequence": 97,
+                "type": "page",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/system/health"
+                    }
+                ]
+            },
+            {
+                "code": "system-audit",
+                "name": "操作审计",
+                "path": "/system/audit",
+                "sequence": 95,
+                "type": "page",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/system/audit"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/system/audit/{id}"
+                    }
+                ],
+                "children": [
+                    {
+                        "code": "export",
+                        "name": "导出脱敏审计",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/system/audit/export"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "code": "system-file-management",
+                "name": "文件管理",
+                "path": "/system/file-management",
+                "sequence": 96,
+                "type": "page",
+                "status": "enabled",
+                "children": [
+                    {
+                        "code": "system-files",
+                        "name": "文件列表",
+                        "path": "/system/files",
+                        "sequence": 90,
+                        "type": "page",
+                        "status": "enabled",
+                        "children": [
+                            {
+                                "code": "create",
+                                "name": "上传私有文件",
+                                "type": "button",
+                                "status": "enabled",
+                                "resources": [
+                                    {
+                                        "method": "POST",
+                                        "path": "/api/v1/admin/system/files"
+                                    },
+                                    {
+                                        "method": "POST",
+                                        "path": "/api/v1/admin/system/files/{id}/transfer-grants"
+                                    },
+                                    {
+                                        "method": "POST",
+                                        "path": "/api/v1/admin/system/files/{id}/completion"
+                                    }
+                                ]
+                            },
+                            {
+                                "code": "download",
+                                "name": "签发私有文件下载短链",
+                                "type": "button",
+                                "status": "enabled",
+                                "resources": [
+                                    {
+                                        "method": "POST",
+                                        "path": "/api/v1/admin/system/files/{id}/download"
+                                    }
+                                ]
+                            }
+                        ],
+                        "resources": [
+                            {
+                                "method": "GET",
+                                "path": "/api/v1/admin/system/files"
+                            },
+                            {
+                                "method": "GET",
+                                "path": "/api/v1/admin/system/files/{id}"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "system-storage",
+                        "name": "存储配置",
+                        "path": "/system/file-storage",
+                        "sequence": 80,
+                        "type": "page",
+                        "status": "enabled",
+                        "children": [
+                            {
+                                "code": "create",
+                                "name": "新建私有存储配置",
+                                "type": "button",
+                                "status": "enabled",
+                                "resources": [
+                                    {
+                                        "method": "POST",
+                                        "path": "/api/v1/admin/system/file-storage"
+                                    }
+                                ]
+                            },
+                            {
+                                "code": "configure",
+                                "name": "编辑、测试、设为默认及轮换凭证",
+                                "type": "button",
+                                "status": "enabled",
+                                "resources": [
+                                    {
+                                        "method": "POST",
+                                        "path": "/api/v1/admin/system/file-storage/{id}/state"
+                                    }
+                                ]
+                            }
+                        ],
+                        "resources": [
+                            {
+                                "method": "GET",
+                                "path": "/api/v1/admin/system/file-storage"
+                            },
+                            {
+                                "method": "GET",
+                                "path": "/api/v1/admin/system/file-storage/{id}"
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    },
+    {
+        "code": "licensing",
+        "name": "授权与设备",
+        "sequence": 9,
+        "type": "page",
+        "path": "/licenses",
+        "status": "enabled",
+        "children": [
+            {
+                "code": "license-batches",
+                "name": "卡密批次",
+                "sequence": 90,
+                "type": "page",
+                "path": "/licenses/batches",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/licenses/batches"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/licenses/batches/{id}"
+                    }
+                ],
+                "children": [
+                    {
+                        "code": "create",
+                        "name": "生成批次",
+                        "sequence": 4,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/licenses/batches"
+                            },
+                            {
+                                "method": "GET",
+                                "path": "/api/v1/admin/billing/plans"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "export",
+                        "name": "导出卡密",
+                        "sequence": 3,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/licenses/batches/{id}/export"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "change-state",
+                        "name": "冻结与恢复批次",
+                        "sequence": 2,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/licenses/batches/{id}/state"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "code": "license-cards",
+                "name": "卡密列表",
+                "sequence": 80,
+                "type": "page",
+                "path": "/licenses/cards",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/licenses/cards"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/licenses/cards/{id}"
+                    }
+                ],
+                "children": [
+                    {
+                        "code": "change-state",
+                        "name": "变更卡密状态",
+                        "sequence": 3,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/licenses/cards/{id}/state"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "copy-secret",
+                        "name": "复制和补录完整卡密",
+                        "sequence": 2,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/licenses/cards/{id}/secret"
+                            },
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/licenses/cards/{id}/secret/restore"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "code": "license-devices",
+                "name": "设备绑定",
+                "sequence": 70,
+                "type": "page",
+                "path": "/devices",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/devices/bindings"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/devices/bindings/{id}"
+                    }
+                ],
+                "children": [
+                    {
+                        "code": "request-unbind",
+                        "name": "代提交解绑申请",
+                        "sequence": 3,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/devices/bindings/{id}/unbind-requests"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "code": "license-unbinds",
+                "name": "解绑申请",
+                "sequence": 60,
+                "type": "page",
+                "path": "/devices/unbind-requests",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/devices/unbind-requests"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/devices/unbind-requests/{id}"
+                    }
+                ],
+                "children": [
+                    {
+                        "code": "review",
+                        "name": "审核解绑",
+                        "sequence": 3,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/devices/unbind-requests/{id}/review"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "code": "license-events",
+                "name": "授权审计",
+                "sequence": 50,
+                "type": "page",
+                "path": "/licenses/events",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/licenses/events"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/licenses/events/{id}"
+                    }
+                ]
+            }
+        ]
+    },
+    {
+        "code": "license-billing",
+        "name": "额度与套餐",
+        "sequence": 8,
+        "type": "page",
+        "path": "/billing",
+        "status": "enabled",
+        "children": [
+            {
+                "code": "license-ledger",
+                "name": "额度账本",
+                "sequence": 90,
+                "type": "page",
+                "path": "/billing/ledger",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/billing/ledger/entries"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/billing/ledger/entries/{id}"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/billing/wallets"
+                    }
+                ],
+                "children": [
+                    {
+                        "code": "export",
+                        "name": "导出额度流水",
+                        "sequence": 3,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/billing/ledger/export"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "code": "license-plans",
+                "name": "授权套餐",
+                "sequence": 80,
+                "type": "page",
+                "path": "/billing/plans",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/billing/plans"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/billing/plans/{id}"
+                    }
+                ],
+                "children": [
+                    {
+                        "code": "create",
+                        "name": "创建套餐版本",
+                        "sequence": 4,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/billing/plans"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "change-state",
+                        "name": "编辑、发布与停用套餐",
+                        "sequence": 3,
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/billing/plans/{id}/state"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "code": "billing-redemptions",
+                "name": "充值码批次",
+                "path": "/billing/redemption-batches",
+                "sequence": 88,
+                "type": "page",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/billing/redemption-batches"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/billing/redemption-batches/{id}"
+                    }
+                ],
+                "children": [
+                    {
+                        "code": "create",
+                        "name": "新建充值码批次",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/billing/redemption-batches"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "export",
+                        "name": "一次性导出充值码",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/billing/redemption-batches/{id}/export"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "void",
+                        "name": "作废未兑充值码",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/billing/redemption-batches/{id}/state"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "code": "billing-reconciliation",
+                "name": "对账与补偿",
+                "path": "/billing/reconciliation",
+                "sequence": 86,
+                "type": "page",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/billing/reconciliation"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/billing/reconciliation/{id}"
+                    }
+                ],
+                "children": [
+                    {
+                        "code": "resolve",
+                        "name": "处置额度差异",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/billing/reconciliation/{id}/resolve"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "code": "billing-prices",
+                "name": "AI 标准能力与价格",
+                "path": "/billing/prices",
+                "sequence": 75,
+                "type": "page",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/billing/prices"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/billing/prices/{id}"
+                    }
+                ],
+                "children": [
+                    {
+                        "code": "create",
+                        "name": "新建价格版本",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/billing/prices"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "configure",
+                        "name": "编辑、发布和停用价格",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/billing/prices/{id}/state"
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    },
+    {
+        "code": "production",
+        "name": "任务与 AI",
+        "path": "/production",
+        "sequence": 9,
+        "type": "page",
+        "status": "enabled",
+        "children": [
+            {
+                "code": "production-tasks",
+                "name": "制作任务",
+                "path": "/tasks",
+                "sequence": 90,
+                "type": "page",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/tasks"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/tasks/{id}"
+                    }
+                ],
+                "children": [
+                    {
+                        "code": "cancel",
+                        "name": "取消任务",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/tasks/{id}/cancellations"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "review",
+                        "name": "分集复核",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/tasks/{id}/reviews"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "code": "ai-jobs",
+                "name": "AI 作业",
+                "path": "/ai/jobs",
+                "sequence": 80,
+                "type": "page",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/ai/jobs"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/ai/jobs/{id}"
+                    }
+                ],
+                "children": [
+                    {
+                        "code": "review",
+                        "name": "复核 AI 作业",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/ai/jobs/{id}/reviews"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "code": "ai-providers",
+                "name": "供应商与模型",
+                "path": "/ai/providers",
+                "sequence": 70,
+                "type": "page",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/ai/providers"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/ai/providers/model-options"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/ai/providers/{id}"
+                    }
+                ],
+                "children": [
+                    {
+                        "code": "create",
+                        "name": "新增供应商",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/ai/providers"
+                            },
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/ai/providers/model-discovery"
+                            }
+                        ]
+                    },
+                    {
+                        "code": "configure",
+                        "name": "更新或测试供应商",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/ai/providers/{id}/state"
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    },
+    {
+        "code": "support",
+        "name": "客服工单",
+        "path": "/support",
+        "sequence": 7,
+        "type": "page",
+        "status": "enabled",
+        "children": [
+            {
+                "code": "support-issues",
+                "name": "工单列表",
+                "path": "/support/issues",
+                "sequence": 90,
+                "type": "page",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/support/issues"
+                    },
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/support/issues/{id}"
+                    }
+                ],
+                "children": [
+                    {
+                        "code": "manage",
+                        "name": "受理和回复工单",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/support/issues/{id}/state"
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+]

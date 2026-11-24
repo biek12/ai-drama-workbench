@@ -1,0 +1,28 @@
+export const RouteName = {
+  activation: 'activation',
+  home: 'home',
+  transcode: 'transcode',
+  dramaDetail: 'drama-detail',
+  storyboardWorkbench: 'storyboard-workbench',
+  transcodeNew: 'transcode-new',
+  erase: 'erase',
+  draft: 'draft',
+  tasks: 'tasks',
+  taskProgress: 'task-progress',
+  taskOutput: 'task-output',
+  taskMaterials: 'task-materials',
+  settingsPaths: 'settings-paths',
+  settingsAi: 'settings-ai',
+  settingsMaterials: 'settings-materials',
+  settingsSystem: 'settings-system',
+  settingsAbout: 'settings-about',
+  accountLicense: 'account-license',
+  accountWallet: 'account-wallet',
+  feedbackList: 'feedback-list',
+  feedbackCreate: 'feedback-create',
+  feedbackDetail: 'feedback-detail',
+  example: 'example',
+  notFound: 'not-found',
+} as const
+
+export type AppRouteName = (typeof RouteName)[keyof typeof RouteName]

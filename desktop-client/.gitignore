@@ -1,0 +1,12 @@
+node_modules/
+frontend/dist/
+public/electron/
+out/
+logs/
+run/
+data/
+*.log
+.env.local
+.env.*.local
+.idea/
+.vscode/launch.json

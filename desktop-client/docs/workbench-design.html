@@ -1,0 +1,927 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>短剧工坊 · CUT ROOM 界面设计稿</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+/* ============================================================
+   CUT ROOM — 设计 Token
+   ============================================================ */
+:root{
+  /* 机身墨色（侧栏 / 标题 / 正文） */
+  --ink-900:#151C21; --ink-850:#1B242B; --ink-800:#222D35; --ink-700:#33414A;
+  --ink-500:#5D6B74; --ink-400:#8B979E; --ink-300:#B7C0C4;
+  /* 工位台面 / 面板 */
+  --paper:#ECF0EE; --paper-2:#E2E8E5;
+  --surface:#FFFFFF; --surface-2:#F6F8F7;
+  --line:#D9E0DC; --line-strong:#C6D0CB;
+  /* 信号语义色 */
+  --signal:#D8402F; --signal-600:#C33425; --signal-soft:#FCEAE7;   /* 录制红 / 主操作 / 待处理 */
+  --monitor:#15805B; --monitor-soft:#E5F4ED;                        /* 监看绿 / 完成 */
+  --amber:#B77A15; --amber-soft:#FCF1DE;                            /* 琥珀 / 部分成功 / 警告 */
+  --info:#2C6E9C; --info-soft:#E7F0F7;                              /* 信息蓝 */
+  /* 字体 */
+  --font-sans:"Inter","PingFang SC","Microsoft YaHei","Source Han Sans SC",-apple-system,BlinkMacSystemFont,sans-serif;
+  --font-mono:"JetBrains Mono","SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  /* 字阶 */
+  --fs-xs:12px; --fs-sm:13px; --fs-md:14px; --fs-lg:16px; --fs-xl:20px; --fs-2xl:26px; --fs-3xl:34px;
+  /* 间距（4px 基准） */
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:20px; --sp-6:24px; --sp-8:32px; --sp-10:40px;
+  /* 圆角 / 阴影 / 尺寸 */
+  --r-sm:4px; --r-md:6px; --r-lg:10px;
+  --shadow:0 1px 2px rgba(21,28,33,.05),0 1px 8px rgba(21,28,33,.02);
+  --w-side:224px; --h-top:60px; --card-pad:20px;
+  --btn-h:34px; --btn-h-sm:28px; --btn-h-lg:40px; --input-h:34px; --row-h:48px;
+}
+
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  font-family:var(--font-sans);
+  font-size:var(--fs-md);
+  color:var(--ink-900);
+  background:#DDE3DF;
+  -webkit-font-smoothing:antialiased;
+  line-height:1.55;
+}
+button,input,select{font-family:inherit;font-size:inherit}
+a{color:inherit;text-decoration:none}
+:focus-visible{outline:2px solid var(--signal);outline-offset:2px;border-radius:2px}
+[hidden]{display:none !important}
+.mono{font-family:var(--font-mono);font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+
+/* ============================================================
+   舞台 / 工具条
+   ============================================================ */
+.stage{max-width:1500px;margin:0 auto;padding:22px 22px 60px}
+.stage-bar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px;flex-wrap:wrap}
+.stage-brand{display:flex;align-items:center;gap:10px;color:var(--ink-800)}
+.stage-brand .mark{
+  width:26px;height:26px;border-radius:var(--r-sm);background:var(--ink-850);
+  display:grid;place-items:center;color:#fff;position:relative;
+}
+.stage-brand .mark::after{content:"";position:absolute;top:4px;right:4px;width:5px;height:5px;border-radius:50%;background:var(--signal)}
+.stage-brand b{font-size:var(--fs-lg);font-weight:700;letter-spacing:-.01em}
+.stage-brand span{font-size:var(--fs-sm);color:var(--ink-500)}
+.stage-modes{display:flex;gap:4px;background:var(--surface);border:1px solid var(--line);padding:4px;border-radius:var(--r-md)}
+.stage-modes button{
+  border:0;background:transparent;color:var(--ink-500);padding:8px 16px;border-radius:var(--r-sm);
+  cursor:pointer;font-weight:600;font-size:var(--fs-sm);transition:background .18s,color .18s;
+}
+.stage-modes button.active{background:var(--ink-850);color:#fff}
+.stage-modes button:not(.active):hover{background:var(--surface-2);color:var(--ink-900)}
+
+/* ============================================================
+   应用窗口（预览模式）
+   ============================================================ */
+.os-window{
+  background:var(--surface);border:1px solid var(--line-strong);border-radius:12px;overflow:hidden;
+  box-shadow:0 20px 60px rgba(21,28,33,.14),0 2px 8px rgba(21,28,33,.06);
+}
+.os-titlebar{
+  height:38px;background:var(--ink-850);display:flex;align-items:center;gap:8px;padding:0 14px;color:var(--ink-300);
+}
+.os-dots{display:flex;gap:6px}
+.os-dots i{width:10px;height:10px;border-radius:50%;display:block}
+.os-dots i:nth-child(1){background:#D8402F}
+.os-dots i:nth-child(2){background:#C7831B}
+.os-dots i:nth-child(3){background:#15805B}
+.os-titlebar .t{font-size:var(--fs-xs);margin-left:10px;letter-spacing:.02em}
+
+.app{display:flex;height:min(760px,76vh);min-height:560px;background:var(--paper)}
+
+/* 侧栏 */
+.sidebar{
+  width:var(--w-side);flex:0 0 var(--w-side);background:var(--ink-850);color:var(--ink-300);
+  display:flex;flex-direction:column;padding:0 0 var(--sp-4);
+}
+.side-brand{
+  display:flex;align-items:center;gap:10px;height:var(--h-top);padding:0 20px;flex:0 0 auto;
+  border-bottom:1px solid rgba(255,255,255,.07);
+}
+.side-brand .cam{width:26px;height:26px;display:grid;place-items:center;color:var(--signal);flex:0 0 auto}
+.side-brand .cam svg{width:22px;height:22px}
+.side-brand .name{display:flex;flex-direction:column;line-height:1.2}
+.side-brand .name b{color:#fff;font-size:var(--fs-md);font-weight:700;letter-spacing:.01em}
+.side-brand .name small{font-size:10px;color:var(--ink-400);letter-spacing:.14em;margin-top:3px}
+.rec-dot{width:6px;height:6px;border-radius:50%;background:var(--signal);margin-left:auto;box-shadow:0 0 0 0 rgba(216,64,47,.5);animation:rec 2.4s ease-out infinite}
+@keyframes rec{0%{box-shadow:0 0 0 0 rgba(216,64,47,.5)}70%{box-shadow:0 0 0 6px rgba(216,64,47,0)}100%{box-shadow:0 0 0 0 rgba(216,64,47,0)}}
+
+.side-scroll{flex:1;overflow:auto;padding:var(--sp-4) 12px}
+.side-label{font-size:10px;letter-spacing:.16em;color:var(--ink-500);padding:0 10px;margin:4px 0 8px;text-transform:uppercase}
+.nav-item{
+  display:flex;align-items:center;gap:12px;width:100%;height:40px;padding:0 12px;margin-bottom:3px;
+  border:0;border-radius:var(--r-md);background:transparent;color:var(--ink-300);cursor:pointer;
+  font-size:var(--fs-md);font-weight:500;text-align:left;position:relative;transition:background .16s,color .16s;
+}
+.nav-item svg{width:18px;height:18px;flex:0 0 auto;opacity:.85}
+.nav-item:hover{background:rgba(255,255,255,.06);color:#fff}
+.nav-item.active{background:rgba(255,255,255,.1);color:#fff}
+.nav-item.active::before{content:"";position:absolute;left:-12px;top:8px;bottom:8px;width:3px;border-radius:0 3px 3px 0;background:var(--signal)}
+.nav-item.active svg{color:var(--signal);opacity:1}
+.nav-foot{border-top:1px solid rgba(255,255,255,.07);margin:0 12px;padding-top:var(--sp-3)}
+.nav-foot .nav-item{margin-bottom:0}
+
+/* 主区 */
+.app-main{flex:1;min-width:0;display:flex;flex-direction:column}
+.topbar{
+  height:var(--h-top);flex:0 0 auto;background:var(--surface);border-bottom:1px solid var(--line);
+  display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 var(--sp-6);
+}
+.topbar h2{font-size:var(--fs-lg);font-weight:700;margin:0;letter-spacing:-.01em}
+.topbar .crumb{font-size:var(--fs-xs);color:var(--ink-400);margin-top:1px}
+.topbar-right{display:flex;align-items:center;gap:10px}
+
+/* 标签 */
+.tag{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border-radius:var(--r-sm);font-size:var(--fs-xs);font-weight:600;white-space:nowrap}
+.tag .dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+.tag-preview{background:var(--signal-soft);color:var(--signal-600)}
+.tag-amber{background:var(--amber-soft);color:var(--amber)}
+.tag-red{background:var(--signal-soft);color:var(--signal-600)}
+.tag-green{background:var(--monitor-soft);color:var(--monitor)}
+.tag-info{background:var(--info-soft);color:var(--info)}
+.tag-neutral{background:var(--surface-2);color:var(--ink-500);border:1px solid var(--line)}
+
+/* 按钮 */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;height:var(--btn-h);padding:0 14px;
+  border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--surface);color:var(--ink-800);
+  font-size:var(--fs-sm);font-weight:600;cursor:pointer;white-space:nowrap;transition:background .16s,border-color .16s,transform .1s;
+}
+.btn svg{width:15px;height:15px}
+.btn:hover{background:var(--surface-2);border-color:var(--ink-400)}
+.btn:active{transform:translateY(1px)}
+.btn-primary{background:var(--signal);border-color:var(--signal);color:#fff}
+.btn-primary:hover{background:var(--signal-600);border-color:var(--signal-600)}
+.btn-ghost{border-color:transparent;background:transparent;color:var(--ink-500)}
+.btn-ghost:hover{background:var(--surface-2);color:var(--ink-900);border-color:transparent}
+.btn-danger{color:var(--signal);border-color:var(--signal-soft);background:var(--signal-soft)}
+.btn-danger:hover{background:var(--signal);color:#fff;border-color:var(--signal)}
+.btn-sm{height:var(--btn-h-sm);padding:0 10px;font-size:var(--fs-xs)}
+.btn-lg{height:var(--btn-h-lg);padding:0 20px;font-size:var(--fs-md)}
+.btn[disabled]{opacity:.45;cursor:not-allowed;transform:none}
+.link{color:var(--info);font-weight:600;font-size:var(--fs-sm);cursor:pointer}
+.link:hover{text-decoration:underline}
+
+/* 内容区 */
+.content{flex:1;overflow:auto;padding:var(--sp-6) var(--sp-8) var(--sp-10)}
+.wrap{max-width:1180px;margin:0 auto}
+.page{animation:fade .28s ease both}
+@keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+
+.page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:var(--sp-5)}
+.page-head h1{font-size:var(--fs-2xl);font-weight:700;letter-spacing:-.02em;margin:0;line-height:1.25}
+.page-head p{margin:5px 0 0;color:var(--ink-500);font-size:var(--fs-sm)}
+
+/* 面板 */
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-md);box-shadow:var(--shadow);position:relative;overflow:hidden}
+.panel-strip::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--line-strong)}
+.panel-strip.signal::before{background:var(--signal)}
+.panel-strip.monitor::before{background:var(--monitor)}
+.panel-strip.amber::before{background:var(--amber)}
+.panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px var(--card-pad);border-bottom:1px solid var(--line)}
+.panel-head h3{margin:0;font-size:var(--fs-md);font-weight:700;display:flex;align-items:center;gap:9px}
+.panel-head h3::before{content:"";width:3px;height:14px;border-radius:2px;background:var(--ink-800)}
+.panel-body{padding:var(--card-pad)}
+.stack{display:flex;flex-direction:column;gap:var(--sp-4)}
+
+/* 概览条 */
+.stat-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:var(--sp-4)}
+.stat{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-md);box-shadow:var(--shadow);padding:16px 18px;position:relative;overflow:hidden}
+.stat::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:var(--line-strong)}
+.stat.signal::before{background:var(--signal)}
+.stat.monitor::before{background:var(--monitor)}
+.stat.amber::before{background:var(--amber)}
+.stat .k{font-size:var(--fs-xs);color:var(--ink-500);font-weight:600;display:flex;align-items:center;justify-content:space-between}
+.stat .v{font-size:var(--fs-2xl);font-weight:700;letter-spacing:-.03em;margin-top:8px;line-height:1}
+.stat .v small{font-size:var(--fs-sm);font-weight:500;color:var(--ink-500);margin-left:4px;letter-spacing:0}
+.stat .sub{font-size:var(--fs-xs);color:var(--ink-400);margin-top:8px}
+
+/* 任务列表行 */
+.trow{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:14px;align-items:center;padding:14px var(--card-pad);border-bottom:1px solid var(--line)}
+.trow:last-child{border-bottom:0}
+.trow:hover{background:var(--surface-2)}
+.tmain{min-width:0}
+.tmain .tt{font-weight:600;font-size:var(--fs-md);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tmain .tt a{color:var(--ink-900)}
+.tmain .tt a:hover{color:var(--info)}
+.tmain .desc{font-size:var(--fs-sm);color:var(--ink-500);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tcode{font-size:var(--fs-sm);color:var(--ink-500)}
+.tcode b{color:var(--ink-800);font-weight:600}
+
+/* 空状态 */
+.empty{padding:44px 20px;text-align:center;color:var(--ink-400)}
+.empty svg{width:34px;height:34px;color:var(--ink-300);margin-bottom:10px}
+.empty b{display:block;color:var(--ink-500);font-size:var(--fs-md);font-weight:600}
+.empty span{font-size:var(--fs-sm)}
+
+/* 步骤 */
+.steps{display:flex;align-items:flex-start;padding:20px var(--card-pad);border-bottom:1px solid var(--line);gap:0}
+.step{display:flex;align-items:center;gap:10px;flex:1;position:relative;min-width:0}
+.step:not(:last-child)::after{content:"";position:absolute;left:34px;right:12px;top:13px;height:2px;background:var(--line)}
+.step.done:not(:last-child)::after{background:var(--ink-300)}
+.step .num{width:26px;height:26px;flex:0 0 26px;border-radius:50%;border:1.5px solid var(--line-strong);background:var(--surface);color:var(--ink-400);display:grid;place-items:center;font-size:var(--fs-xs);font-weight:700;font-family:var(--font-mono);z-index:1}
+.step.active .num{background:var(--signal);border-color:var(--signal);color:#fff}
+.step.done .num{background:var(--ink-800);border-color:var(--ink-800);color:#fff}
+.step .lab{min-width:0}
+.step .lab b{display:block;font-size:var(--fs-sm);font-weight:600;color:var(--ink-400);white-space:nowrap}
+.step.active .lab b,.step.done .lab b{color:var(--ink-900)}
+.step .lab small{font-size:var(--fs-xs);color:var(--ink-400);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
+
+/* 描述表 */
+.desc-grid{display:grid;grid-template-columns:repeat(2,1fr);border:1px solid var(--line);border-radius:var(--r-md);overflow:hidden}
+.desc-cell{display:flex;border-bottom:1px solid var(--line)}
+.desc-cell:nth-child(odd){border-right:1px solid var(--line)}
+.desc-cell:nth-last-child(-n+2){border-bottom:0}
+.desc-cell .dk{width:120px;flex:0 0 120px;background:var(--surface-2);padding:12px 14px;font-size:var(--fs-sm);color:var(--ink-500);font-weight:600}
+.desc-cell .dv{padding:12px 14px;font-size:var(--fs-sm);color:var(--ink-800)}
+
+/* 表格 */
+.table-wrap{overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:var(--fs-sm)}
+thead th{text-align:left;padding:11px var(--card-pad);background:var(--surface-2);color:var(--ink-500);font-weight:600;font-size:var(--fs-xs);letter-spacing:.02em;border-bottom:1px solid var(--line);white-space:nowrap}
+tbody td{padding:0 var(--card-pad);height:var(--row-h);border-bottom:1px solid var(--line);vertical-align:middle;color:var(--ink-800)}
+tbody tr:last-child td{border-bottom:0}
+tbody tr:hover td{background:var(--surface-2)}
+td .id{font-size:var(--fs-xs);color:var(--ink-400);margin-top:2px}
+.filters{display:flex;gap:10px;flex-wrap:wrap;padding:14px var(--card-pad);border-bottom:1px solid var(--line)}
+.select{height:var(--input-h);min-width:140px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--surface);padding:0 30px 0 12px;color:var(--ink-700);font-size:var(--fs-sm);appearance:none;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%235D6B74' stroke-width='2'><path d='M6 9l6 6 6-6'/></svg>");background-repeat:no-repeat;background-position:right 10px center;cursor:pointer}
+
+/* 进度 */
+.progress{height:8px;border-radius:6px;background:var(--paper-2);overflow:hidden}
+.progress i{display:block;height:100%;border-radius:6px;background:var(--monitor)}
+.progress.warn i{background:var(--amber)}
+.progress.red i{background:var(--signal)}
+.progress-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:9px;font-size:var(--fs-sm)}
+.progress-head b{font-size:var(--fs-xl);font-weight:700;letter-spacing:-.02em}
+.progress-head .mono{font-size:var(--fs-sm);color:var(--ink-500)}
+
+/* Alert */
+.alert{display:flex;gap:12px;padding:14px 16px;border-radius:var(--r-md);border:1px solid transparent;font-size:var(--fs-sm);position:relative}
+.alert .ai{width:18px;height:18px;flex:0 0 18px}
+.alert b{display:block;font-weight:700;margin-bottom:2px}
+.alert p{margin:0;color:var(--ink-500)}
+.alert.error{background:var(--signal-soft);border-color:#F2C9C3;color:var(--signal-600)}
+.alert.error .ai{color:var(--signal)}
+.alert.warn{background:var(--amber-soft);border-color:#EBD9B4;color:var(--amber)}
+.alert.info{background:var(--info-soft);border-color:#C7DDEB;color:var(--info)}
+
+/* 表单 */
+.form-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:18px 22px}
+.field label{display:block;font-size:var(--fs-sm);font-weight:600;margin-bottom:7px}
+.field .input{width:100%;height:var(--input-h);border:1px solid var(--line-strong);border-radius:var(--r-md);padding:0 12px;font-size:var(--fs-sm);color:var(--ink-800);background:var(--surface)}
+.field .hint{font-size:var(--fs-xs);color:var(--ink-400);margin-top:6px}
+.field input:focus,.select:focus{outline:none;border-color:var(--ink-700);box-shadow:0 0 0 3px rgba(51,65,74,.08)}
+
+/* 用量条 */
+.meter-row{display:flex;align-items:center;gap:14px}
+.meter-row .ml{width:96px;flex:0 0 96px;font-size:var(--fs-sm);color:var(--ink-500)}
+.meter-row .mb{flex:1}
+.meter-row .mv{width:110px;text-align:right;font-size:var(--fs-sm);color:var(--ink-700)}
+
+/* 提示气泡 */
+.toast{
+  position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);background:var(--ink-850);color:#fff;
+  padding:12px 18px;border-radius:var(--r-md);font-size:var(--fs-sm);box-shadow:0 12px 30px rgba(21,28,33,.25);
+  opacity:0;pointer-events:none;transition:opacity .22s,transform .22s;z-index:50;display:flex;align-items:center;gap:9px;
+}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.toast .dot{width:7px;height:7px;border-radius:50%;background:var(--signal)}
+
+/* ============================================================
+   设计规范模式
+   ============================================================ */
+.spec{background:var(--surface);border:1px solid var(--line-strong);border-radius:12px;box-shadow:0 20px 60px rgba(21,28,33,.1);overflow:hidden}
+.spec-hero{padding:40px 44px 34px;border-bottom:1px solid var(--line);background:linear-gradient(135deg,#F7F9F8 0%,#EEF2F0 100%);position:relative;overflow:hidden}
+.spec-hero::after{content:"";position:absolute;right:-40px;top:-60px;width:260px;height:260px;border-radius:50%;border:1px solid var(--line);box-shadow:0 0 0 30px rgba(217,224,220,.35),0 0 0 60px rgba(217,224,220,.2)}
+.spec-hero .eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:var(--fs-xs);font-weight:700;color:var(--signal);letter-spacing:.04em}
+.spec-hero .eyebrow .dot{width:7px;height:7px;border-radius:50%;background:var(--signal)}
+.spec-hero h1{font-size:var(--fs-3xl);font-weight:700;letter-spacing:-.035em;margin:14px 0 12px;line-height:1.15;position:relative;z-index:1}
+.spec-hero h1 em{font-style:normal;color:var(--ink-400)}
+.spec-hero p{max-width:620px;color:var(--ink-500);font-size:var(--fs-md);line-height:1.7;margin:0;position:relative;z-index:1}
+.spec-hero .meta{display:flex;gap:26px;margin-top:24px;flex-wrap:wrap;position:relative;z-index:1}
+.spec-hero .meta div{display:flex;flex-direction:column;gap:2px}
+.spec-hero .meta small{font-size:var(--fs-xs);color:var(--ink-400)}
+.spec-hero .meta b{font-size:var(--fs-sm);font-weight:600}
+
+.spec-body{padding:8px 44px 44px}
+.spec-sec{padding:32px 0;border-bottom:1px solid var(--line)}
+.spec-sec:last-child{border-bottom:0}
+.spec-sec h2{font-size:var(--fs-xl);font-weight:700;letter-spacing:-.02em;margin:0 0 6px;display:flex;align-items:center;gap:11px}
+.spec-sec h2 .bar{width:4px;height:20px;border-radius:2px;background:var(--signal)}
+.spec-sec .lead{color:var(--ink-500);font-size:var(--fs-sm);margin:0 0 22px;max-width:720px}
+
+.swatches{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+.swatch{border:1px solid var(--line);border-radius:var(--r-md);overflow:hidden}
+.swatch .chip{height:64px}
+.swatch .info{padding:10px 12px;background:var(--surface)}
+.swatch .info b{display:block;font-size:var(--fs-sm);font-weight:600}
+.swatch .info code{font-family:var(--font-mono);font-size:11px;color:var(--ink-500)}
+.swatch .info span{display:block;font-size:var(--fs-xs);color:var(--ink-400);margin-top:3px}
+
+.type-row{display:flex;align-items:baseline;gap:20px;padding:11px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.type-row:last-child{border-bottom:0}
+.type-row .lbl{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--ink-400);width:120px;flex:0 0 120px}
+.type-row .sample{flex:1;min-width:200px}
+.type-row .note{font-size:var(--fs-xs);color:var(--ink-400);width:190px}
+.mono-demo{background:var(--ink-850);color:#E6ECE9;border-radius:var(--r-md);padding:18px 22px;margin-top:20px;display:flex;align-items:center;gap:30px;flex-wrap:wrap}
+.mono-demo .tc{font-family:var(--font-mono);font-size:24px;letter-spacing:.02em;color:#fff}
+.mono-demo .tc small{font-size:var(--fs-xs);color:var(--ink-400);display:block;letter-spacing:.1em;margin-bottom:4px}
+.mono-demo .fi{font-family:var(--font-mono);font-size:var(--fs-sm);color:var(--monitor)}
+.mono-demo .fi small{font-size:var(--fs-xs);color:var(--ink-400);display:block;letter-spacing:.1em;margin-bottom:4px}
+
+.space-scale{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-bottom:18px}
+.space-item{display:flex;flex-direction:column;align-items:center;gap:6px}
+.space-item .box{background:var(--signal);opacity:.85;border-radius:2px}
+.space-item code{font-family:var(--font-mono);font-size:11px;color:var(--ink-500)}
+
+.size-table{width:auto;min-width:100%;border:1px solid var(--line);border-radius:var(--r-md);overflow:hidden}
+.size-table td,.size-table th{padding:10px 16px}
+.size-table th{background:var(--surface-2);font-size:var(--fs-xs);letter-spacing:.02em}
+.size-table td:first-child{font-weight:600}
+
+.comp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+.comp-card{border:1px solid var(--line);border-radius:var(--r-md);padding:18px}
+.comp-card h4{margin:0 0 14px;font-size:var(--fs-sm);font-weight:700}
+.comp-card .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+
+.check-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.check-item{border:1px solid var(--line);border-left:3px solid var(--monitor);border-radius:var(--r-md);padding:14px 16px;background:var(--surface)}
+.check-item.avoid{border-left-color:var(--signal)}
+.check-item b{font-size:var(--fs-sm);font-weight:700;display:block;margin-bottom:4px}
+.check-item p{margin:0;font-size:var(--fs-sm);color:var(--ink-500)}
+.check-item .lab{font-size:var(--fs-xs);font-weight:700;letter-spacing:.02em;color:var(--monitor);display:block;margin-bottom:6px}
+.check-item.avoid .lab{color:var(--signal)}
+
+.foot-note{font-size:var(--fs-xs);color:var(--ink-400);line-height:1.7;padding-top:18px}
+
+/* ============================================================
+   响应式
+   ============================================================ */
+@media(max-width:1080px){
+  .stat-grid{grid-template-columns:repeat(2,1fr)}
+  .content{padding:var(--sp-5) var(--sp-5) var(--sp-8)}
+}
+@media(max-width:860px){
+  .stage{padding:14px 12px 40px}
+  .app{flex-direction:column;height:auto;min-height:0}
+  .sidebar{width:100%;flex:0 0 auto;flex-direction:row;align-items:center;padding:0;overflow:auto}
+  .side-brand{height:52px;border-bottom:0;border-right:1px solid rgba(255,255,255,.07);padding:0 14px;flex:0 0 auto}
+  .side-brand .name small,.rec-dot{display:none}
+  .side-scroll{display:flex;gap:4px;padding:0 10px;align-items:center}
+  .side-label,.nav-foot{display:none}
+  .nav-item{width:auto;height:52px;padding:0 12px;margin:0;white-space:nowrap}
+  .nav-item.active::before{left:10px;right:10px;top:auto;bottom:0;height:3px;width:auto;border-radius:3px 3px 0 0}
+  .content{overflow:visible}
+  .spec-hero,.spec-body{padding-left:22px;padding-right:22px}
+  .check-grid{grid-template-columns:1fr}
+  .form-grid,.desc-grid{grid-template-columns:1fr}
+  .desc-cell:nth-child(odd){border-right:0}
+  .desc-cell:nth-last-child(-n+2){border-bottom:1px solid var(--line)}
+  .desc-cell:last-child{border-bottom:0}
+  .trow{grid-template-columns:1fr auto;row-gap:8px}
+  .tcode{display:none}
+}
+@media(max-width:560px){
+  .stat-grid{grid-template-columns:1fr}
+  .topbar{padding:0 16px}
+  .topbar .crumb{display:none}
+  .page-head h1{font-size:var(--fs-xl)}
+  .type-row .lbl,.type-row .note{width:100%;flex-basis:100%}
+  .steps{gap:0;padding:16px}
+  .step .lab small{display:none}
+  .step:not(:last-child)::after{left:28px;right:6px}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none !important;transition:none !important}
+}
+</style>
+</head>
+<body>
+
+<!-- SVG 图标库 -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-camera" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M16 10l6-3v10l-6-3z"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9 21v-6h6v6"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 16l9 5 9-5"/></symbol>
+    <symbol id="i-clipboard" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="17" rx="2"/><path d="M9 4V3h6v1"/><path d="M8 10h8M8 14h8M8 18h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1-2 2-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.6V21h-2.8v-.1a1.7 1.7 0 00-1.1-1.6 1.7 1.7 0 00-1.9.3l-.1.1-2-2 .1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.6-1H3v-2.8h.1a1.7 1.7 0 001.6-1.1 1.7 1.7 0 00-.3-1.9l-.1-.1 2-2 .1.1a1.7 1.7 0 001.9.3H9a1.7 1.7 0 001-1.6V3h2.8v.1a1.7 1.7 0 001 1.6 1.7 1.7 0 001.9-.3l.1-.1 2 2-.1.1a1.7 1.7 0 00-.3 1.9V9a1.7 1.7 0 001.6 1H21v2.8h-.1a1.7 1.7 0 00-1.5 1z"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 015 0c0 1.7-2.5 2-2.5 4"/><circle cx="12" cy="17" r=".6" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H5a2 2 0 00-2 2v12a2 2 0 002 2h4"/><path d="M15 8l4 4-4 4M19 12H9"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 10-2.3 6"/><path d="M20 4v7h-7"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l10 18H2z"/><path d="M12 9v5"/><circle cx="12" cy="17.3" r=".8" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><circle cx="12" cy="7.5" r=".8" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 10-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9z"/><path d="M10 21h4"/></symbol>
+  </defs>
+</svg>
+
+<div class="stage">
+
+  <!-- 模式切换工具条 -->
+  <div class="stage-bar">
+    <div class="stage-brand">
+      <span class="mark"><svg width="14" height="14"><use href="#i-camera"/></svg></span>
+      <div><b>短剧工坊</b> <span>· 界面设计稿 CUT ROOM v1</span></div>
+    </div>
+    <div class="stage-modes" role="tablist" aria-label="视图切换">
+      <button class="active" data-mode-btn="preview" role="tab" aria-selected="true">界面预览</button>
+      <button data-mode-btn="spec" role="tab" aria-selected="false">设计规范</button>
+    </div>
+  </div>
+
+  <!-- ============ 预览模式 ============ -->
+  <div class="mode-panel" data-mode="preview">
+  <div class="os-window">
+    <div class="os-titlebar">
+      <span class="os-dots"><i></i><i></i><i></i></span>
+      <span class="t">短剧制作工作台 — CUT ROOM 主题预览</span>
+    </div>
+
+    <div class="app">
+      <!-- 侧栏 -->
+      <aside class="sidebar" aria-label="主导航">
+        <div class="side-brand">
+          <span class="cam"><svg><use href="#i-camera"/></svg></span>
+          <span class="name"><b>短剧工坊</b><small>POST / WORKSPACE</small></span>
+          <span class="rec-dot" title="预览会话" aria-label="预览会话"></span>
+        </div>
+        <div class="side-scroll">
+          <div class="side-label">工作台</div>
+          <button class="nav-item active" data-nav="home"><svg><use href="#i-home"/></svg>首页</button>
+          <button class="nav-item" data-nav="production"><svg><use href="#i-layers"/></svg>制作中心</button>
+          <button class="nav-item" data-nav="tasks"><svg><use href="#i-clipboard"/></svg>任务中心</button>
+          <button class="nav-item" data-nav="settings"><svg><use href="#i-settings"/></svg>设置</button>
+        </div>
+        <div class="nav-foot">
+          <button class="nav-item" data-nav="account"><svg><use href="#i-help"/></svg>帮助与反馈</button>
+        </div>
+      </aside>
+
+      <!-- 主区 -->
+      <div class="app-main">
+        <header class="topbar">
+          <div>
+            <h2 id="topTitle">首页</h2>
+            <div class="crumb" id="topCrumb">工作台 / 首页</div>
+          </div>
+          <div class="topbar-right">
+            <a class="tag tag-preview"><span class="dot"></span>原型预览</a>
+            <button class="btn btn-sm" data-nav="account"><svg><use href="#i-lock"/></svg>授权与额度</button>
+            <button class="btn btn-sm btn-ghost" id="exitBtn"><svg><use href="#i-logout"/></svg>退出预览</button>
+          </div>
+        </header>
+
+        <main class="content">
+          <div class="wrap">
+
+            <!-- ===== 首页 ===== -->
+            <section class="page" data-page="home">
+              <div class="page-head">
+                <div><h1>首页</h1><p>今天有 3 个任务在队列，2 个需要你处理。</p></div>
+                <button class="btn btn-primary btn-lg" data-nav="production"><svg><use href="#i-play"/></svg>开始制作</button>
+              </div>
+
+              <div class="stack">
+                <div class="stat-grid">
+                  <div class="stat signal">
+                    <div class="k">授权状态 <span class="tag tag-preview" style="height:18px;padding:0 7px">预览</span></div>
+                    <div class="v">预览会话</div>
+                    <div class="sub">正式使用需完成卡密验证</div>
+                  </div>
+                  <div class="stat monitor">
+                    <div class="k">去字幕额度</div>
+                    <div class="v mono">120<small>分钟</small></div>
+                    <div class="sub">本月剩余，按实际处理时长计</div>
+                  </div>
+                  <div class="stat amber">
+                    <div class="k">AI 点数</div>
+                    <div class="v mono">360<small>点</small></div>
+                    <div class="sub">可用于剧名、海报与分镜分析</div>
+                  </div>
+                  <div class="stat">
+                    <div class="k">本机可用空间</div>
+                    <div class="v mono">68.4<small>GB</small></div>
+                    <div class="sub">成片与草稿输出目录</div>
+                  </div>
+                </div>
+
+                <div class="panel">
+                  <div class="panel-head"><h3>待处理任务</h3><a class="link" data-nav="tasks">查看全部</a></div>
+                  <div class="trow">
+                    <div class="tmain">
+                      <div class="tt"><a data-nav="tasks">重逢之后</a><span class="tag tag-neutral">批量转码</span><span class="tag tag-amber"><span class="dot"></span>部分成功</span></div>
+                      <div class="desc">3 集成片已校验，第 02 集保留原字幕</div>
+                    </div>
+                    <div class="tcode">时长 <b class="mono">00:42:18</b></div>
+                    <div class="progress amber" style="width:110px"><i style="width:100%"></i></div>
+                    <a class="btn btn-sm" data-nav="tasks">查看任务</a>
+                  </div>
+                  <div class="trow">
+                    <div class="tmain">
+                      <div class="tt"><a data-nav="tasks">远山来信</a><span class="tag tag-neutral">独立去字幕</span><span class="tag tag-red"><span class="dot"></span>待处理</span></div>
+                      <div class="desc">1 / 2 集已校验，第 02 集擦除失败</div>
+                    </div>
+                    <div class="tcode">时长 <b class="mono">01:18:30</b></div>
+                    <div class="progress red" style="width:110px"><i style="width:50%"></i></div>
+                    <a class="btn btn-sm" data-nav="tasks">查看任务</a>
+                  </div>
+                  <div class="trow">
+                    <div class="tmain">
+                      <div class="tt"><a data-nav="tasks">归途</a><span class="tag tag-neutral">剪映草稿</span><span class="tag tag-green"><span class="dot"></span>已完成</span></div>
+                      <div class="desc">2 集草稿已生成，可在剪映中打开检查</div>
+                    </div>
+                    <div class="tcode">时长 <b class="mono">00:56:04</b></div>
+                    <div class="progress" style="width:110px"><i style="width:100%"></i></div>
+                    <a class="btn btn-sm" data-nav="tasks">查看任务</a>
+                  </div>
+                </div>
+
+                <div class="panel">
+                  <div class="panel-head"><h3>服务公告</h3></div>
+                  <div class="empty" style="padding:28px">
+                    <svg><use href="#i-bell"/></svg>
+                    <b>暂无公告</b><span>有新通知会显示在这里</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- ===== 制作中心 ===== -->
+            <section class="page" data-page="production" hidden>
+              <div class="page-head">
+                <div><h1>批量转码</h1><p>按四步完成素材检查、参数配置、预检报价与提交。</p></div>
+                <span class="tag tag-neutral">原型流程 · 操作待接入</span>
+              </div>
+
+              <div class="panel">
+                <div class="steps">
+                  <div class="step active"><span class="num">1</span><span class="lab"><b>素材与顺序</b><small>目录与剧集顺序</small></span></div>
+                  <div class="step"><span class="num">2</span><span class="lab"><b>处理与材料</b><small>成片参数与材料</small></span></div>
+                  <div class="step"><span class="num">3</span><span class="lab"><b>预检与报价</b><small>检查与费用</small></span></div>
+                  <div class="step"><span class="num">4</span><span class="lab"><b>确认提交</b><small>复核并提交</small></span></div>
+                </div>
+                <div class="panel-body stack">
+                  <div class="row" style="display:flex;gap:10px;flex-wrap:wrap">
+                    <button class="btn" disabled>选择工作目录</button>
+                    <button class="btn" disabled><svg><use href="#i-refresh"/></svg>重新扫描</button>
+                    <button class="btn" disabled>生成 AI 剧名</button>
+                  </div>
+                  <div class="empty" style="border:1px dashed var(--line-strong);border-radius:var(--r-md)">
+                    <svg><use href="#i-folder"/></svg>
+                    <b>把剧集素材目录拖进来</b><span>或点击上方“选择工作目录”，我们会按顺序检查每一集</span>
+                  </div>
+                  <div class="desc-grid">
+                    <div class="desc-cell"><div class="dk">成片预设</div><div class="dv">时长、速度、画幅</div></div>
+                    <div class="desc-cell"><div class="dk">去字幕范围</div><div class="dv">按剧或分集设置</div></div>
+                    <div class="desc-cell"><div class="dk">可选材料</div><div class="dv">简介、海报、分镜分析、成本报表</div></div>
+                    <div class="desc-cell"><div class="dk">输出位置</div><div class="dv mono">/drama/out</div></div>
+                  </div>
+                  <div class="alert info"><svg class="ai"><use href="#i-info"/></svg><div><b>下一步</b><p>选择素材后即可生成预检报告与本次报价，再确认提交。</p></div></div>
+                </div>
+              </div>
+            </section>
+
+            <!-- ===== 任务中心 ===== -->
+            <section class="page" data-page="tasks" hidden>
+              <div class="page-head">
+                <div><h1>任务中心</h1><p>查看制作进度、处理异常并领取成果。</p></div>
+                <span class="tag tag-neutral">共 3 个任务</span>
+              </div>
+
+              <div class="stack">
+                <div class="panel">
+                  <div class="filters">
+                    <select class="select" aria-label="任务类型"><option>全部类型</option><option>批量转码</option><option>独立去字幕</option><option>剪映草稿</option></select>
+                    <select class="select" aria-label="任务状态"><option>全部状态</option><option>部分成功</option><option>待处理</option><option>已完成</option></select>
+                  </div>
+                  <div class="table-wrap">
+                    <table>
+                      <thead><tr><th>任务</th><th>类型</th><th>状态</th><th>处理概况</th><th>更新时间</th></tr></thead>
+                      <tbody>
+                        <tr>
+                          <td><a class="link">重逢之后</a><div class="id mono">DEMO-001</div></td>
+                          <td>批量转码</td>
+                          <td><span class="tag tag-amber"><span class="dot"></span>部分成功</span></td>
+                          <td>3 集成片已校验，第 02 集保留原字幕</td>
+                          <td class="mono" style="color:var(--ink-500)">09:42:18</td>
+                        </tr>
+                        <tr>
+                          <td><a class="link">远山来信</a><div class="id mono">DEMO-002</div></td>
+                          <td>独立去字幕</td>
+                          <td><span class="tag tag-red"><span class="dot"></span>待处理</span></td>
+                          <td>1 / 2 集已校验，第 02 集擦除失败</td>
+                          <td class="mono" style="color:var(--ink-500)">08:15:30</td>
+                        </tr>
+                        <tr>
+                          <td><a class="link">归途</a><div class="id mono">DEMO-003</div></td>
+                          <td>剪映草稿</td>
+                          <td><span class="tag tag-green"><span class="dot"></span>已完成</span></td>
+                          <td>2 集草稿已生成，可在剪映中打开检查</td>
+                          <td class="mono" style="color:var(--ink-500)">昨天</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div class="panel panel-strip amber">
+                  <div class="panel-head"><h3>任务详情 · 远山来信</h3><span class="tag tag-red"><span class="dot"></span>待处理</span></div>
+                  <div class="panel-body stack">
+                    <div>
+                      <div class="progress-head"><span>整体进度</span><span><b class="mono">50%</b> <span class="mono" style="color:var(--ink-400);font-size:var(--fs-xs)">01:18:30 / 02:36:00</span></span></div>
+                      <div class="progress red"><i style="width:50%"></i></div>
+                    </div>
+                    <div class="alert error"><svg class="ai"><use href="#i-alert"/></svg><div><b>第 02 集擦除失败，等待处理</b><p>可重试擦除，或保留原视频并标记该集已跳过去字幕。</p></div></div>
+                    <div style="display:flex;gap:10px;flex-wrap:wrap">
+                      <button class="btn" disabled>重试本集</button>
+                      <button class="btn" disabled>保留原视频</button>
+                      <button class="btn btn-ghost">反馈问题</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- ===== 设置 ===== -->
+            <section class="page" data-page="settings" hidden>
+              <div class="page-head">
+                <div><h1>设置</h1><p>配置素材路径、默认参数，以及缓存与更新。</p></div>
+              </div>
+              <div class="stack">
+                <div class="panel">
+                  <div class="panel-head"><h3>路径与转码默认参数</h3><span class="tag tag-neutral">本机保存</span></div>
+                  <div class="panel-body">
+                    <div class="form-grid">
+                      <div class="field"><label for="p1">素材工作目录</label><input class="input mono" id="p1" value="/drama/source" /><div class="hint">按顺序存放每部剧的分集文件</div></div>
+                      <div class="field"><label for="p2">成片输出目录</label><input class="input mono" id="p2" value="/drama/out" /><div class="hint">成片与剪映草稿写入这里</div></div>
+                      <div class="field"><label for="p3">成片预设</label><select class="select" id="p3" style="width:100%"><option>标准 · 16:9 · 原速</option><option>竖屏 · 9:16 · 1.2×</option></select></div>
+                      <div class="field"><label for="p4">并发出片数</label><input class="input mono" id="p4" value="2" /><div class="hint">数值越高占用资源越多</div></div>
+                    </div>
+                    <div style="margin-top:22px;display:flex;gap:10px"><button class="btn btn-primary">保存设置</button><button class="btn btn-ghost">恢复默认</button></div>
+                  </div>
+                </div>
+
+                <div class="panel">
+                  <div class="panel-head"><h3>缓存、版本与更新</h3></div>
+                  <div class="panel-body stack" style="gap:18px">
+                    <div class="desc-grid">
+                      <div class="desc-cell"><div class="dk">当前版本</div><div class="dv mono">0.1.0 · 原型</div></div>
+                      <div class="desc-cell"><div class="dk">缓存占用</div><div class="dv mono">1.24 GB</div></div>
+                    </div>
+                    <p style="margin:0;color:var(--ink-500);font-size:var(--fs-sm)">清理前会列出范围，正在使用及用于恢复任务的文件会保留。</p>
+                    <div style="display:flex;gap:10px"><button class="btn" disabled>检查更新</button><button class="btn btn-danger" disabled>清理缓存</button></div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- ===== 授权与额度 ===== -->
+            <section class="page" data-page="account" hidden>
+              <div class="page-head">
+                <div><h1>授权与额度</h1><p>查看设备授权、剩余额度与用量明细。</p></div>
+                <span class="tag tag-preview"><span class="dot"></span>预览会话</span>
+              </div>
+              <div class="stack">
+                <div class="panel">
+                  <div class="panel-head"><h3>授权与设备</h3></div>
+                  <div class="table-wrap">
+                    <table>
+                      <tbody>
+                        <tr><td style="width:160px;color:var(--ink-500)">授权状态</td><td><span class="tag tag-preview"><span class="dot"></span>预览会话</span></td></tr>
+                        <tr><td style="color:var(--ink-500)">卡密</td><td class="mono">•••• •••• DEMO</td></tr>
+                        <tr><td style="color:var(--ink-500)">设备编号</td><td class="mono">DEMO-DEVICE</td></tr>
+                        <tr><td style="color:var(--ink-500)">到期时间</td><td style="color:var(--ink-400)">—</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div class="panel-body" style="display:flex;gap:10px;flex-wrap:wrap;border-top:1px solid var(--line)">
+                    <button class="btn" disabled>验证授权</button><button class="btn" disabled>更换卡密</button><button class="btn btn-ghost" disabled>解绑设备</button>
+                  </div>
+                </div>
+
+                <div class="panel panel-strip monitor">
+                  <div class="panel-head"><h3>额度与用量</h3><span class="tag tag-neutral">本月</span></div>
+                  <div class="panel-body stack" style="gap:20px">
+                    <div class="meter-row"><span class="ml">去字幕</span><div class="mb"><div class="progress"><i style="width:38%"></i></div></div><span class="mv mono">120 / 192 分钟</span></div>
+                    <div class="meter-row"><span class="ml">AI 点数</span><div class="mb"><div class="progress warn"><i style="width:24%"></i></div></div><span class="mv mono">360 / 1500 点</span></div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+          </div>
+        </main>
+      </div>
+    </div>
+  </div>
+  </div>
+
+  <!-- ============ 设计规范模式 ============ -->
+  <div class="mode-panel" data-mode="spec" hidden>
+  <div class="spec">
+    <div class="spec-hero">
+      <span class="eyebrow"><span class="dot"></span>DESIGN SYSTEM · v1</span>
+      <h1>CUT ROOM <em>/ 剪辑间</em></h1>
+      <p>为长时间盯屏的短剧后期工位设计。视觉语言取自剪辑控制室本身：录制信号红、监看绿、警告琥珀、等宽时间码、监视器校准用的冷灰台面，以及调色台般的墨色机身。用带状态色条的细分面板取代通用卡片——让状态先于装饰被看见。</p>
+      <div class="meta">
+        <div><small>产品</small><b>短剧后期制作工作台</b></div>
+        <div><small>受众</small><b>剪辑师 / 后期操作员</b></div>
+        <div><small>首要任务</small><b>识别状态 · 监控进度 · 管理额度</b></div>
+        <div><small>基调</small><b>克制 · 耐用 · 语义优先</b></div>
+      </div>
+    </div>
+
+    <div class="spec-body">
+
+      <!-- 色彩 -->
+      <section class="spec-sec">
+        <h2><span class="bar"></span>配色</h2>
+        <p class="lead">中性色搭建工位，语义色只承载状态与主操作。信号红仅用于「主按钮 / 待处理 / 当前步骤」，监看绿代表完成，琥珀代表部分成功与警告——三者对应后期工作的真实语义，不参与装饰。</p>
+        <div class="swatches">
+          <div class="swatch"><div class="chip" style="background:#1B242B"></div><div class="info"><b>机身墨</b><code>#1B242B</code><span>侧栏 / 顶栏标题</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#ECF0EE;border-bottom:1px solid #D9E0DC"></div><div class="info"><b>工位台面</b><code>#ECF0EE</code><span>内容区背景</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#FFFFFF;border-bottom:1px solid #D9E0DC"></div><div class="info"><b>面板</b><code>#FFFFFF</code><span>卡片 / 表格表面</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#D8402F"></div><div class="info"><b>录制红</b><code>#D8402F</code><span>主操作 / 待处理 / 选中</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#15805B"></div><div class="info"><b>监看绿</b><code>#15805B</code><span>成功 / 完成 / 进度</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#B77A15"></div><div class="info"><b>琥珀</b><code>#B77A15</code><span>部分成功 / 警告</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#2C6E9C"></div><div class="info"><b>信息蓝</b><code>#2C6E9C</code><span>提示 / 链接</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#D9E0DC"></div><div class="info"><b>描边</b><code>#D9E0DC</code><span>1px 分隔，替代重阴影</span></div></div>
+        </div>
+      </section>
+
+      <!-- 字体 -->
+      <section class="spec-sec">
+        <h2><span class="bar"></span>字体与字阶</h2>
+        <p class="lead">两套字族：Inter / 中文系统黑体承担界面文字；JetBrains Mono 只用于时间码、任务 ID、时长与统计数字——这是影视后期需要逐位对齐的真实场景，而非装饰性滥用。</p>
+        <div class="type-row"><span class="lbl">34 / 700</span><span class="sample" style="font-size:34px;font-weight:700;letter-spacing:-.02em">页面主标题</span><span class="note">仅用于规范封面与关键数字</span></div>
+        <div class="type-row"><span class="lbl">26 / 700</span><span class="sample" style="font-size:26px;font-weight:700;letter-spacing:-.02em">首页</span><span class="note">页面 H1</span></div>
+        <div class="type-row"><span class="lbl">20 / 700</span><span class="sample" style="font-size:20px;font-weight:700">面板标题</span><span class="note">区块 H2</span></div>
+        <div class="type-row"><span class="lbl">16 / 600</span><span class="sample" style="font-size:16px;font-weight:600">开始制作 · 保存设置</span><span class="note">按钮 / 强调正文</span></div>
+        <div class="type-row"><span class="lbl">14 / 400</span><span class="sample" style="font-size:14px">查看制作进度、处理异常并领取成果。</span><span class="note">正文，行高 1.55</span></div>
+        <div class="type-row"><span class="lbl">13 / 600</span><span class="sample" style="font-size:13px;font-weight:600">待处理任务 · 原型预览</span><span class="note">标签 / 次级信息</span></div>
+        <div class="type-row"><span class="lbl">12 / 500</span><span class="sample" style="font-size:12px;color:var(--ink-500)">DEMO-001 · 本月剩余</span><span class="note">辅助文字，慎重使用</span></div>
+        <div class="mono-demo">
+          <div class="tc"><small>TIMECODE</small>01:23:45:12</div>
+          <div class="fi"><small>TASK ID</small>DEMO-001</div>
+          <div class="mono" style="font-size:var(--fs-sm);color:#fff"><small style="font-size:11px;color:var(--ink-400);display:block;letter-spacing:.1em;margin-bottom:4px">DURATION</small>00:42:18</div>
+        </div>
+      </section>
+
+      <!-- 间距与尺寸 -->
+      <section class="spec-sec">
+        <h2><span class="bar"></span>间距与尺寸</h2>
+        <p class="lead">4px 基准栅格。相比 antd 默认主题收紧了页面留白与表格行高，让一屏看到更多有效信息，同时保留足够的点击区域（按钮不小于 28px 高）。</p>
+        <div class="space-scale">
+          <div class="space-item"><div class="box" style="width:4px;height:4px"></div><code>4</code></div>
+          <div class="space-item"><div class="box" style="width:8px;height:8px"></div><code>8</code></div>
+          <div class="space-item"><div class="box" style="width:12px;height:12px"></div><code>12</code></div>
+          <div class="space-item"><div class="box" style="width:16px;height:16px"></div><code>16</code></div>
+          <div class="space-item"><div class="box" style="width:20px;height:20px"></div><code>20</code></div>
+          <div class="space-item"><div class="box" style="width:24px;height:24px"></div><code>24</code></div>
+          <div class="space-item"><div class="box" style="width:32px;height:32px"></div><code>32</code></div>
+          <div class="space-item"><div class="box" style="width:40px;height:40px"></div><code>40</code></div>
+        </div>
+        <table class="size-table">
+          <thead><tr><th>元素</th><th>尺寸</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td>侧栏宽度</td><td class="mono">224 px</td><td>原 212px，给图标与文字更舒适间距</td></tr>
+            <tr><td>顶栏高度</td><td class="mono">60 px</td><td>与品牌区对齐</td></tr>
+            <tr><td>内容区留白</td><td class="mono">24 / 32 px</td><td>上下 / 左右，最大宽 1180px</td></tr>
+            <tr><td>面板内边距</td><td class="mono">20 px</td><td>列表行保持 14px 垂直 breathing room</td></tr>
+            <tr><td>按钮高度</td><td class="mono">28 / 34 / 40 px</td><td>小 / 中 / 大</td></tr>
+            <tr><td>输入框高度</td><td class="mono">34 px</td><td>与中号按钮齐平</td></tr>
+            <tr><td>表格行高</td><td class="mono">48 px</td><td>比默认更紧凑，仍能轻松点中</td></tr>
+            <tr><td>圆角</td><td class="mono">4 / 6 / 10 px</td><td>控件 / 面板 / 窗口</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- 组件 -->
+      <section class="spec-sec">
+        <h2><span class="bar"></span>组件状态</h2>
+        <p class="lead">把状态做成可见的信息：面板顶部 3px 色条编码类别，标签用圆点 + 浅底 + 深色字，保证在浅色台面上依然清晰。</p>
+        <div class="comp-grid">
+          <div class="comp-card">
+            <h4>按钮</h4>
+            <div class="row">
+              <button class="btn btn-primary">开始制作</button>
+              <button class="btn">选择目录</button>
+              <button class="btn btn-ghost">反馈问题</button>
+              <button class="btn btn-danger">清理缓存</button>
+              <button class="btn" disabled>待接入</button>
+            </div>
+          </div>
+          <div class="comp-card">
+            <h4>状态标签</h4>
+            <div class="row">
+              <span class="tag tag-red"><span class="dot"></span>待处理</span>
+              <span class="tag tag-amber"><span class="dot"></span>部分成功</span>
+              <span class="tag tag-green"><span class="dot"></span>已完成</span>
+              <span class="tag tag-info"><span class="dot"></span>提示</span>
+              <span class="tag tag-neutral">批量转码</span>
+            </div>
+          </div>
+          <div class="comp-card">
+            <h4>进度</h4>
+            <div class="stack" style="gap:14px">
+              <div class="progress"><i style="width:100%"></i></div>
+              <div class="progress amber"><i style="width:70%"></i></div>
+              <div class="progress red"><i style="width:50%"></i></div>
+            </div>
+          </div>
+          <div class="comp-card">
+            <h4>提示</h4>
+            <div class="stack" style="gap:10px">
+              <div class="alert info" style="padding:10px 12px"><svg class="ai"><use href="#i-info"/></svg><div><b>信息</b><p>选择素材后生成预检报告</p></div></div>
+              <div class="alert error" style="padding:10px 12px"><svg class="ai"><use href="#i-alert"/></svg><div><b>擦除失败</b><p>可重试或保留原视频</p></div></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 自检 -->
+      <section class="spec-sec">
+        <h2><span class="bar"></span>对照 brief 的自检</h2>
+        <p class="lead">把计划逐条比对“任何项目都能套”的通用默认，确认每一处选择都来自这个产品的真实语境。</p>
+        <div class="check-grid">
+          <div class="check-item"><span class="lab">已选择</span><b>信号色承载状态语义</b><p>红/绿/琥珀对应待处理、完成、部分成功，取意于剪辑控制室，而非随意的强调色。</p></div>
+          <div class="check-item avoid"><span class="lab">已避开</span><b>暖奶油底 + 衬线大标题 + 陶土色</b><p>那是生成式页面最常见的组合，与后期工位无关，改用冷灰台面与系统黑体。</p></div>
+          <div class="check-item"><span class="lab">已选择</span><b>等宽字用于时间码与 ID</b><p>逐位对齐是影视时间码的真实需求，仅在数字场景出现，不做装饰性滥用。</p></div>
+          <div class="check-item avoid"><span class="lab">已避开</span><b>SaaS 圆角灰阴影卡片套件</b><p>改用 1px 描边 + 顶部状态色条，靠结构而非阴影建立层级。</p></div>
+          <div class="check-item"><span class="lab">已选择</span><b>紧凑栅格与 48px 行高</b><p>面向长时间批量作业，一屏承载更多有效信息，同时保住可点击面积。</p></div>
+          <div class="check-item avoid"><span class="lab">已避开</span><b>标题编号 / 全大写 eyebrow / 按钮加箭头</b><p>编号只出现在确为序列的四步向导中；标签保持句子大小写。</p></div>
+        </div>
+      </section>
+
+      <div class="foot-note">交付说明：本稿为可直接预览的静态设计原型。落地到项目时，将上述 Token 写入 antd-vue 的 ConfigProvider theme（colorPrimary、字号、控件高度、圆角）与 UnoCSS preset，并替换 layout.scss 中的间距常量即可。交互按钮在原型中为演示态。</div>
+
+    </div>
+  </div>
+  </div>
+
+</div>
+
+<div class="toast" id="toast"><span class="dot"></span><span id="toastText">已退出预览</span></div>
+
+<script>
+(function(){
+  var pages = {
+    home:        { title:'首页',     crumb:'工作台 / 首页' },
+    production:  { title:'批量转码', crumb:'工作台 / 制作中心 / 批量转码' },
+    tasks:       { title:'任务中心', crumb:'工作台 / 任务中心' },
+    settings:    { title:'设置',     crumb:'工作台 / 设置 / 路径与转码默认参数' },
+    account:     { title:'授权与额度', crumb:'工作台 / 授权与额度' }
+  };
+
+  function go(name){
+    if(!pages[name]) return;
+    document.querySelectorAll('[data-page]').forEach(function(el){
+      el.hidden = el.getAttribute('data-page') !== name;
+    });
+    document.querySelectorAll('.nav-item[data-nav]').forEach(function(el){
+      el.classList.toggle('active', el.getAttribute('data-nav') === name);
+    });
+    document.getElementById('topTitle').textContent = pages[name].title;
+    document.getElementById('topCrumb').textContent = pages[name].crumb;
+    document.querySelector('.content').scrollTop = 0;
+  }
+
+  document.addEventListener('click', function(e){
+    var nav = e.target.closest('[data-nav]');
+    if(nav){ go(nav.getAttribute('data-nav')); }
+  });
+
+  // 模式切换
+  var modeBtns = document.querySelectorAll('[data-mode-btn]');
+  var panels = document.querySelectorAll('.mode-panel');
+  modeBtns.forEach(function(btn){
+    btn.addEventListener('click', function(){
+      var m = btn.getAttribute('data-mode-btn');
+      modeBtns.forEach(function(b){ b.classList.toggle('active', b === btn); b.setAttribute('aria-selected', b === btn ? 'true':'false'); });
+      panels.forEach(function(p){ p.hidden = p.getAttribute('data-mode') !== m; });
+      window.scrollTo({ top:0, behavior:'smooth' });
+    });
+  });
+
+  // 退出预览提示
+  var toast = document.getElementById('toast');
+  var timer;
+  document.getElementById('exitBtn').addEventListener('click', function(){
+    document.getElementById('toastText').textContent = '已退出预览，返回激活页';
+    toast.classList.add('show');
+    clearTimeout(timer);
+    timer = setTimeout(function(){ toast.classList.remove('show'); }, 2600);
+  });
+})();
+</script>
+</body>
+</html>
