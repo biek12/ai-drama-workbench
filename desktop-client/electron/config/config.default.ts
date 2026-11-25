@@ -72,7 +72,7 @@ export default (): Partial<Config> => {
       },
       protocol: 'http://',
       host: '127.0.0.1',
-      port: 7071,
+      port: 8040,
       cors: { origin: '*' },
       body: {
         multipart: false,

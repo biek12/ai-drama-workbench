@@ -35,6 +35,8 @@ type Service struct {
 	connectionSecrets
 	providerHTTP  *http.Client
 	externalHTTP  *http.Client
+	arkHTTP       *http.Client
+	visualHTTP    *http.Client
 	billingHTTP   *http.Client
 	officialRates atomic.Pointer[officialTariffs]
 }
@@ -44,6 +46,8 @@ func New(db *gorm.DB, key [32]byte) *Service {
 		db: db.Session(&gorm.Session{Logger: logger.Discard}), key: key,
 		providerHTTP: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		externalHTTP: externalConnectionClient(),
+		arkHTTP:      fixedVolcClient(),
+		visualHTTP:   fixedVolcClient(),
 		billingHTTP:  fixedVolcClient(),
 	}
 	s.connectionSecrets = s.mac("managed-connections", "v1")
@@ -63,6 +67,9 @@ func (s *Service) Init(ctx context.Context, migrate bool) error {
 			&AIProvider{}, &AIJob{}, &AIAttempt{}, &AIPriceVersion{}, &AIQuote{}, &ReconciliationCase{}, &CloudAsset{}, &AssetStorageProfile{}, &AssetStorageDefault{},
 			&RedemptionBatch{}, &RedemptionCode{}, &SystemNotice{}, &ClientRelease{}, &SupportIssue{}, &SupportMessage{},
 		); err != nil {
+			return err
+		}
+		if err := backfillMaterialTaskReconciliation(s.db.WithContext(ctx)); err != nil {
 			return err
 		}
 	}
@@ -122,6 +129,7 @@ func (s *Service) Register(v1 *gin.RouterGroup) {
 	desktop.POST("/auth/challenges", s.challenge)
 	desktop.POST("/auth/activations", s.activate)
 	desktop.POST("/auth/sessions/refresh", s.refresh)
+	desktop.POST("/auth/sessions/recover", s.recoverSession)
 	desktop.POST("/auth/sessions/revoke", s.revokeSession)
 	desktop.POST("/auth/license-switches", s.switchCard)
 	desktop.GET("/license", s.currentCard)

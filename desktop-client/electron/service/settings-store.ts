@@ -10,6 +10,7 @@ import {
   imageEdgeLimit,
   imageLimit,
   transcodePresets,
+  videoProcessingModes,
 } from '../../shared/settings'
 import type { DirectoryField, Preferences, PreferenceSnapshot, ReportProfile, SettingsOperations } from '../../shared/settings'
 import { detectDraftDirectory } from './jianying-directory'
@@ -77,6 +78,14 @@ export function database(): DatabaseSync {
         drama_id TEXT PRIMARY KEY,
         revision INTEGER NOT NULL,
         value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS storyboard_canvas (
+        license_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        updated_at TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY (license_id, id)
       );
       CREATE TABLE IF NOT EXISTS production_run (
         id TEXT PRIMARY KEY,
@@ -214,6 +223,10 @@ export async function savePreferences(
   if (!values || !transcodePresets.some((preset) => preset.value === values.preset)) {
     throw new SettingsError('请选择有效的转码预设')
   }
+  if (!videoProcessingModes.some(({ value }) => value === values.videoDecoding) ||
+      !videoProcessingModes.some(({ value }) => value === values.videoEncoding)) {
+    throw new SettingsError('请选择有效的视频解码和编码方式')
+  }
   if (!Number.isInteger(values.concurrency) || values.concurrency < 1 || values.concurrency > 16) {
     throw new SettingsError('处理并发须为 1 至 16 之间的整数')
   }
@@ -232,6 +245,8 @@ export async function savePreferences(
     outputDir: await saveDirectory('outputDir'),
     draftDir: await saveDirectory('draftDir'),
     preset: values.preset,
+    videoDecoding: values.videoDecoding,
+    videoEncoding: values.videoEncoding,
     concurrency: values.concurrency,
     episodeSeconds: values.episodeSeconds,
     ultra: false,

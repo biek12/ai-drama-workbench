@@ -243,12 +243,13 @@ func (s *Service) changeRelease(c *gin.Context) {
 	}
 	adminMutation(s, c, "release", func(tx *gorm.DB, actor string, input payload) (ClientRelease, error) {
 		var item ClientRelease
+		creating := c.Param("id") == ""
 		reason := strings.TrimSpace(input.Reason)
-		if !validReason(reason) {
+		if (!creating || reason != "") && !validReason(reason) {
 			return item, bad("请填写发布操作原因")
 		}
 		action := input.Action
-		if c.Param("id") == "" {
+		if creating {
 			m := input.Manifest
 			if !releaseTarget(m.Platform, m.Arch, m.Channel) || !semverPattern.MatchString(m.Version) || !semverPattern.MatchString(m.MinVersion) ||
 				compareVersion(m.MinVersion, m.Version) > 0 || !releaseFile.MatchString(m.Artifact) || !validSHA(m.SHA256) ||

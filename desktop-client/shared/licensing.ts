@@ -130,6 +130,7 @@ export interface CloudIssueDetails extends CloudIssue {
 export interface LicenseOperations {
   'controller/auth/deviceInfo': [undefined, string]
   'controller/auth/status': [undefined, Authorization | null]
+  'controller/auth/recover': [undefined, Authorization | null]
   'controller/auth/activate': [{ license_key: string }, Authorization]
   'controller/auth/switchLicense': [{ new_license_key: string }, Authorization]
   'controller/auth/logout': [undefined, null]

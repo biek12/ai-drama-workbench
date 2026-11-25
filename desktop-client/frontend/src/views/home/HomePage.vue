@@ -91,9 +91,9 @@ const pendingTasks = demoTasks.filter((task) => task.status !== '已完成')
 
 <template>
   <PageHeading title="首页" :description="preview.active ? `共 ${demoTasks.length} 个任务，${pendingTasks.length} 个待关注。` : undefined">
-    <RouteButton v-if="preview.active || auth.active" :to="{ name: RouteName.transcode }" type="primary" size="large">
+    <RouteButton v-if="preview.active || auth.active" :to="{ name: RouteName.scriptFactory }" type="primary" size="large">
       <template #icon><CaretRightOutlined /></template>
-      开始制作
+      开始重制
     </RouteButton>
   </PageHeading>
 

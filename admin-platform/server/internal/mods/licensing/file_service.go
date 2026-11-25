@@ -10,8 +10,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/s3"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -19,9 +17,19 @@ import (
 // fileService centralizes registration, transfer grants and integrity checks.
 // Callers authorize the action and scope the file query before requesting a transfer.
 type fileService struct {
-	legacy  *privateAssets
-	http    *http.Client
-	secrets connectionSecrets
+	legacy       *privateAssets
+	local        *localAssets
+	localDefault bool
+	http         *http.Client
+	secrets      connectionSecrets
+}
+
+type assetStore interface {
+	upload(context.Context, CloudAsset) (gin.H, error)
+	download(context.Context, CloudAsset, time.Duration) (string, error)
+	verify(ctx context.Context, key, version, sha string, size int64) (string, bool, error)
+	read(ctx context.Context, key, version string) (io.ReadCloser, error)
+	write(context.Context, CloudAsset, io.Reader) error
 }
 
 func (f *fileService) register(tx *gorm.DB, file CloudAsset) (CloudAsset, error) {
@@ -30,6 +38,9 @@ func (f *fileService) register(tx *gorm.DB, file CloudAsset) (CloudAsset, error)
 		return file, err
 	}
 	file.ID, file.StorageProfileID = newID(), profileID
+	if f.localDefault {
+		file.StorageBackend = localAssetBackend
+	}
 	if file.State == "" {
 		file.State = "pending"
 		file.ExpiresAt = time.Now().UTC().Add(time.Hour)
@@ -74,7 +85,7 @@ func (f *fileService) uploadGrant(tx *gorm.DB, ctx context.Context, file CloudAs
 	if file.State != "pending" || !time.Now().Before(file.ExpiresAt) {
 		return nil, errConflict
 	}
-	store, err := f.storageFor(tx, file.StorageProfileID)
+	store, err := f.storageFor(tx, file)
 	if err != nil {
 		return nil, err
 	}
@@ -85,26 +96,26 @@ func (f *fileService) signedRead(tx *gorm.DB, ctx context.Context, file CloudAss
 	if file.State != "ready" || file.StorageVersion == "" {
 		return "", errNotFound
 	}
-	store, err := f.storageFor(tx, file.StorageProfileID)
+	store, err := f.storageFor(tx, file)
 	if err != nil {
 		return "", err
 	}
-	link, err := store.download(ctx, file.storageKey(), file.StorageVersion, ttl, file.Name)
+	link, err := store.download(ctx, file, ttl)
 	if err != nil {
 		return "", errAssetStorage
 	}
 	return link, nil
 }
 
-func (f *fileService) resultStorage(tx *gorm.DB, id *string, taskID string) (*privateAssets, error) {
+func (f *fileService) resultStorage(tx *gorm.DB, id *string, taskID string) (assetStore, error) {
 	if id == nil {
-		return f.storageFor(tx, nil)
+		return f.storageFor(tx, CloudAsset{})
 	}
 	file, err := f.get(tx.Where("task_id = ? AND purpose = ?", taskID, "ai_result"), *id)
 	if err != nil {
 		return nil, err
 	}
-	return f.storageFor(tx, file.StorageProfileID)
+	return f.storageFor(tx, file)
 }
 
 func (f *fileService) releaseFile(tx *gorm.DB, id, sha string, size int64) (CloudAsset, error) {
@@ -127,21 +138,18 @@ func (f *fileService) verifyReleaseObject(tx *gorm.DB, ctx context.Context, id, 
 	if err != nil {
 		return err
 	}
-	store, err := f.storageFor(tx, file.StorageProfileID)
+	store, err := f.storageFor(tx, file)
 	if err != nil {
 		return err
 	}
-	key, version := file.storageKey(), file.StorageVersion
-	if version == "" {
+	if file.StorageVersion == "" {
 		return errAssetStorage
 	}
-	result, err := store.client.HeadObjectWithContext(ctx, &s3.HeadObjectInput{
-		Bucket: &store.bucket, Key: &key, VersionId: &version, ChecksumMode: aws.String(s3.ChecksumModeEnabled),
-	})
+	_, matches, err := store.verify(ctx, file.storageKey(), file.StorageVersion, sha, size)
 	if err != nil {
 		return errAssetStorage
 	}
-	if result.ChecksumSHA256 == nil || *result.ChecksumSHA256 != checksumHeader(sha) || result.ContentLength == nil || *result.ContentLength != size {
+	if !matches {
 		return bad("安装包存储对象与签名清单不一致")
 	}
 	return nil
@@ -152,7 +160,7 @@ func (f *fileService) verifyResult(tx *gorm.DB, ctx context.Context, id *string,
 	if err != nil {
 		return "", false, err
 	}
-	return store.verify(ctx, outputObject(attemptID, ref), sha, size)
+	return store.verify(ctx, outputObject(attemptID, ref), "", sha, size)
 }
 
 func (f *fileService) resultUploadGrant(tx *gorm.DB, ctx context.Context, id *string, taskID, attemptID, ref, sha string, size int64) (gin.H, error) {
@@ -185,6 +193,14 @@ func (f *fileService) cancelResult(tx *gorm.DB, id *string) error {
 }
 
 func (f *fileService) health(tx *gorm.DB, ctx context.Context) (string, string) {
+	if f.localDefault {
+		root, err := os.OpenRoot(f.local.dir)
+		if err != nil {
+			return "unavailable", "本地文件存储"
+		}
+		root.Close()
+		return "healthy", "本地文件存储"
+	}
 	id, err := f.defaultStorage(tx)
 	if err == errAssetStorage {
 		return "not_configured", ""
@@ -192,7 +208,7 @@ func (f *fileService) health(tx *gorm.DB, ctx context.Context) (string, string) 
 	if err != nil {
 		return "unavailable", ""
 	}
-	store, err := f.storageFor(tx, id)
+	store, err := f.s3Storage(tx, id)
 	if err != nil {
 		return "unavailable", ""
 	}
@@ -200,7 +216,7 @@ func (f *fileService) health(tx *gorm.DB, ctx context.Context) (string, string) 
 	if store.profile != nil {
 		name = store.profile.Name
 	}
-	if _, err := store.client.HeadBucketWithContext(ctx, &s3.HeadBucketInput{Bucket: &store.bucket}); err != nil {
+	if err := store.check(ctx); err != nil {
 		return "unavailable", name
 	}
 	return "healthy", name

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 type subtitleCue struct {
@@ -71,13 +72,16 @@ func nativeJSONRequest(ctx context.Context, method string, endpoint *url.URL, pa
 	return request, err
 }
 
-func nativeHTTP(client *http.Client, request *http.Request, response any) (int, http.Header, string) {
+func nativeHTTP(client *http.Client, request *http.Request, response, failure any) (int, http.Header, string) {
 	reply, err := client.Do(request)
 	if err != nil {
 		return 0, nil, "provider_unreachable"
 	}
 	defer reply.Body.Close()
 	if reply.StatusCode != http.StatusOK {
+		if failure != nil {
+			_ = json.NewDecoder(io.LimitReader(reply.Body, 16<<10)).Decode(failure)
+		}
 		return reply.StatusCode, reply.Header, "provider_http_error"
 	}
 	if response != nil {
@@ -150,7 +154,7 @@ func (s *Service) mediaKit(ctx context.Context, endpoint *url.URL, key string, c
 			Type string `json:"type"`
 		} `json:"error"`
 	}
-	status, _, diagnostic := nativeHTTP(s.externalHTTP, request, &response)
+	status, _, diagnostic := nativeHTTP(s.externalHTTP, request, &response, nil)
 	if submit && (rejectedSubmit(status) || !response.Success && response.Error.Type == "BadRequest") {
 		result.State = "failed"
 		return result, ""
@@ -232,7 +236,7 @@ func (s *Service) doubaoASR(ctx context.Context, endpoint *url.URL, key string, 
 	if submit {
 		target = nil
 	}
-	status, headers, diagnostic := nativeHTTP(s.externalHTTP, request, target)
+	status, headers, diagnostic := nativeHTTP(s.externalHTTP, request, target, nil)
 	code := headers.Get("X-Api-Status-Code")
 	result.DurationMS = response.AudioInfo.Duration
 	if submit && rejectedSubmit(status) {
@@ -334,7 +338,7 @@ func (s *Service) fileTransASR(ctx context.Context, endpoint *url.URL, credentia
 			} `json:"Sentences"`
 		} `json:"Result"`
 	}
-	status, _, diagnostic := nativeHTTP(s.externalHTTP, request, &response)
+	status, _, diagnostic := nativeHTTP(s.externalHTTP, request, &response, nil)
 	if submit && rejectedSubmit(status) {
 		result.State = "failed"
 		return result, ""
@@ -373,6 +377,12 @@ func (s *Service) fileTransASR(ctx context.Context, endpoint *url.URL, credentia
 
 func (s *Service) stageNativeArtifact(ctx context.Context, claim claimedAttempt, result nativeResult) (providerReply, string) {
 	reply := result.providerReply
+	storageFailure := func(operation string, err error) (providerReply, string) {
+		zap.L().Warn("AI result storage failed", zap.String("job_id", claim.job.ID),
+			zap.String("attempt_id", claim.attempt.ID), zap.String("operation", operation),
+			zap.String("error_type", fmt.Sprintf("%T", err)))
+		return reply, "output_storage_unavailable"
+	}
 	var source io.Reader = bytes.NewReader(result.subtitle)
 	if claim.job.Capability == "erase" {
 		u, err := url.Parse(result.videoURL)
@@ -417,50 +427,39 @@ func (s *Service) stageNativeArtifact(ctx context.Context, claim claimedAttempt,
 		}
 		reply.ArtifactRef = "captions-srt"
 	}
-	file, err := os.CreateTemp("", "workbench-ai-result-*")
-	if err != nil {
-		return reply, "output_storage_unavailable"
-	}
-	defer os.Remove(file.Name())
-	defer file.Close()
 	digest := sha256.New()
-	size, err := io.Copy(io.MultiWriter(file, digest), io.LimitReader(source, (2<<30)+1))
+	var destination io.Writer = digest
+	artifact, seekable := source.(io.ReadSeeker)
+	if !seekable {
+		file, err := os.CreateTemp("", "workbench-ai-result-*")
+		if err != nil {
+			return storageFailure("create_temporary_file", err)
+		}
+		defer os.Remove(file.Name())
+		defer file.Close()
+		artifact = file
+		destination = io.MultiWriter(file, digest)
+	}
+	size, err := io.Copy(destination, io.LimitReader(source, (2<<30)+1))
 	if err != nil || size <= 0 || size > 2<<30 {
 		return reply, "artifact_transfer_failed"
 	}
 	reply.SizeBytes, reply.SHA256 = size, hex.EncodeToString(digest.Sum(nil))
 	store, err := s.files.resultStorage(s.db.WithContext(ctx), claim.job.ResultFileID, claim.job.TaskID)
 	if err != nil {
-		return reply, "output_storage_unavailable"
+		return storageFailure("resolve_backend", err)
 	}
 	key := outputObject(claim.attempt.ID, reply.ArtifactRef)
-	_, matches, _ := store.verify(ctx, key, reply.SHA256, size)
+	_, matches, _ := store.verify(ctx, key, "", reply.SHA256, size)
 	if matches {
 		return reply, ""
 	}
-	grant, err := store.upload(ctx, CloudAsset{ObjectKey: key, ContentType: "application/octet-stream", SHA256: reply.SHA256,
-		SizeBytes: size, ExpiresAt: time.Now().UTC().Add(5 * time.Minute)})
-	if err != nil {
-		return reply, "output_storage_unavailable"
+	if _, err = artifact.Seek(0, io.SeekStart); err != nil {
+		return storageFailure("rewind_artifact", err)
 	}
-	if _, err = file.Seek(0, io.SeekStart); err != nil {
-		return reply, "output_storage_unavailable"
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPut, grant["url"].(string), file)
-	if err != nil {
-		return reply, "output_storage_unavailable"
-	}
-	request.Header, request.ContentLength = grant["headers"].(http.Header), size
-	client := *store.client.Config.HTTPClient
-	client.Timeout = 2 * time.Minute
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	response, err := client.Do(request)
-	if err != nil {
-		return reply, "output_storage_unavailable"
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return reply, "output_storage_unavailable"
+	if err := store.write(ctx, CloudAsset{ObjectKey: key, ContentType: "application/octet-stream", SHA256: reply.SHA256,
+		SizeBytes: size, ExpiresAt: time.Now().UTC().Add(5 * time.Minute)}, artifact); err != nil {
+		return storageFailure("write_artifact", err)
 	}
 	return reply, ""
 }

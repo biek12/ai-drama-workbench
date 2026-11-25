@@ -17,6 +17,8 @@ $env:GINADMIN_ROOT_PHONE = '13800138000'
 $env:GINADMIN_AUTH_KEY = .\ginadmin.exe generate-key
 $env:GINADMIN_ROOT_PASSWORD_HASH = .\ginadmin.exe hash-password
 
+# 本地文件存储，无需配置 OSS
+$env:GINADMIN_ASSET_STORAGE = 'local'
 .\ginadmin.exe start
 ```
 
@@ -69,6 +71,10 @@ npm run dev
 在「文件列表」可查询素材、AI 产物或管理员上传的文件。上传和签发下载链接分别分配权限，操作写入审计。管理员浏览器单次直传上限为 2 GiB，存储 CORS 需允许管理端源使用 `PUT` 及上传授权所列请求头。私有文件下载链接有效期为 5 分钟。为 `production/input/`、`production/result/` 和 `production/probe/` 配置符合保留要求的存储桶生命周期。
 
 管理端、桌面端与 AI 调度共用 Go 的 `fileService`。文件服务负责登记、选择默认存储、签发短期传输授权和确认对象版本。业务模块负责权限校验和状态流转，AI 作业通过文件编号关联产物。
+
+本地测试可设置 `GINADMIN_ASSET_STORAGE=local`。新文件写入 `server/data/local-assets`，可通过 `GINADMIN_LOCAL_ASSET_DIR` 自定义目录。已登记的 OSS 文件和 AI 作业继续使用原存储。切回 OSS 后，如需继续读取本地历史文件，将 `GINADMIN_LOCAL_ASSET_DIR` 指向原目录。
+
+本地模式通过 API 签发单文件的限时上传和下载链接。链接只允许签发时指定的操作，持有者可在有效期内使用。上传时验证声明的大小和 SHA-256。默认使用服务的回环监听地址生成链接。反向代理或云端供应商需要访问文件时，通过 `GINADMIN_LOCAL_ASSET_BASE_URL` 配置调用方可访问的 HTTPS 源，并转发 `/api/v1/file-transfer`。存储目录应位于 Web 静态目录之外。
 
 ### AI 标准能力、定价与供应商
 
@@ -165,6 +171,8 @@ $env:GINADMIN_ORIGIN = 'http://127.0.0.1:8040'
 ```powershell
 .\Start-RemoteLocal.ps1
 ```
+
+此启动脚本默认启用本地文件存储。需要使用 OSS 时，可传入 `-AssetStorage oss` 或设置 `GINADMIN_ASSET_STORAGE=oss`。
 
 本机首次登录可用以下命令读取已生成的管理员手机号和初始密码，然后在 [本地管理平台](http://127.0.0.1:8040) 完成 Google Authenticator 绑定。
 

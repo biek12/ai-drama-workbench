@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"io"
 	"mime"
 	"net/http"
 	"os"
@@ -28,6 +29,7 @@ type CloudAsset struct {
 	SizeBytes        int64     `json:"size_bytes"`
 	SHA256           string    `gorm:"size:64" json:"sha256"`
 	StorageVersion   string    `json:"-"`
+	StorageBackend   string    `gorm:"size:16" json:"storage_backend,omitempty"`
 	StorageProfileID *string   `gorm:"type:uuid;index" json:"storage_profile_id,omitempty"`
 	ObjectKey        string    `gorm:"size:250" json:"-"`
 	State            string    `gorm:"size:16;index" json:"state"`
@@ -62,34 +64,78 @@ func checksumHeader(sha string) string {
 	return base64.StdEncoding.EncodeToString(digest)
 }
 
-func (a *privateAssets) verify(ctx context.Context, key, sha string, size int64) (string, bool, error) {
+func (a *privateAssets) verify(ctx context.Context, key, version, sha string, size int64) (string, bool, error) {
 	if a == nil {
 		return "", false, errAssetStorage
 	}
-	result, err := a.client.HeadObjectWithContext(ctx, &s3.HeadObjectInput{
+	input := &s3.HeadObjectInput{
 		Bucket: &a.bucket, Key: &key, ChecksumMode: aws.String(s3.ChecksumModeEnabled),
-	})
+	}
+	if version != "" {
+		input.VersionId = &version
+	}
+	result, err := a.client.HeadObjectWithContext(ctx, input)
 	if err != nil {
 		return "", false, err
 	}
-	version := aws.StringValue(result.VersionId)
+	if version == "" {
+		version = aws.StringValue(result.VersionId)
+	}
 	if version == "" || version == "null" {
 		return "", false, errAssetStorage
 	}
-	return version, aws.Int64Value(result.ContentLength) == size && aws.StringValue(result.ChecksumSHA256) == checksumHeader(sha), nil
+	return version, result.ContentLength != nil && result.ChecksumSHA256 != nil &&
+		*result.ContentLength == size && *result.ChecksumSHA256 == checksumHeader(sha), nil
 }
 
-func (a *privateAssets) download(ctx context.Context, key, version string, ttl time.Duration, attachment string) (string, error) {
-	if a == nil || version == "" {
+func (a *privateAssets) download(ctx context.Context, file CloudAsset, ttl time.Duration) (string, error) {
+	if a == nil || file.StorageVersion == "" {
 		return "", errAssetStorage
 	}
-	input := &s3.GetObjectInput{Bucket: &a.bucket, Key: &key, VersionId: &version}
-	if attachment != "" {
-		input.ResponseContentDisposition = aws.String(mime.FormatMediaType("attachment", map[string]string{"filename": attachment}))
+	input := &s3.GetObjectInput{Bucket: &a.bucket, Key: aws.String(file.storageKey()), VersionId: &file.StorageVersion}
+	if file.Name != "" {
+		input.ResponseContentDisposition = aws.String(mime.FormatMediaType("attachment", map[string]string{"filename": file.Name}))
 	}
 	request, _ := a.client.GetObjectRequest(input)
 	request.SetContext(ctx)
 	return request.Presign(ttl)
+}
+
+func (a *privateAssets) check(ctx context.Context) error {
+	_, err := a.client.HeadBucketWithContext(ctx, &s3.HeadBucketInput{Bucket: &a.bucket})
+	return err
+}
+
+func (a *privateAssets) read(ctx context.Context, key, version string) (io.ReadCloser, error) {
+	object, err := a.client.GetObjectWithContext(ctx, &s3.GetObjectInput{Bucket: &a.bucket, Key: &key, VersionId: &version})
+	if err != nil {
+		return nil, err
+	}
+	return object.Body, nil
+}
+
+func (a *privateAssets) write(ctx context.Context, file CloudAsset, source io.Reader) error {
+	grant, err := a.upload(ctx, file)
+	if err != nil {
+		return err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPut, grant["url"].(string), source)
+	if err != nil {
+		return err
+	}
+	request.Header, request.ContentLength = grant["headers"].(http.Header), file.SizeBytes
+	client := *a.client.Config.HTTPClient
+	client.Timeout = 2 * time.Minute
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return errAssetStorage
+	}
+	return nil
 }
 
 func inputObject(id string) string { return "production/input/" + id }
@@ -255,11 +301,11 @@ func (s *Service) cancelUpload(c *gin.Context) {
 }
 
 func (f *fileService) finishFileUpload(tx *gorm.DB, ctx context.Context, item *CloudAsset) error {
-	store, err := f.storageFor(tx, item.StorageProfileID)
+	store, err := f.storageFor(tx, *item)
 	if err != nil {
 		return err
 	}
-	version, verified, err := store.verify(ctx, item.storageKey(), item.SHA256, item.SizeBytes)
+	version, verified, err := store.verify(ctx, item.storageKey(), "", item.SHA256, item.SizeBytes)
 	if err != nil {
 		return errAssetStorage
 	}

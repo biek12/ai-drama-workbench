@@ -1,4 +1,5 @@
 import type { OutputEpisodeSelection } from './production'
+import type { StoryboardWorkflowOperations } from './storyboard-workflow'
 
 export const materialLabels = {
   cost: '成本图',
@@ -145,7 +146,7 @@ export interface MaterialRun {
   shot?: OutputEpisodeSelection & { index: number; duration: number; aspectRatio: string }
 }
 
-export interface MaterialOperations {
+export interface MaterialOperations extends StoryboardWorkflowOperations {
   'controller/materials/inspect': [{ dramaId: string }, MaterialContext]
   'controller/materials/previewPoster': [{ dramaId: string; versionId?: string }, MaterialPoster | null]
   'controller/materials/overviewVersions': [{ dramaId: string; kind: OverviewVersionKind }, OverviewVersions]
@@ -156,6 +157,7 @@ export interface MaterialOperations {
   'controller/materials/openDramaDirectory': [{ dramaId: string }, true]
   'controller/materials/list': [{ dramaId: string; scope?: 'storyboard' }, MaterialRun[]]
   'controller/materials/start': [MaterialRequest, MaterialRun]
+  'controller/materials/startRemakeTitle': [{ id: string; originalTitle: string }, MaterialRun]
   'controller/materials/check': [{ id: string }, MaterialRun]
   'controller/materials/open': [{ id: string }, true]
   'controller/materials/revealQualification': [{ dramaId: string; name: string }, true]

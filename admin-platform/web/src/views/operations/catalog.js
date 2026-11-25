@@ -35,6 +35,7 @@ export const names = {
     artifact_sha256: '产物 SHA-256', artifact_ref: '产物引用', artifact_bytes: '产物字节数', provider_job_id: '供应商作业号',
     provider_cost_minor: '供应商成本（最小货币单位）', currency: '币种', attempt_id: '尝试编号',
     last_error: '诊断', next_check_at: '下次轮询', deadline_at: '处理期限', exported_at: '导出时间',
+    provider_diagnostic: '供应商诊断', provider_http_status: '供应商 HTTP 状态',
     export_until: '导出窗口截止', created_by: '创建人', masked_code: '充值码掩码', redeemed_at: '兑换时间',
     description: '描述', author: '发送方', input_fingerprint: '输入 SHA-256', local_seq: '本机事件序号',
 }
@@ -60,7 +61,9 @@ export const terms = {
     provider_timeout: '供应商超时', provider_status_unknown: '供应商结果待核实', provider_job_mismatch: '供应商作业号不匹配',
     provider_submission_unknown: '供应商受理状态待核实', standard: '标准版', refined: '精细化版',
     visual_request_rejected: '火山智能绘图拒绝请求', visual_rate_limit: '火山智能绘图并发或频率受限',
+    visual_permission_denied: '火山智能绘图授权不足', visual_code_50401: '火山智能绘图授权不足',
     ark_request_rejected: '火山方舟拒绝请求', ark_rate_limit: '火山方舟调用频率受限',
+    ark_model_not_open: '火山方舟账号未开通该模型', ModelNotOpen: '火山方舟账号未开通该模型',
     ark_invalid_source: '方舟剧情素材无效', ark_invalid_output: '方舟生成内容无效',
     artifact_validation_failed: '产物校验失败', provider_unreachable: '供应商不可达', user_dispute: '用户争议',
     release: '释放预占', refund: '退回已用额度', dismiss: '关闭争议', provider_verified: '供应商结果已核实',
@@ -97,7 +100,7 @@ export const display = (value, key) => {
     if (key === 'erase_ms') return (Number(value) / 60000).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
     if (key.endsWith('_micros')) return '¥ ' + (Number(value) / 1000000).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 6 })
     if (key === 'kind' && value === 'draft') return '剪映草稿'
-    return ['state','kind','cause','health','stage','failed_stage','capability','unit','category','resolution','audience','author','last_error','check_state','purpose','meter','cost_source','blocked_reason'].includes(key)
+    return ['state','kind','cause','health','stage','failed_stage','capability','unit','category','resolution','audience','author','last_error','provider_diagnostic','check_state','purpose','meter','cost_source','blocked_reason'].includes(key)
         ? terms[value] ?? value
         : value
 }
@@ -170,11 +173,10 @@ export const catalog = {
     'production-tasks': {
         ...config('task_id', '/tasks', ['title', 'kind', 'state', 'progress', 'failed_stage', 'updated_at'],
             [select('kind', ['transcode', 'erase', 'draft', 'materials']), text('license_id'), text('batch_id'),
-                states('waiting', 'running', 'canceling', 'partial', 'succeeded', 'failed', 'canceled'), ...updated],
+                states('waiting', 'running', 'canceling', 'reconciling', 'partial', 'succeeded', 'failed', 'canceled'), ...updated],
             ['task_id', 'license_id', 'batch_id', 'device_id', 'title', 'kind', 'state', 'progress', 'config_version', 'config_hash', 'plan_version', 'updated_at'],
             [
                 { key: 'episodes', title: '分集阶段与产物', columns: ['number','stage','state','artifact_sha256','artifact_bytes','updated_at'] },
-                { key: 'events', title: '任务事件', columns: ['created_at','episode_id','stage','state','reason'] },
             ]),
         actions: row => available(
             ['waiting','running'].includes(row.state) && op('cancel', '取消任务', 'cancel', '/cancellations', [],
@@ -198,7 +200,7 @@ export const catalog = {
             ['job_id','task_id','episode_id','provider_id','capability','state','model','model_version','execution_adapter','provider_revision','price_id','unit','amount',
                 'reservation_id','settled_amount','estimated_revenue_micros','estimated_cost_micros','usage_cost_micros','revenue_micros','cost_micros','margin_micros',
                 'cost_status','cost_source','input_tokens','output_tokens','duration_ms','artifact_ref','artifact_sha256','artifact_bytes','provider_cost_minor','currency','updated_at'],
-            [{key:'attempts',title:'执行尝试与轮询',columns:['number','attempt_id','state','provider_job_id','created_at','updated_at','last_error','next_check_at']}]),
+            [{key:'attempts',title:'执行尝试与轮询',columns:['number','attempt_id','state','provider_job_id','created_at','updated_at','last_error','provider_diagnostic','provider_http_status','next_check_at']}]),
         actions: row => available(
             row.state === 'reconciling' && op('check','核实原供应商结果','review','/reviews',[],'查询原尝试并保留同一对账记录。'),
             row.estimated_cost_micros != null && ['succeeded','failed','canceled','reconciling'].includes(row.state) &&
@@ -287,7 +289,7 @@ export const catalog = {
         ...config('price_id','/billing/prices',['capability','version','meter','price_micros','state','effective_at'],
             [select('capability',capabilities),states('draft','published','retired'),select('unit',['cny_micros','erase_ms','ai_point'])],
             ['price_id','capability','version','meter','unit','price_micros','state','effective_at','revision']),
-        create: create('新建标准能力价格',[select('capability',capabilities),text('version'),...retailFields],{},
+        create: create('新建标准能力价格',[select('capability',capabilities),...retailFields],{},
             '按已生效的人民币价格，从授权码的 AI 余额预占和结算。'),
         actions: row => available(
             row.state === 'draft' && state('edit','编辑草稿',retailFields),
@@ -328,8 +330,9 @@ export const catalog = {
             [select('platform',['win32','darwin','linux']),select('arch',['x64','arm64','ia32']),select('channel',['stable','beta']),
                 states('pending_verification','candidate','published','paused'),text('version')],
             ['release_id','file_id','state','verified_at','published_at',...releaseFields.map(item=>item.key),'signature']),
-        create: create('录入版本',[{...text('file_id'),optional:true},...releaseFields,text('signature')],{platform:'win32',arch:'x64',channel:'stable'},
-            '从文件管理上传安装包后填写文件编号。已有发布目录配置也可继续使用。'),
+        create: create('录入版本',[{...text('file_id'),optional:true},
+            field('signed_manifest','area',{label:'签名清单 JSON'})],{},
+            '从文件管理上传安装包后填写文件编号，粘贴发布工具生成的清单和签名。'),
         actions: row => available(
             ['pending_verification','candidate'].includes(row.state) && state('verify','验证签名与安装包',[],'校验可信公钥签名、文件类型、大小和 SHA-256。'),
             ['candidate','paused'].includes(row.state) && state('publish','发布版本',[],

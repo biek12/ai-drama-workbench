@@ -7,8 +7,10 @@ import { registerJianyingIpc } from '../service/jianying-ipc'
 import { registerMediaIpc } from '../service/media-ipc'
 import { registerMediaPreview } from '../service/media-preview'
 import { registerMaterialsIpc } from '../service/materials-ipc'
+import { registerPersonalAssetsIpc } from '../service/personal-assets-ipc'
 import { registerProductionIpc } from '../service/production-ipc'
 import { registerSettingsIpc } from '../service/settings-ipc'
+import { registerStoryboardCanvasIpc } from '../service/storyboard-canvas-ipc'
 import { registerWindowControl } from '../service/window-control'
 
 export class Lifecycle {
@@ -34,6 +36,8 @@ export class Lifecycle {
     const previewMedia = registerMediaPreview(window)
     registerMediaIpc(window, previewMedia)
     registerMaterialsIpc(window, previewMedia)
+    registerPersonalAssetsIpc(window)
+    registerStoryboardCanvasIpc(window)
     registerJianyingIpc(window)
     registerProductionIpc(window)
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))

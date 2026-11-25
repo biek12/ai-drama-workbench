@@ -12,7 +12,7 @@ export interface DemoTask {
 export const taskKindLabels: Record<TaskKind, string> = {
   transcode: '批量转码',
   erase: '独立去字幕',
-  draft: '制作工程图',
+  draft: '剪映草稿',
 }
 
 export const taskStatusColors: Record<DemoTask['status'], string> = {

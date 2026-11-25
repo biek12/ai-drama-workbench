@@ -14,7 +14,7 @@ declare global {
 
 declare module 'vue-router' {
   interface RouteMeta {
-    section?: 'home' | 'production' | 'tasks' | 'settings' | 'account' | 'feedback'
+    section?: 'home' | 'production' | 'script-factory' | 'storyboard-entry' | 'personal-assets' | 'style-presets' | 'tasks' | 'settings' | 'account' | 'feedback'
     title?: string
   }
 }

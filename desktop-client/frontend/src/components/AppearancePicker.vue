@@ -113,7 +113,6 @@ function choose(value: ThemePreference) {
 }
 .appearance-picker--sidebar:hover, .appearance-picker--sidebar[aria-expanded=true] {
   border-color: transparent;
-  background: var(--chrome-hover);
   color: var(--chrome-text);
 }
 .appearance-picker--sidebar:focus-visible { outline-color: var(--chrome-accent); outline-offset: -2px; }

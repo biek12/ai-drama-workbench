@@ -31,6 +31,19 @@ type taskDetails struct {
 	Events   []ProductionEvent   `json:"events"`
 }
 
+type taskAIAttempt struct {
+	AIAttempt
+	Capability string `json:"capability"`
+	Model      string `json:"model"`
+	JobState   string `json:"job_state"`
+}
+
+type adminTaskDetails struct {
+	taskDetails
+	AIAttempts []taskAIAttempt `json:"ai_attempts"`
+	AIEvents   []LicenseEvent  `json:"ai_events"`
+}
+
 func validSHA(value string) bool {
 	_, err := hex.DecodeString(value)
 	return len(value) == 64 && value == strings.ToLower(value) && err == nil
@@ -153,7 +166,25 @@ func (s *Service) adminTask(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	result, err := taskDetail(db, task)
+	detail, err := taskDetail(db, task)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	result := adminTaskDetails{taskDetails: detail}
+	attempts, jobs := db.NamingStrategy.TableName("AIAttempt"), db.NamingStrategy.TableName("AIJob")
+	err = db.Table(attempts+" AS attempt").
+		Select("attempt.*, job.capability, job.model, job.state AS job_state").
+		Joins("JOIN "+jobs+" AS job ON job.id = attempt.job_id").
+		Where("job.task_id = ?", task.ID).Order("attempt.updated_at DESC, attempt.id DESC").Limit(100).
+		Scan(&result.AIAttempts).Error
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	jobIDs := db.Model(&AIJob{}).Select("id").Where("task_id = ?", task.ID)
+	err = db.Where("subject_id IN (?) AND action = ?", jobIDs, "apply_provider_result").
+		Order("created_at DESC, id DESC").Limit(200).Find(&result.AIEvents).Error
 	complete(c, result, err)
 }
 
@@ -403,23 +434,31 @@ func refreshMaterialTask(tx *gorm.DB, task ProductionTask) error {
 	}
 	state, completed, stage := "waiting", 0, ""
 	switch job.State {
-	case "queued", "running", "reconciling":
+	case "queued", "running":
 		state = "running"
 	case "succeeded":
 		state, completed = "succeeded", 1
 	case "failed":
 		state, stage = "failed", job.Capability
-	case "canceling", "canceled":
+	case "canceling", "canceled", "reconciling":
 		state = job.State
 	}
 	if task.State == "canceling" || task.State == "canceled" {
-		if state != "running" && state != "canceling" {
+		if state != "running" && state != "canceling" && state != "reconciling" {
 			state = "canceled"
 		} else {
 			state = "canceling"
 		}
 	}
 	return saveRevision(tx, &task, task.Revision, map[string]any{"state": state, "completed_count": completed, "failed_stage": stage})
+}
+
+func backfillMaterialTaskReconciliation(db *gorm.DB) error {
+	tasks := db.NamingStrategy.TableName("ProductionTask")
+	latestState := db.Model(&AIJob{}).Select("state").Where("task_id = " + tasks + ".id").
+		Order("created_at DESC, id DESC").Limit(1)
+	return db.Model(&ProductionTask{}).Where("kind = ? AND state = ? AND (?) = ?", "materials", "running", latestState, "reconciling").
+		Updates(map[string]any{"state": "reconciling", "revision": gorm.Expr("revision + 1")}).Error
 }
 
 func (s *Service) expireExecutionLeases(ctx context.Context) error {

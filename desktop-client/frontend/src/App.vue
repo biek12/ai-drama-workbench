@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAppearanceStore } from './stores/appearance'
 import { useLoadingStore } from './stores/loading'
@@ -12,7 +12,10 @@ import { RouteName } from './router/names'
 const appearance = useAppearanceStore()
 const loading = useLoadingStore()
 const route = useRoute()
-const standaloneTitlebar = computed(() => isEE && route.name === RouteName.activation)
+const activationPage = computed(() => route.name === RouteName.activation)
+const standaloneTitlebar = computed(() => isEE && activationPage.value)
+
+watch(activationPage, appearance.setActivationPage, { immediate: true, flush: 'sync' })
 </script>
 
 <template>
@@ -32,7 +35,7 @@ const standaloneTitlebar = computed(() => isEE && route.name === RouteName.activ
         <div class="app-shell__body">
           <RouterView v-slot="{ Component, route }">
             <Transition name="workspace-route">
-              <div v-if="Component" :key="route.name === RouteName.storyboardWorkbench ? route.path : route.matched[0]?.path" class="app-route">
+              <div v-if="Component" :key="route.matched[0]?.path" class="app-route">
                 <component :is="Component" />
               </div>
             </Transition>

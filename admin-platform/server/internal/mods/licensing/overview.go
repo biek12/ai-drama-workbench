@@ -46,7 +46,7 @@ func (s *Service) overview(c *gin.Context) {
 	count("active_licenses", "/licenses/cards", db.Table(cards+" AS cards").Joins("JOIN "+batches+" AS batches ON batches.id = cards.batch_id").Where("cards.activated_at IS NOT NULL AND cards.valid_until > ? AND cards.frozen = ? AND cards.revoked = ? AND batches.frozen = ?", now, false, false, false))
 	count("pending_unbind", "/devices/unbind-requests", db.Model(&LicenseUnbind{}).Where("state = ?", "pending"))
 	count("active_tasks", "/tasks", db.Model(&ProductionTask{}).Where("state IN ?", []string{"waiting", "running", "canceling"}))
-	count("abnormal_tasks", "/tasks", db.Model(&ProductionTask{}).Where("state IN ? OR failed_stage <> ?", []string{"failed", "partial"}, ""))
+	count("abnormal_tasks", "/tasks", db.Model(&ProductionTask{}).Where("state IN ? OR failed_stage <> ?", []string{"failed", "partial", "reconciling"}, ""))
 	count("pending_reconciliation", "/billing/reconciliation", db.Model(&ReconciliationCase{}).Where("state = ?", "pending"))
 	metric("reserved_cny_micros", "/billing/ledger/entries", func(total *int64) error {
 		return db.Model(&LicenseLedgerEntry{}).Where("unit = ?", aiMoneyUnit).Select("COALESCE(SUM(reserved_delta),0)").Scan(total).Error

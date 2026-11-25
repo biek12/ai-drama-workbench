@@ -8,12 +8,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/s3"
 	"github.com/gin-gonic/gin"
 )
 
@@ -21,6 +20,8 @@ const (
 	arkLiteModel = "doubao-seed-2-1-lite-260915"
 	arkTextLimit = 64 << 10
 )
+
+var arkErrorCode = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,79}$`)
 
 func arkPolicyModel(capability string) ProviderModel {
 	return ProviderModel{Capability: capability, Model: arkLiteModel, Version: "260915"}
@@ -64,20 +65,18 @@ func (s *Service) arkInput(ctx context.Context, job AIJob) (arkTextInput, string
 		return input, "input_storage_unavailable"
 	}
 	asset := assets[0]
-	store, err := s.files.storageFor(s.db.WithContext(ctx), asset.StorageProfileID)
+	store, err := s.files.storageFor(s.db.WithContext(ctx), asset)
 	if err != nil {
 		return input, "input_storage_unavailable"
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	obj, err := store.client.GetObjectWithContext(readCtx, &s3.GetObjectInput{
-		Bucket: aws.String(store.bucket), Key: aws.String(asset.storageKey()), VersionId: aws.String(asset.StorageVersion),
-	})
+	obj, err := store.read(readCtx, asset.storageKey(), asset.StorageVersion)
 	if err != nil {
 		return input, "input_storage_unavailable"
 	}
-	defer obj.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(obj.Body, arkTextLimit+1))
+	defer obj.Close()
+	raw, err := io.ReadAll(io.LimitReader(contextFileReader{readCtx, obj}, arkTextLimit+1))
 	if err != nil {
 		return input, "input_storage_unavailable"
 	}
@@ -188,10 +187,20 @@ func (s *Service) arkText(ctx context.Context, claim claimedAttempt, key string,
 		return result, "configuration_invalid"
 	}
 	request.Header.Set("Authorization", "Bearer "+key)
-	client := *s.externalHTTP
+	// This origin is fixed in code. Use the same transport as other fixed Volcengine APIs.
+	client := *s.arkHTTP
 	client.Timeout = 40 * time.Second
 	var response arkResponse
-	status, _, diagnostic := nativeHTTP(&client, request, &response)
+	var failure struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	status, _, diagnostic := nativeHTTP(&client, request, &response, &failure)
+	result.httpStatus, result.diagnostic = status, diagnostic
+	if arkErrorCode.MatchString(failure.Error.Code) {
+		result.diagnostic = failure.Error.Code
+	}
 	switch {
 	case status == http.StatusTooManyRequests && submit:
 		if time.Now().Add(10 * time.Second).Before(claim.attempt.Deadline) {
@@ -201,7 +210,10 @@ func (s *Service) arkText(ctx context.Context, claim claimedAttempt, key string,
 		}
 		return result, ""
 	case submit && rejectedSubmit(status):
-		result.State, result.rejection = "failed", "ark_request_rejected"
+		result.State, result.rejection, result.notSubmitted = "failed", "ark_request_rejected", true
+		if failure.Error.Code == "ModelNotOpen" {
+			result.rejection = "ark_model_not_open"
+		}
 		return result, ""
 	case diagnostic != "":
 		return result, diagnostic

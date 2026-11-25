@@ -3,6 +3,7 @@ import { copyFile, lstat, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile 
 import path from 'node:path'
 import { fileDigest, mediaTool, probeVideo } from './production-media'
 import type { SourceVideo } from './transcode'
+import type { VideoProcessor } from './video-processing'
 
 const fps = 24
 const micros = (frame: number) => Math.round(frame * 1_000_000 / fps)
@@ -132,7 +133,7 @@ async function registerDraft(root: string, entry: Record<string, unknown>) {
 }
 
 export async function createEpisodeDraft(source: SourceVideo, root: string, title: string, directoryName: string, signal: AbortSignal,
-  subtitlesVisible = false) {
+  video: VideoProcessor, subtitlesVisible = false) {
   const temp = await mkdtemp(path.join(root, '.workbench-draft-'))
   const output = path.join(root, directoryName)
   const resources = path.join(temp, 'Resources', 'local')
@@ -153,6 +154,7 @@ export async function createEpisodeDraft(source: SourceVideo, root: string, titl
     const marks = cutPlan(frames, await scanScenes(source, frames, signal))
     const videos: ReturnType<typeof segment>[] = []
     const localFiles: string[] = []
+    const codecNotes = new Set<string>()
     for (let i = 1; i < marks.length; i++) {
       const startFrame = marks[i - 1]!
       const count = marks[i]! - startFrame
@@ -160,14 +162,19 @@ export async function createEpisodeDraft(source: SourceVideo, root: string, titl
       const length = micros(marks[i]!) - start
       const file = `片段${String(i).padStart(3, '0')}.mp4`
       const dest = path.join(resources, file)
-      await mediaTool('ffmpeg', [
-        '-nostdin', '-v', 'error', '-xerror', '-filter_threads', '2', '-threads', '2', '-ss', String(startFrame / fps), '-i', source.file,
+      const { data: info, notes: clipNotes } = await video.render((input, encoding) => [
+        '-nostdin', '-v', 'error', '-xerror', '-filter_threads', '2', ...input(source.file), '-threads', '2', '-ss', String(startFrame / fps), '-i', source.file,
         '-map', '0:V:0', '-an', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,tpad=stop_mode=clone:stop_duration=0.1,fps=24',
-        '-frames:v', String(count), '-c:v', 'libx264', '-threads', '2', '-preset', 'veryfast', '-crf', '19', '-pix_fmt', 'yuv420p',
-        '-movflags', '+faststart', '-n', dest,
-      ], 300_000, { signal })
-      const info = await probeVideo(dest, signal)
-      if (Math.abs(info.seconds - length / 1_000_000) > 0.001) throw new Error(`${file} 时长和切片计划不一致`)
+        '-frames:v', String(count), ...encoding, '-movflags', '+faststart',
+      ], { width: source.width, height: source.height, fps, crf: 19, sources: [source.file],
+        output: dest, timeout: 300_000, signal }, async () => {
+        const clip = await probeVideo(dest, signal)
+        if (clip.codec !== 'h264' || Math.abs(clip.seconds - length / 1_000_000) > 0.001) {
+          throw new Error(`${file} 编码或时长和切片计划不一致`)
+        }
+        return clip
+      })
+      for (const note of clipNotes) codecNotes.add(note)
       const material: Material = { id: uid(), type: 'video', path: resourcePath(file), duration: length, width: info.width, height: info.height,
         has_audio: false, material_name: file, category_name: 'local', local_material_id: '', material_id: '', check_flag: 63487,
         crop_ratio: 'free', crop_scale: 1, crop: { upper_left_x: 0, upper_left_y: 0, upper_right_x: 1, upper_right_y: 0,
@@ -178,6 +185,7 @@ export async function createEpisodeDraft(source: SourceVideo, root: string, titl
       videos.push(segment(material, start, length, 0, [speeds(), canvas.id]))
       localFiles.push(dest)
     }
+    notes.push(...codecNotes)
     const tracks = [track('video', videos)]
     if (source.audio) {
       const file = '原声.m4a'

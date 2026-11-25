@@ -65,7 +65,7 @@ func TestUnifiedVolcUsesStoredPrivateAdapter(t *testing.T) {
 	claim := claimedAttempt{provider: provider, attempt: AIAttempt{ProviderJobID: "cloud-task", SubmitStarted: true}}
 	for i, model := range selected {
 		claim.job = AIJob{Capability: model.Capability, Model: model.Model, ModelVersion: model.Version, ExecutionAdapter: model.ExecutionAdapter}
-		service.externalHTTP = &http.Client{Transport: fileTestTransport(func(request *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: fileTestTransport(func(request *http.Request) (*http.Response, error) {
 			if request.URL.Host != hosts[i] {
 				t.Fatalf("%s was sent to %s", model.Capability, request.URL.Host)
 			}
@@ -92,6 +92,7 @@ func TestUnifiedVolcUsesStoredPrivateAdapter(t *testing.T) {
 			}
 			return &http.Response{StatusCode: 200, Header: headers, Body: io.NopCloser(strings.NewReader(body))}, nil
 		})}
+		service.externalHTTP, service.arkHTTP, service.visualHTTP = client, client, client
 		reply, diagnostic := service.checkNativeAttempt(context.Background(), claim, "status", nil)
 		if diagnostic != "" || reply.State != "running" || reply.ProviderJobID != "cloud-task" {
 			t.Fatalf("%s did not use its stored private adapter: %+v %s", model.Capability, reply, diagnostic)

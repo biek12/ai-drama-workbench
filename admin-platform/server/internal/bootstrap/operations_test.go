@@ -7,8 +7,11 @@ import (
 	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/hpke"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -21,6 +24,7 @@ import (
 	"github.com/LyricTian/gin-admin/v10/internal/mods/licensing"
 	"github.com/LyricTian/gin-admin/v10/internal/mods/rbac/schema"
 	"github.com/LyricTian/gin-admin/v10/internal/wirex"
+	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -61,6 +65,15 @@ func TestOperationsRuntime(t *testing.T) {
 	if err := cfg.LoadAdminAuth(); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("GINADMIN_ASSET_STORAGE", "local")
+	t.Setenv("GINADMIN_LOCAL_ASSET_DIR", filepath.Join(dir, "assets"))
+	t.Setenv("GINADMIN_LOCAL_ASSET_BASE_URL", "")
+	for _, name := range []string{"GINADMIN_POSTGRES_DSN", "GINADMIN_REDIS_ADDR", "GINADMIN_REDIS_DB", "GINADMIN_REDIS_USERNAME", "GINADMIN_REDIS_PASSWORD"} {
+		t.Setenv(name, "")
+	}
+	if err := cfg.LoadRuntimeStorage(); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	injector, clean, err := wirex.BuildInjector(ctx)
@@ -73,6 +86,10 @@ func TestOperationsRuntime(t *testing.T) {
 	}
 	defer injector.M.Release(ctx)
 	licenses := licensing.New(injector.DB, cfg.LicensingKey)
+	local := cfg.Storage.LocalAssets
+	if err := licenses.ConfigureLocalAssets(local.Dir, local.BaseURL, "", local.UseDefault); err != nil {
+		t.Fatal(err)
+	}
 	if err := licenses.Init(ctx, true); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +134,8 @@ func TestOperationsRuntime(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		payload, err := json.Marshal(map[string]any{"method": method, "path": target, "query": query, "input": input, "timestamp": time.Now().Unix()})
+		payload, err := json.Marshal(map[string]any{"method": method, "path": target, "query": query, "input": input,
+			"timestamp": time.Now().Unix(), "idempotency_key": uuid.NewString()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -237,4 +255,49 @@ func TestOperationsRuntime(t *testing.T) {
 	call(http.MethodGet, "/api/v1/admin/system/health", nil, 200, nil)
 	call(http.MethodGet, "/api/v1/admin/system/files", nil, 200, nil)
 	call(http.MethodGet, "/api/v1/admin/system/file-storage", nil, 200, nil)
+
+	const files = "/api/v1/admin/system/files"
+	const fixture = "local file via the secure gateway"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(fixture)))
+	var item licensing.CloudAsset
+	call(http.MethodPost, files, map[string]any{
+		"name": "本地测试.txt", "size_bytes": len(fixture), "sha256": digest, "reason": "本地存储测试",
+	}, 200, &item)
+	if item.StorageBackend != "local" || item.StorageProfileID != nil {
+		t.Fatalf("expected a local file, got %+v", item)
+	}
+	filePath := files + "/" + item.ID
+	var grant struct {
+		URL     string
+		Headers http.Header
+	}
+	call(http.MethodPost, filePath+"/transfer-grants", map[string]any{}, 200, &grant)
+	put, err := http.NewRequest(http.MethodPut, grant.URL, strings.NewReader(fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	put.Header = grant.Headers
+	transferClient := &http.Client{Timeout: 3 * time.Second}
+	uploaded, err := transferClient.Do(put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploaded.Body.Close()
+	if uploaded.StatusCode != http.StatusNoContent {
+		t.Fatalf("local upload returned %d", uploaded.StatusCode)
+	}
+	call(http.MethodPost, filePath+"/completion", map[string]string{"sha256": digest}, 200, &item)
+	if item.State != "ready" {
+		t.Fatalf("local file did not complete: %+v", item)
+	}
+	call(http.MethodPost, filePath+"/download", map[string]string{"reason": "本地下载测试"}, 200, &grant)
+	downloaded, err := transferClient.Get(grant.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer downloaded.Body.Close()
+	content, err := io.ReadAll(downloaded.Body)
+	if err != nil || downloaded.StatusCode != http.StatusOK || string(content) != fixture {
+		t.Fatalf("local download returned status %d and content %q: %v", downloaded.StatusCode, content, err)
+	}
 }

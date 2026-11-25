@@ -23,7 +23,6 @@ func (s *Service) changePrice(c *gin.Context) {
 	type payload struct {
 		stateInput
 		Capability  string     `json:"capability"`
-		Version     string     `json:"version"`
 		Meter       string     `json:"meter,omitempty"`
 		PriceMicros *int64     `json:"price_micros"`
 		EffectiveAt *time.Time `json:"effective_at"`
@@ -32,14 +31,11 @@ func (s *Service) changePrice(c *gin.Context) {
 		var item AIPriceVersion
 		id := c.Param("id")
 		reason := strings.TrimSpace(input.Reason)
-		if !validReason(reason) {
-			return item, bad("请填写价格变更原因")
-		}
 		if id == "" {
-			if !validCapability(input.Capability) || !boundedText(input.Version, 50) {
-				return item, bad("能力、版本或价格无效")
+			if !validCapability(input.Capability) {
+				return item, bad("请选择有效的标准能力")
 			}
-			item = AIPriceVersion{ID: newID(), Capability: input.Capability, Version: strings.TrimSpace(input.Version),
+			item = AIPriceVersion{ID: newID(), Capability: input.Capability, Version: newVersion(),
 				Unit: aiMoneyUnit, Meter: input.Meter, PriceMicros: input.PriceMicros, State: "draft", Revision: 1}
 			if item.Meter == "" {
 				item.Meter = defaultAIMeter(item.Capability)
@@ -54,7 +50,10 @@ func (s *Service) changePrice(c *gin.Context) {
 			if created.RowsAffected == 0 {
 				return item, &fault{409, "PRICE_VERSION_EXISTS", "该用途的价格版本已存在"}
 			}
-			return item, s.audit(c, tx, item.ID, actor, "create_price", reason, "", item.State)
+			return item, s.audit(c, tx, item.ID, actor, "create_price", "", "", item.State)
+		}
+		if !validReason(reason) {
+			return item, bad("请填写价格变更原因")
 		}
 		item, err := findRecord[AIPriceVersion](lock(tx), c)
 		if err != nil {
@@ -262,35 +261,34 @@ func (s *Service) selectProvider(tx *gorm.DB, capability string, request aiRouti
 		if _, _, ok := s.adapterSettings(provider); !ok {
 			continue
 		}
-		var cost AIModelCost
-		model := models[0]
-		if request.budget != nil {
-			for _, candidate := range models {
-				if native, ok := nativeModelRoute(provider.Adapter, candidate); ok && !native.acceptsAssets(request.assets) {
+		for _, model := range models {
+			var cost AIModelCost
+			if request.budget != nil {
+				if native, ok := nativeModelRoute(provider.Adapter, model); ok && !native.acceptsAssets(request.assets) {
 					continue
 				}
 				available = true
-				if item, ok := s.modelCost(provider, candidate); ok && request.budget.admits(item) &&
-					(cost.Meter == "" || item.compute(request.budget.Limit) < cost.compute(request.budget.Limit)) {
-					model, cost = candidate, item
+				var ok bool
+				cost, ok = s.modelCost(provider, model)
+				if !ok || !request.budget.admits(cost) {
+					continue
 				}
 			}
-			if cost.Meter == "" {
-				continue
+			var active int64
+			if request.dispatch {
+				queue := aiQueueKey{provider.ID, model.Capability, model.Model, model.Version}
+				if err := queue.jobs(tx).Where("state IN ?", []string{"queued", "running", "canceling"}).Count(&active).Error; err != nil {
+					return AIProvider{}, ProviderModel{}, AIModelCost{}, err
+				}
 			}
-			if !request.dispatch {
-				return provider, model, cost, nil
+			if selected.ID == "" || betterAIRoute(provider, active, selected, selectedLoad, capability) ||
+				(provider.ID == selected.ID && active == selectedLoad && request.budget != nil &&
+					cost.compute(request.budget.Limit) < selectedCost.compute(request.budget.Limit)) {
+				selected, selectedModel, selectedCost, selectedLoad = provider, model, cost, active
 			}
 		}
-		var active int64
-		if request.dispatch {
-			if err := tx.Model(&AIJob{}).Where("provider_id = ? AND state IN ?", provider.ID,
-				[]string{"queued", "running", "canceling"}).Count(&active).Error; err != nil {
-				return AIProvider{}, ProviderModel{}, AIModelCost{}, err
-			}
-		}
-		if selected.ID == "" || betterAIRoute(provider, active, selected, selectedLoad, capability) {
-			selected, selectedModel, selectedCost, selectedLoad = provider, model, cost, active
+		if !request.dispatch && request.budget != nil && selected.ID != "" {
+			break
 		}
 	}
 	if selected.ID != "" {
@@ -303,20 +301,15 @@ func (s *Service) selectProvider(tx *gorm.DB, capability string, request aiRouti
 }
 
 func betterAIRoute(candidate AIProvider, load int64, current AIProvider, currentLoad int64, capability string) bool {
-	full, currentFull := load >= int64(candidate.Concurrency), currentLoad >= int64(current.Concurrency)
-	if full != currentFull {
-		return !full
+	candidateLoad, selectedLoad := load*int64(current.Concurrency), currentLoad*int64(candidate.Concurrency)
+	if candidateLoad != selectedLoad {
+		return candidateLoad < selectedLoad
 	}
-	if !full {
-		preferred, currentPreferred := preferredFor(candidate, capability), preferredFor(current, capability)
-		if preferred != currentPreferred {
-			return preferred
-		}
-		if candidate.Priority != current.Priority {
-			return candidate.Priority < current.Priority
-		}
+	preferred, currentPreferred := preferredFor(candidate, capability), preferredFor(current, capability)
+	if preferred != currentPreferred {
+		return preferred
 	}
-	return load*int64(current.Concurrency) < currentLoad*int64(candidate.Concurrency)
+	return candidate.Priority < current.Priority
 }
 
 func validateCapabilityRequest(capability string, raw json.RawMessage, assets []CloudAsset) error {
@@ -579,6 +572,8 @@ func (s *Service) desktopAIJob(c *gin.Context) {
 		result.AIJob = result.AIJob.desktopView()
 		for i := range result.Attempts {
 			result.Attempts[i].ProviderJobID = ""
+			result.Attempts[i].ProviderDiagnostic = ""
+			result.Attempts[i].ProviderHTTPStatus = 0
 		}
 		return err
 	})

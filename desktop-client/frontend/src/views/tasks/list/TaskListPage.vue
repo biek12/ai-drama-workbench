@@ -107,10 +107,6 @@ async function openOutput(dramaId: string, episode: string) {
   } catch (error) { submitError.value = errorMessage(error) }
 }
 
-function openDraft(drama: string) {
-  void router.push({ name: RouteName.draft, query: { fromRun: selectedRun.value?.id, drama } })
-}
-
 /** 展示用更新时间（按任务编号） */
 const taskUpdatedAt: Record<string, string> = {
   'DEMO-001': '09:42:18',
@@ -145,13 +141,10 @@ function filter(field: 'kind' | 'status', value: unknown): void {
       v-if="selectedRun"
       :key="selectedRun.id"
       :run="selectedRun"
-      :allow-draft="selectedRun.kind === 'transcode'"
-      :locked="true"
       :actions-busy="!!pendingAction"
       :retry-blocked="working"
       :acting-drama-id="pendingAction?.dramaId"
       @open="openOutput"
-      @draft="openDraft"
       @control-transcode="(dramaId, action) => manageTranscode(selectedRun!, action, dramaId)"
       @retry-transcode="(dramaId) => manageTranscode(selectedRun!, 'retry', dramaId)"
     />
@@ -160,7 +153,6 @@ function filter(field: 'kind' | 'status', value: unknown): void {
   <div v-else-if="currentTranscode.length" class="transcode-setup">
     <PageHeading title="转码任务" :description="'本次转码共 ' + currentTranscode.length + ' 部剧'">
       <a-space wrap>
-        <RouteButton :to="{ name: RouteName.transcode }">返回剧目管理</RouteButton>
         <RouteButton :to="{ name: RouteName.tasks, query: { kind: 'transcode' } }">查看转码记录</RouteButton>
       </a-space>
     </PageHeading>

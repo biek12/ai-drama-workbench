@@ -22,11 +22,12 @@ import (
 )
 
 const (
-	volcVisualVersion = "2022-08-31"
-	volcTextToImage   = "high_aes_general_v30l_zt2i"
-	volcImageToImage  = "seededit_v3.0"
-	volcImageEffects  = "i2i_multi_style_zx2x"
-	maxVisualImage    = 20 << 20
+	volcVisualVersion       = "2022-08-31"
+	volcTextToImage         = "high_aes_general_v30l_zt2i"
+	volcImageToImage        = "seededit_v3.0"
+	volcImageEffects        = "i2i_multi_style_zx2x"
+	maxVisualImage          = 20 << 20
+	maxVisualReferenceImage = 5_000_000
 )
 
 var visualTemplates = []string{
@@ -66,7 +67,7 @@ func visualQuoteModel(model ProviderModel, raw json.RawMessage, assets []CloudAs
 		return model, nil
 	}
 	if len(assets) != 1 || assets[0].Purpose != "reference_image" ||
-		(assets[0].ContentType != "image/jpeg" && assets[0].ContentType != "image/png") || assets[0].SizeBytes > 5_000_000 {
+		(assets[0].ContentType != "image/jpeg" && assets[0].ContentType != "image/png") || assets[0].SizeBytes > maxVisualReferenceImage {
 		return model, bad("智能绘图需要一张不超过 5 MB 的 JPG 或 PNG 参考图")
 	}
 	if model.Capability == "poster" {
@@ -94,13 +95,22 @@ func visualSubmitInput(job AIJob, assets []gin.H) (gin.H, bool) {
 			payload["prompt"] = payload["prompt"].(string) + "剧情参考：" + string(synopsis[:min(len(synopsis), 450)])
 		}
 	case volcImageToImage:
-		payload["image_urls"] = []string{link}
+		var reference []byte
+		if len(assets) == 1 && assets[0]["purpose"] == "reference_image" {
+			reference, _ = assets[0]["image_bytes"].([]byte)
+		}
+		if len(reference) > 0 {
+			payload["binary_data_base64"] = [][]byte{reference}
+		} else if link != "" {
+			payload["image_urls"] = []string{link}
+		}
+		hasReference := len(reference) > 0 || link != ""
 		if job.Capability == "image_generation" {
 			payload["prompt"] = strings.TrimSpace(input.Prompt)
-			return payload, link != "" && boundedText(input.Prompt, 4000)
+			return payload, hasReference && boundedText(input.Prompt, 4000)
 		}
 		payload["prompt"] = fmt.Sprintf("制作短剧海报，保留图中人物与场景，清理旧片名或字幕，准确写上新剧名“%s”。", strings.TrimSpace(input.Title))
-		return payload, link != ""
+		return payload, hasReference
 	case volcImageEffects:
 		payload["image_input1"], payload["template_id"] = link, input.TemplateID
 		return payload, link != "" && slices.Contains(visualTemplates, input.TemplateID)
@@ -173,7 +183,8 @@ func (s *Service) volcVisualRequest(ctx context.Context, endpoint *url.URL, cred
 	} else {
 		signVolcOpenAPI(request, body, credentials.AccessKey, credentials.SecretKey, "cn-north-1", "cv", time.Now())
 	}
-	response, err := s.externalHTTP.Do(request)
+	// Both visual API origins are fixed by nativeEndpoint.
+	response, err := s.visualHTTP.Do(request)
 	if err != nil {
 		return output, 0, "provider_unreachable"
 	}
@@ -220,7 +231,7 @@ func (s *Service) visualImage(ctx context.Context, rawURL string) ([]byte, strin
 func (s *Service) visualDrawing(ctx context.Context, endpoint *url.URL, credentials nativeCredentials, claim claimedAttempt, submit bool, assets []gin.H) (nativeResult, string) {
 	var result nativeResult
 	result.ProviderJobID = claim.attempt.ProviderJobID
-	payload := gin.H{"req_key": claim.job.Model, "task_id": result.ProviderJobID, "req_json": `{"return_url":true}`}
+	payload := gin.H{"req_key": claim.job.Model, "task_id": result.ProviderJobID, "req_json": `{"return_url":false}`}
 	if submit {
 		var ok bool
 		payload, ok = visualSubmitInput(claim.job, assets)
@@ -230,6 +241,10 @@ func (s *Service) visualDrawing(ctx context.Context, endpoint *url.URL, credenti
 		}
 	}
 	response, status, diagnostic := s.volcVisualRequest(ctx, endpoint, credentials, submit, payload)
+	result.httpStatus, result.diagnostic = status, diagnostic
+	if response.Code != 0 && response.Code != 10000 {
+		result.diagnostic = fmt.Sprintf("visual_code_%d", response.Code)
+	}
 	limited := status == http.StatusTooManyRequests || response.Code == 50429 || response.Code == 50430
 	switch {
 	case limited:
@@ -239,6 +254,9 @@ func (s *Service) visualDrawing(ctx context.Context, endpoint *url.URL, credenti
 		}
 		result.State = "running"
 		result.retrySubmission = submit
+		return result, ""
+	case submit && status == http.StatusForbidden && response.Code == 50401:
+		result.State, result.rejection, result.notSubmitted = "failed", "visual_permission_denied", true
 		return result, ""
 	case submit && rejectedSubmit(status) || (response.Code >= 50411 && response.Code <= 50413) ||
 		response.Code == 50511 || response.Code == 50512:

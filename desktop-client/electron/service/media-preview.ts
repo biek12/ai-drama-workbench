@@ -7,6 +7,7 @@ import type { BrowserWindow } from 'electron'
 export const mediaPreviewScheme = 'workbench-video'
 
 const videoTypes = new Map([
+  ['.png', 'image/png'],
   ['.mp4', 'video/mp4'], ['.m4v', 'video/mp4'], ['.mov', 'video/quicktime'],
   ['.webm', 'video/webm'], ['.mkv', 'video/x-matroska'],
   ['.avi', 'video/x-msvideo'], ['.wmv', 'video/x-ms-wmv'], ['.flv', 'video/x-flv'], ['.ts', 'video/mp2t'],
@@ -28,6 +29,7 @@ function byteRange(range: string, size: number): [number, number] | undefined {
 export function registerMediaPreview(window: BrowserWindow) {
   const { protocol } = window.webContents.session
   const files = new Map<string, string>()
+  const tokens = new Map<string, string>()
   protocol.handle(mediaPreviewScheme, async (request) => {
     const url = new URL(request.url)
     const file = url.hostname === 'episode' && files.get(url.pathname.slice(1))
@@ -63,12 +65,19 @@ export function registerMediaPreview(window: BrowserWindow) {
   })
   window.once('closed', () => {
     files.clear()
+    tokens.clear()
     protocol.unhandle(mediaPreviewScheme)
   })
   return (file: string) => {
-    const token = randomUUID()
+    const token = tokens.get(file) ?? randomUUID()
+    tokens.set(file, token)
+    files.delete(token)
     files.set(token, file)
-    if (files.size > 128) files.delete(files.keys().next().value!)
+    if (files.size > 8192) {
+      const oldest = files.keys().next().value!
+      tokens.delete(files.get(oldest)!)
+      files.delete(oldest)
+    }
     return `${mediaPreviewScheme}://episode/${token}`
   }
 }

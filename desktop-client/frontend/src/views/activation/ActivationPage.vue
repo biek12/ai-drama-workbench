@@ -9,7 +9,6 @@ import { useLicenseStore } from '../../stores/license'
 import { RouteName } from '../../router/names'
 import { usePreviewStore } from '../../stores/preview'
 import { isEE } from '../../utils/ipcRenderer'
-import AppearancePicker from '../../components/AppearancePicker.vue'
 
 const router = useRouter()
 const preview = usePreviewStore()
@@ -79,12 +78,19 @@ async function activate(): Promise<void> {
 }
 
 async function restore(): Promise<void> {
+  if (busy.value) return
   busy.value = true
   failure.value = ''
   try {
-    await auth.verify()
-    if (auth.authorization) await router.replace({ name: auth.active ? RouteName.home : RouteName.accountLicense })
-    else if (!auth.verificationError) failure.value = '本机暂无可恢复的授权会话'
+    const authorization = await licenseRequest('controller/auth/recover')
+    if (authorization) {
+      auth.accept(authorization)
+      await router.replace({ name: auth.active ? RouteName.home : RouteName.accountLicense })
+    } else {
+      failure.value = '本机暂无可恢复的设备凭证'
+    }
+  } catch (error) {
+    showFailure(error)
   } finally {
     busy.value = false
   }
@@ -107,7 +113,6 @@ function enterPreview(): void {
 
 <template>
   <main class="activation-screen">
-    <AppearancePicker class="activation-appearance" />
     <a-card class="activation-card panel-strip panel-signal">
       <a-space direction="vertical" size="large" class="w-full">
         <div>
@@ -157,7 +162,7 @@ function enterPreview(): void {
   min-height: 100%;
   place-items: center;
   padding: 64px 24px 24px;
-  background: var(--paper);
+  background: var(--content-canvas, var(--paper));
 
   /* 工位台面上方一道墨色压顶，暗示机身质感 */
   position: relative;
@@ -169,11 +174,6 @@ function enterPreview(): void {
     height: 6px;
     background: var(--chrome);
   }
-}
-
-.activation-appearance {
-  position: absolute;
-  inset: var(--sp-5) var(--sp-6) auto auto;
 }
 
 .activation-card {

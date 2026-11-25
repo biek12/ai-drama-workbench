@@ -77,10 +77,10 @@ Windows 使用 [SMBIOS 主板信息](https://learn.microsoft.com/zh-cn/windows/w
 | --- | --- | --- |
 | 激活工作台 | `/activation` | [激活](frontend/src/views/activation/README.md) |
 | 首页 | `/` | [首页](frontend/src/views/home/README.md) |
-| 剧目管理 | `/production/transcode` | [剧目列表与制作操作](frontend/src/views/production/transcode/README.md) |
-| 转码任务 | `/tasks?kind=transcode&view=current` | 从剧目管理带入单部或多部剧 |
-| 独立去字幕 | `/production/erase` | [独立去字幕](frontend/src/views/production/erase/README.md) |
-| 剪映草稿 | `/production/draft` | [剪映草稿](frontend/src/views/production/draft/README.md) |
+| 剧本逆向工厂 | `/script-factory` | 剧目导入与素材列表 |
+| 逆向流水线 | `/script-factory/:dramaId` | 分集分析、剧本改编、分镜与成片 |
+| 分镜画布创作台 | `/storyboards` | 新建和管理画布项目 |
+| 画布编辑 | `/storyboards/:canvasId` | 编辑镜头、台词、字幕和时间轴 |
 | 任务中心 | `/tasks` | [任务列表](frontend/src/views/tasks/list/README.md) |
 | 进度与分集 | `/tasks/:taskId/progress` | [进度与分集](frontend/src/views/tasks/progress/README.md) |
 | 处理结果 | `/tasks/:taskId/output` | [处理结果](frontend/src/views/tasks/output/README.md) |
@@ -97,7 +97,7 @@ Windows 使用 [SMBIOS 主板信息](https://learn.microsoft.com/zh-cn/windows/w
 | 工单详情 | `/feedback/:issueId` | [工单详情](frontend/src/views/feedback/detail/README.md) |
 | 页面不存在 | `/:pathMatch(.*)*` | [页面不存在](frontend/src/views/not-found/README.md) |
 
-制作、设置、授权和任务详情的父路径会重定向到默认子页。Vue Router 使用 hash history，适配 Electron 本地文件加载。主导航位于工作台布局，各区域子导航使用自己的布局。后续新增页面时，把页面组件及 README 放在同一目录，并在路由表和本索引中登记。
+设置、授权和任务详情的父路径会重定向到默认子页。Vue Router 使用 hash history，适配 Electron 本地文件加载。主导航位于工作台布局，各区域子导航使用自己的布局。后续新增页面时，把页面组件及 README 放在同一目录，并在路由表和本索引中登记。
 
 ## 代码约定
 

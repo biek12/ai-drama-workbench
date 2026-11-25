@@ -132,6 +132,9 @@ func (s *Service) RegisterSecureGateway(front *gin.Engine, inner http.Handler, l
 		return err
 	}
 	publicKey := encoding.EncodeToString(key.PublicKey().Bytes())
+	if s.files.local != nil {
+		s.files.local.registerTransfer(front, origin)
+	}
 	front.GET("/api/v1/secure-key", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		c.JSON(http.StatusOK, gin.H{"version": 1, "key": publicKey})
@@ -351,7 +354,8 @@ func (d *deviceIdentity) hasSession(token string) bool {
 }
 
 func isEnrollment(path, method string) bool {
-	return method == http.MethodPost && (path == DesktopPrefix+"/auth/activations" || path == DesktopPrefix+"/auth/license-switches")
+	return method == http.MethodPost && (path == DesktopPrefix+"/auth/activations" ||
+		path == DesktopPrefix+"/auth/license-switches" || path == DesktopPrefix+"/auth/sessions/recover")
 }
 
 func isDesktopBootstrap(path, method string) bool {
@@ -359,5 +363,6 @@ func isDesktopBootstrap(path, method string) bool {
 		return path == DesktopPrefix+"/updates/latest"
 	}
 	return method == http.MethodPost && (path == DesktopPrefix+"/auth/challenges" ||
-		path == DesktopPrefix+"/auth/activations" || path == DesktopPrefix+"/auth/sessions/refresh")
+		path == DesktopPrefix+"/auth/activations" || path == DesktopPrefix+"/auth/sessions/refresh" ||
+		path == DesktopPrefix+"/auth/sessions/recover")
 }

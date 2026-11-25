@@ -38,15 +38,20 @@ body {
 
 /* 内容区：紧凑留白，让一屏承载更多有效信息 */
 .page-content {
+  --page-content-top-padding: 24px;
   min-height: 0;
   overflow: auto;
-  padding: 24px 32px 40px;
+  padding: var(--page-content-top-padding) 32px 40px;
   background: var(--content-canvas, var(--paper));
 }
 
 .content-width {
   max-width: 1180px;
   margin-inline: auto;
+}
+
+.content-width--canvas {
+  max-width: 1680px;
 }
 
 .page-heading {
@@ -327,77 +332,13 @@ body {
       padding: var(--sp-2) var(--sp-5) var(--sp-3);
     }
 
-    .library-selection {
-      margin: 0 var(--sp-3) var(--sp-2);
-      border: 0;
-      border-radius: var(--radius-md);
-    }
-
     .library-table-wrap {
       margin-inline: var(--sp-3);
-    }
-
-    .library-table .ant-table-thead > tr > th {
-      background: var(--surface);
     }
 
     .library-table .ant-table-tbody > tr.ant-table-row > td {
       padding-block: var(--sp-2);
     }
-  }
-
-  .overview,
-  .detail-panel,
-  .episode-panel {
-    border-width: 0;
-  }
-
-  .overview-resources { border-top: 0; }
-
-  .episode-pagination,
-  .episode-table :is(th, td) {
-    border: 0;
-  }
-
-  .story-workbench,
-  .storyboard-header,
-  .workbench-nav,
-  .story-workbench .workbench-toolbar {
-    border: 0;
-    background: transparent;
-  }
-
-  .story-workbench .workbench-toolbar {
-    padding-inline: 0;
-  }
-
-  .workbench-nav nav button:hover {
-    background-color: transparent;
-  }
-
-  .shot-workspace,
-  .shot-summary,
-  .shots-empty-icon,
-  .episode-rail {
-    border-width: 0;
-  }
-
-  .shot-main {
-    background: var(--surface);
-  }
-
-  .shot-summary {
-    background: var(--overview-background);
-  }
-
-  .shots-empty-icon {
-    background: var(--warm-overview-background);
-  }
-
-  .episode-divider::before {
-    inset-block: calc(50% - 13px) auto;
-    height: 26px;
-    border-radius: var(--radius-sm);
   }
 }
 
@@ -571,7 +512,7 @@ body {
 
 @media (max-height: 640px) {
   .page-content {
-    padding-block-start: var(--sp-4);
+    --page-content-top-padding: var(--sp-4);
   }
 
   .page-heading {

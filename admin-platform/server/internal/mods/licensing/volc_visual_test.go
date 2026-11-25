@@ -59,15 +59,16 @@ func TestVisualDrawingProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	const reference = "https://storage.example.com/poster?signature=example"
-	assets := []gin.H{{"purpose": "reference_image", "url": reference}}
 	for _, test := range []struct {
-		model string
-		token providerInput
+		model  string
+		token  providerInput
+		inline bool
 	}{
-		{volcTextToImage, providerInput{Token: "test-api-key"}},
-		{volcImageToImage, providerInput{Token: "test-api-key"}},
-		{volcImageEffects, providerInput{Token: "test-api-key"}},
-		{volcTextToImage, providerInput{AccessKey: "test-ak", SecretKey: "test-sk"}},
+		{volcTextToImage, providerInput{Token: "test-api-key"}, false},
+		{volcImageToImage, providerInput{Token: "test-api-key"}, false},
+		{volcImageToImage, providerInput{Token: "test-api-key"}, true},
+		{volcImageEffects, providerInput{Token: "test-api-key"}, false},
+		{volcTextToImage, providerInput{AccessKey: "test-ak", SecretKey: "test-sk"}, false},
 	} {
 		model := test.model
 		method := "api-key"
@@ -75,6 +76,10 @@ func TestVisualDrawingProtocol(t *testing.T) {
 			method = "access-key"
 		}
 		t.Run(model+"/"+method, func(t *testing.T) {
+			assets := []gin.H{{"purpose": "reference_image", "url": reference}}
+			if test.inline {
+				assets = []gin.H{{"purpose": "reference_image", "image_bytes": picture.Bytes()}}
+			}
 			requests := 0
 			service := &Service{connectionSecrets: make(connectionSecrets, 32)}
 			provider := AIProvider{ID: newID(), Adapter: volcVisual}
@@ -134,8 +139,19 @@ func TestVisualDrawingProtocol(t *testing.T) {
 							t.Error("incorrect text-to-image payload")
 						}
 					case volcImageToImage:
-						if !reflect.DeepEqual(input["image_urls"], []any{reference}) || !strings.Contains(fmt.Sprint(input["prompt"]), "测试剧") {
+						if !strings.Contains(fmt.Sprint(input["prompt"]), "测试剧") {
 							t.Error("incorrect image-to-image payload")
+						}
+						if test.inline {
+							var inline struct {
+								Images [][]byte `json:"binary_data_base64"`
+							}
+							if json.Unmarshal(raw, &inline) != nil || len(inline.Images) != 1 ||
+								!bytes.Equal(inline.Images[0], picture.Bytes()) || input["image_urls"] != nil {
+								t.Error("local reference must be transmitted as one Base64 image")
+							}
+						} else if !reflect.DeepEqual(input["image_urls"], []any{reference}) {
+							t.Error("incorrect remote reference URL")
 						}
 					case volcImageEffects:
 						if input["image_input1"] != reference || input["template_id"] != "my_world" || input["prompt"] != nil {
@@ -148,7 +164,7 @@ func TestVisualDrawingProtocol(t *testing.T) {
 						body = `{"code":10000,"data":{"task_id":"art-task"}}`
 					}
 				case "CVSync2AsyncGetResult":
-					if input["task_id"] != "art-task" || input["req_json"] != `{"return_url":true}` {
+					if input["task_id"] != "art-task" || input["req_json"] != `{"return_url":false}` {
 						t.Error("incorrect poll payload")
 					}
 					body = `{"code":10000,"data":{"status":"done","image_urls":["https://images.example.com/result?token=temporary"]}}`
@@ -157,6 +173,7 @@ func TestVisualDrawingProtocol(t *testing.T) {
 				}
 				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}
+			service.visualHTTP = service.externalHTTP
 			claim := claimedAttempt{job: AIJob{Model: model, Input: json.RawMessage(`{"title":"测试剧","template_id":"my_world"}`)},
 				attempt: AIAttempt{Deadline: time.Now().Add(time.Minute)}}
 			first, diagnostic := service.visualDrawing(context.Background(), endpoint, credential, claim, true, assets)
@@ -206,6 +223,7 @@ func TestMediaKitDrawingUsesExistingAPIKey(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
+	service.visualHTTP = service.externalHTTP
 
 	claim := claimedAttempt{provider: provider, attempt: AIAttempt{ProviderJobID: "cloud-task", SubmitStarted: true}}
 	for _, model := range provider.Models {

@@ -3,12 +3,6 @@ import { RouteName } from './names'
 /** @type {import('vue-router').RouteRecordRaw[]} */
 const routerMap = [
   {
-    path: '/production/dramas/:dramaId/storyboard',
-    name: RouteName.storyboardWorkbench,
-    component: () => import('../views/production/storyboard/StoryboardWorkbench.vue'),
-    meta: { title: '分镜演算台', section: 'production' },
-  },
-  {
     path: '/activation',
     name: RouteName.activation,
     component: () => import('../views/activation/ActivationPage.vue'),
@@ -25,40 +19,43 @@ const routerMap = [
         meta: { title: '首页', section: 'home' },
       },
       {
-        path: 'production',
-        redirect: { name: RouteName.transcode },
-        meta: { section: 'production' },
-        children: [
-          {
-            path: 'transcode',
-            name: RouteName.transcode,
-            component: () => import('../views/production/transcode/DramaLibraryPage.vue'),
-            meta: { title: '剧目管理' },
-          },
-          {
-            path: 'dramas/:dramaId',
-            name: RouteName.dramaDetail,
-            component: () => import('../views/production/transcode/DramaDetailPage.vue'),
-            meta: { title: '剧目详情' },
-          },
-          {
-            path: 'transcode/new',
-            name: RouteName.transcodeNew,
-            redirect: { name: RouteName.tasks, query: { kind: 'transcode' } },
-          },
-          {
-            path: 'erase',
-            name: RouteName.erase,
-            component: () => import('../views/production/erase/ErasePage.vue'),
-            meta: { title: '独立去字幕' },
-          },
-          {
-            path: 'draft',
-            name: RouteName.draft,
-            component: () => import('../views/production/draft/DraftPage.vue'),
-            meta: { title: '制作工程图' },
-          },
-        ],
+        path: 'script-factory',
+        name: RouteName.scriptFactory,
+        beforeEnter: (to) => typeof to.query.drama === 'string' && to.query.drama
+          ? { name: RouteName.scriptFactoryDetail, params: { dramaId: to.query.drama }, query: { episode: to.query.episode } }
+          : true,
+        component: () => import('../views/remake/ScriptFactoryPage.vue'),
+        meta: { title: '剧本逆向工厂', section: 'script-factory' },
+      },
+      {
+        path: 'script-factory/:dramaId',
+        name: RouteName.scriptFactoryDetail,
+        component: () => import('../views/remake/ScriptFactoryDetailPage.vue'),
+        meta: { title: '逆向流水线', section: 'script-factory' },
+      },
+      {
+        path: 'storyboards',
+        name: RouteName.storyboardEntry,
+        component: () => import('../views/remake/StoryboardEntryPage.vue'),
+        meta: { title: '分镜画布创作台', section: 'storyboard-entry' },
+      },
+      {
+        path: 'storyboards/:canvasId',
+        name: RouteName.storyboardCanvas,
+        component: () => import('../views/remake/StoryboardCanvasPage.vue'),
+        meta: { title: '画布编辑', section: 'storyboard-entry' },
+      },
+      {
+        path: 'assets',
+        name: RouteName.personalAssets,
+        component: () => import('../views/remake/PersonalAssetsPage.vue'),
+        meta: { title: '素材资产库', section: 'personal-assets' },
+      },
+      {
+        path: 'style-presets',
+        name: RouteName.stylePresets,
+        component: () => import('../views/remake/StylePresetsPage.vue'),
+        meta: { title: '风格预设库', section: 'style-presets' },
       },
       {
         path: 'tasks',

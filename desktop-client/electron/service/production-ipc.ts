@@ -23,6 +23,7 @@ import { database, getPreferences } from './settings-store'
 import { planTranscode, transcodeEpisode } from './transcode'
 import type { SourceSpan, SourceVideo } from './transcode'
 import { TranscodePause } from './transcode-pause'
+import { createVideoProcessor, type VideoProcessor } from './video-processing'
 
 type Channel = Extract<keyof MediaOperations, `controller/production/${string}`>
 type Candidate = { id: string; name: string; title: string; directory: string; episodes: string[] }
@@ -252,7 +253,7 @@ async function generateSelectedMaterials(drama: ProductionDramaResult, outputDir
 }
 
 async function runTranscode(candidate: Candidate, drama: ProductionDramaResult, runID: string, prefs: Preferences, auth: Authorization,
-  signal: AbortSignal, pause: TranscodePause, update: () => void) {
+  signal: AbortSignal, video: VideoProcessor, pause: TranscodePause, update: () => void) {
   const issues: string[] = []
   const setStage = (stage?: string) => { drama.stage = stage; update() }
   const addIssue = (message: string) => {
@@ -297,6 +298,7 @@ async function runTranscode(candidate: Candidate, drama: ProductionDramaResult, 
     first.width === first.height ? [1080, 1080] : first.width > first.height ? [1920, 1080] : [1080, 1920]
   const config = {
     dimensions, preset: prefs.preset, episodeSeconds: prefs.episodeSeconds,
+    videoDecoding: prefs.videoDecoding, videoEncoding: prefs.videoEncoding,
     burnTitle: prefs.burnTitle, aiNotice: prefs.aiNotice, deepProcessing: prefs.deepProcessing,
   }
   const staging = await mkdtemp(path.join(root, '.workbench-transcode-'))
@@ -324,7 +326,7 @@ async function runTranscode(candidate: Candidate, drama: ProductionDramaResult, 
         if (prefs.burnTitle || prefs.aiNotice) {
           await copyFile(path.join(process.env.SystemRoot || 'C:\\Windows', 'Fonts', 'msyh.ttc'), path.join(temp, 'font.ttc'))
         }
-        const artifact = await transcodeEpisode(spans, output, name, temp, candidate.title, dimensions, prefs, permitSignal)
+        const artifact = await transcodeEpisode(spans, output, name, temp, candidate.title, dimensions, prefs, permitSignal, video)
         records.set(name, { bytes: artifact.bytes, sha256: artifact.sha256 })
         return artifact
       },
@@ -357,7 +359,7 @@ async function runTranscode(candidate: Candidate, drama: ProductionDramaResult, 
 }
 
 async function runDraft(candidate: Candidate, drama: ProductionDramaResult, prefs: Preferences, auth: Authorization,
-  signal: AbortSignal, update: () => void, prepared?: DraftPreparation) {
+  signal: AbortSignal, video: VideoProcessor, update: () => void, prepared?: DraftPreparation) {
   const root = await realpath(prefs.draftDir)
   const plans: PlannedEpisode[] = []
   const sources: SourceVideo[] = []
@@ -379,13 +381,13 @@ async function runDraft(candidate: Candidate, drama: ProductionDramaResult, pref
           if (error.code !== 'ENOENT') throw error
         })
         const folder = prior ? `${base} (${randomUUID().slice(0, 8)})` : base
-        if (!ready?.jobs.length) return createEpisodeDraft(source, root, title, folder, permitSignal)
+        if (!ready?.jobs.length) return createEpisodeDraft(source, root, title, folder, permitSignal, video)
         result.message = '正在等待云端处理结果'
         update()
         return processDraftMedia(auth.license.license_id, source, ready.jobs, permitSignal, async (media, visible, notes) => {
           result.message = '正在写入剪映草稿'
           update()
-          const artifact = await createEpisodeDraft(media, root, title, folder, permitSignal, visible)
+          const artifact = await createEpisodeDraft(media, root, title, folder, permitSignal, video, visible)
           return { ...artifact, notes: [...notes, ...artifact.notes] }
         })
       } })
@@ -454,6 +456,7 @@ export function registerProductionIpc(window: BrowserWindow) {
     controller = active
     try {
       const prefs = getPreferences().values
+      const video = createVideoProcessor(prefs, active.signal)
       const auth = await licensing.run(() => licensing.status())
       if (auth?.license.state !== 'active') throw new Error('请先激活有效授权，再开始制作')
       active.signal.throwIfAborted()
@@ -523,8 +526,8 @@ export function registerProductionIpc(window: BrowserWindow) {
           update()
           try {
             const candidate = candidates[i]!
-            if (pause) await runTranscode(candidate, drama, run.id, prefs, auth, active.signal, pause, update)
-            else await runDraft(candidate, drama, prefs, auth, active.signal, update, batch?.drafts[i])
+            if (pause) await runTranscode(candidate, drama, run.id, prefs, auth, active.signal, video, pause, update)
+            else await runDraft(candidate, drama, prefs, auth, active.signal, video, update, batch?.drafts[i])
           } catch (error) {
             drama.message = reason(error)
             for (const episode of drama.episodes.filter(({ state }) => busy(state))) Object.assign(episode, { state: 'failed', message: drama.message })

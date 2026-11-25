@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { MaterialRunKind } from '../../shared/materials'
 import { licensing } from './license-session'
 
-type CloudMaterialKind = Exclude<MaterialRunKind, 'cost' | 'shot_video'> | 'video_generation'
+type CloudMaterialKind = Exclude<MaterialRunKind, 'cost' | 'shot_video'> | 'video_generation' | 'image_generation'
 export type MaterialAsset = { bytes: Buffer; purpose: 'source_text' | 'reference_image' | 'storyboard_frame'; mime: string }
 export interface MaterialQuote {
   taskId: string

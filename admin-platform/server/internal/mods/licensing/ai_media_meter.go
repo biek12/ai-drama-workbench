@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/s3"
 	"gorm.io/gorm"
 )
 
@@ -42,23 +40,21 @@ func (s *Service) probeAIInput(ctx context.Context, job AIJob) (int64, string) {
 		if format == "" || asset.StorageVersion == "" || asset.SizeBytes <= 0 || asset.SizeBytes > 2<<30 {
 			return 0, "input_duration_unverified"
 		}
-		store, err := s.files.storageFor(db, asset.StorageProfileID)
+		store, err := s.files.storageFor(db, asset)
 		if err != nil {
 			return 0, "input_storage_unavailable"
 		}
-		object, err := store.client.GetObjectWithContext(ctx, &s3.GetObjectInput{
-			Bucket: aws.String(store.bucket), Key: aws.String(asset.storageKey()), VersionId: aws.String(asset.StorageVersion),
-		})
+		object, err := store.read(ctx, asset.storageKey(), asset.StorageVersion)
 		if err != nil {
 			return 0, "input_storage_unavailable"
 		}
-		defer object.Body.Close()
+		defer object.Close()
 		file, err := os.CreateTemp("", "workbench-ai-input-*")
 		if err != nil {
 			return 0, "input_storage_unavailable"
 		}
 		defer os.Remove(file.Name())
-		size, err := io.Copy(file, io.LimitReader(object.Body, asset.SizeBytes+1))
+		size, err := io.Copy(file, io.LimitReader(contextFileReader{ctx, object}, asset.SizeBytes+1))
 		closeErr := file.Close()
 		if err != nil || closeErr != nil || size != asset.SizeBytes {
 			return 0, "input_storage_unavailable"

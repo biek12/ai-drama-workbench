@@ -119,7 +119,7 @@ func listRecords[T any](s *Service, c *gin.Context, fields ...string) {
 		case "active":
 			query = query.Where("state IN ?", []string{"waiting", "running", "canceling"})
 		case "abnormal":
-			query = query.Where("(state IN ? OR failed_stage <> ?)", []string{"failed", "partial"}, "")
+			query = query.Where("(state IN ? OR failed_stage <> ?)", []string{"failed", "partial", "reconciling"}, "")
 		}
 	case *SupportIssue:
 		if c.Query("focus") == "waiting" {

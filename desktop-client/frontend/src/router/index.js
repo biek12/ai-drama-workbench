@@ -42,7 +42,7 @@ export function createAppRouter(pinia) {
       return
     }
     if (!auth.authorization) return { name: RouteName.activation }
-    if (to.meta.section === 'production' && !auth.active) return { name: RouteName.accountLicense }
+    if (['script-factory', 'storyboard-entry', 'personal-assets', 'style-presets'].includes(String(to.meta.section)) && !auth.active) return { name: RouteName.accountLicense }
     if (to.name === RouteName.home && !auth.active) return { name: RouteName.accountLicense }
   })
 

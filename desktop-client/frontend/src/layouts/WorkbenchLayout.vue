@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import {
+  BgColorsOutlined,
   CustomerServiceOutlined,
+  FileTextOutlined,
+  FolderOpenOutlined,
   HomeOutlined,
   LockOutlined,
   LogoutOutlined,
@@ -9,6 +12,7 @@ import {
   VideoCameraOutlined,
 } from '@ant-design/icons-vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import type { CSSProperties } from 'vue'
 import { App } from 'ant-design-vue'
 import { licenseRequest } from '../api/licensing'
 import { errorMessage } from '../api/settings'
@@ -31,15 +35,29 @@ const auth = useLicenseStore()
 const production = useProductionStore()
 const { message } = App.useApp()
 const leaving = ref(false)
+const sidebarMarker = ref<HTMLElement | null>(null)
+const sidebarMarkerStyle = ref<CSSProperties>()
+let sidebarResize: ResizeObserver | undefined
 let heartbeat: number | undefined
-const productionNavigation = [
-  { section: 'production', label: '剧目管理', name: RouteName.transcode, icon: VideoCameraOutlined },
-  { section: 'tasks', label: '任务中心', name: RouteName.tasks, icon: ProfileOutlined },
+const navigation = [
+  { key: 'create', label: '创作', items: [
+    { section: 'home', label: '首页', name: RouteName.home, icon: HomeOutlined },
+    { section: 'script-factory', label: '剧本逆向工厂', name: RouteName.scriptFactory, icon: FileTextOutlined },
+    { section: 'storyboard-entry', label: '分镜画布创作台', name: RouteName.storyboardEntry, icon: VideoCameraOutlined },
+  ] },
+  { key: 'assets', label: '资产', items: [
+    { section: 'personal-assets', label: '素材资产库', name: RouteName.personalAssets, icon: FolderOpenOutlined },
+    { section: 'style-presets', label: '风格预设库', name: RouteName.stylePresets, icon: BgColorsOutlined },
+  ] },
+  { key: 'system', label: '系统', items: [
+    { section: 'tasks', label: '任务中心', name: RouteName.tasks, icon: ProfileOutlined },
+  ] },
 ]
 const canProduce = computed(() => preview.active || auth.active)
 const canViewTasks = computed(() => canProduce.value || !!auth.authorization)
+const visibleNavigation = computed(() => navigation.filter(({ key }) => key === 'system' ? canViewTasks.value : canProduce.value))
 const boundedView = computed(() => {
-  if (route.name === RouteName.transcode) return true
+  if (route.name === RouteName.scriptFactory) return true
   if (route.name !== RouteName.tasks) return false
   if (route.query.run) return route.query.kind === 'transcode' ||
     production.runs.some(({ id, kind }) => id === route.query.run && kind === 'transcode')
@@ -48,7 +66,7 @@ const boundedView = computed(() => {
 })
 const sectionLabels = new Map([
   ['home', '首页'],
-  ['production', '制作中心'],
+  ['storyboard-entry', '分镜画布创作台'],
   ['tasks', '任务中心'],
   ['settings', '设置'],
   ['account', '授权与额度'],
@@ -59,9 +77,7 @@ const breadcrumb = computed(() => {
   const parts = ['工作台']
   const section = typeof route.meta.section === 'string' ? route.meta.section : ''
   const sectionLabel = sectionLabels.get(section)
-  if (section === 'tasks') parts.push('制作中心')
   if (sectionLabel) parts.push(sectionLabel)
-  if (section === 'production' && route.name !== RouteName.transcode) parts.push('剧目管理')
   const title = typeof route.meta.title === 'string' ? route.meta.title : ''
   if (title && title !== sectionLabel) parts.push(title)
   return parts
@@ -82,6 +98,22 @@ const pageKey = computed(() => {
   return route.path
 })
 
+function updateSidebarMarker(): void {
+  const sidebar = sidebarMarker.value?.parentElement
+  const selected = sidebar?.querySelector('.sidebar-link.is-selected')
+  if (!sidebar || !selected) {
+    sidebarMarkerStyle.value = undefined
+    return
+  }
+
+  const menu = sidebar.getBoundingClientRect()
+  const link = selected.getBoundingClientRect()
+  sidebarMarkerStyle.value = {
+    transform: `translate(${link.left - menu.left}px, ${link.top - menu.top}px)`,
+    '--sidebar-row-height': `${link.height}px`,
+  }
+}
+
 async function leave(): Promise<void> {
   leaving.value = true
   try {
@@ -99,11 +131,22 @@ async function leave(): Promise<void> {
 }
 
 onMounted(() => {
+  const sidebar = sidebarMarker.value?.parentElement
+  if (sidebar) {
+    updateSidebarMarker()
+    sidebarResize = new ResizeObserver(updateSidebarMarker)
+    sidebarResize.observe(sidebar)
+    sidebar.querySelectorAll(':scope > nav').forEach((nav) => sidebarResize?.observe(nav))
+  }
   heartbeat = window.setInterval(() => {
     if (auth.authorization) void auth.verify()
   }, 60000)
 })
-onUnmounted(() => window.clearInterval(heartbeat))
+onUnmounted(() => {
+  sidebarResize?.disconnect()
+  window.clearInterval(heartbeat)
+})
+watch([() => route.fullPath, canProduce, canViewTasks], updateSidebarMarker, { flush: 'post' })
 watch(() => auth.authorization, (value, old) => {
   if (value?.license.license_id !== old?.license.license_id) production.reset()
   if (!value && old && !leaving.value) void router.replace({ name: RouteName.activation })
@@ -112,7 +155,7 @@ watch(() => preview.active, (active) => {
   if (!active) production.reset()
 })
 watch(() => auth.active, (active) => {
-  if (!active && ['production', 'home'].includes(String(route.meta.section)) && auth.authorization) {
+  if (!active && ['home', 'script-factory', 'storyboard-entry', 'personal-assets', 'style-presets'].includes(String(route.meta.section)) && auth.authorization) {
     void router.replace({ name: RouteName.accountLicense })
   }
 })
@@ -158,20 +201,12 @@ watch(() => auth.active, (active) => {
 
     <a-layout class="workbench">
       <a-layout-sider :width="metrics.sidebarWidth" class="sidebar">
+        <span v-show="sidebarMarkerStyle" ref="sidebarMarker" class="sidebar-marker" :style="sidebarMarkerStyle" aria-hidden="true"></span>
         <nav class="sidebar-nav" aria-label="工作台导航">
-          <RouterLink
-            v-if="canProduce"
-            :to="{ name: RouteName.home }"
-            class="sidebar-link"
-            :class="{ 'is-selected': route.meta.section === 'home' }"
-          >
-            <HomeOutlined aria-hidden="true" />
-            首页
-          </RouterLink>
-          <section v-if="canViewTasks" class="sidebar-group" aria-labelledby="production-nav-heading">
-            <h2 id="production-nav-heading">制作中心</h2>
+          <section v-for="group in visibleNavigation" :key="group.key" class="sidebar-group" :aria-labelledby="'nav-' + group.key">
+            <h2 :id="'nav-' + group.key">{{ group.label }}</h2>
             <RouterLink
-              v-for="item in productionNavigation.filter((entry) => entry.section === 'tasks' || canProduce)"
+              v-for="item in group.items"
               :key="item.section"
               :to="{ name: item.name }"
               class="sidebar-link"
@@ -204,11 +239,8 @@ watch(() => auth.active, (active) => {
       </a-layout-sider>
 
       <a-layout class="workbench-main">
-        <a-layout-content class="page-content" :class="{
-          'page-content--library': route.name === RouteName.transcode,
-          'page-content--drama-detail': route.name === RouteName.dramaDetail,
-        }">
-          <div class="content-width">
+        <a-layout-content class="page-content" :class="{ 'page-content--library': route.name === RouteName.scriptFactory }">
+          <div class="content-width" :class="{ 'content-width--canvas': route.meta.section === 'storyboard-entry' }">
             <RouterView v-slot="{ Component }">
               <Transition name="page" mode="out-in">
                 <div :key="pageKey" :class="{ 'workbench-bounded-view': boundedView }">
@@ -234,9 +266,23 @@ watch(() => auth.active, (active) => {
   background: var(--chrome-canvas, var(--chrome));
 
   :deep(.ant-layout-sider-children) {
+    position: relative;
     display: flex;
     flex-direction: column;
   }
+}
+
+.sidebar-marker {
+  position: absolute;
+  z-index: 1;
+  top: var(--sp-2);
+  left: calc(-1 * var(--sp-3));
+  width: 3px;
+  height: calc(var(--sidebar-row-height) - 2 * var(--sp-2));
+  border-radius: 0 3px 3px 0;
+  background: var(--chrome-accent);
+  pointer-events: none;
+  transition: transform 220ms var(--motion-ease), height 220ms var(--motion-ease);
 }
 
 .sidebar-nav {
@@ -259,8 +305,38 @@ watch(() => auth.active, (active) => {
   }
 }
 
-.sidebar-link {
+.sidebar-group:first-child { margin-top: 0; }
+
+.sidebar-link,
+.sidebar-help :deep(.appearance-picker--sidebar) {
   position: relative;
+  isolation: isolate;
+  transition: color 180ms var(--motion-ease);
+
+  &::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    border-radius: inherit;
+    background: color-mix(in srgb, var(--chrome-accent) 14%, transparent);
+    opacity: 0;
+    transform: scale(.96, .86);
+    pointer-events: none;
+    transition: opacity 180ms var(--motion-ease), transform 180ms var(--motion-ease);
+  }
+
+  &:is(:hover, :focus-visible, [aria-expanded='true']) {
+    color: var(--chrome-text);
+
+    &::before {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}
+
+.sidebar-link {
   display: flex;
   align-items: center;
   gap: var(--sp-3);
@@ -268,31 +344,37 @@ watch(() => auth.active, (active) => {
   padding-inline: var(--sp-3);
   border-radius: var(--radius-md);
   color: var(--chrome-muted);
-  transition: color 0.18s ease, background 0.18s ease;
+
+  &::after {
+    content: '';
+    position: absolute;
+    z-index: -2;
+    inset: 0;
+    border-radius: inherit;
+    background: var(--chrome-hover);
+    background-image: var(--glow-selection, none);
+    opacity: 0;
+    transform: scale(.96, .86);
+    pointer-events: none;
+    transition: opacity 220ms var(--motion-ease), transform 220ms var(--motion-ease);
+  }
 
   :deep(.anticon) {
     font-size: 16px;
+    transition: color 180ms var(--motion-ease), transform 180ms var(--motion-ease);
   }
 
-  &:hover {
-    color: var(--chrome-text);
-    background: var(--chrome-hover);
+  &:is(:hover, :focus-visible) :deep(.anticon) {
+    transform: translateX(3px);
   }
 
   &.is-selected {
     color: var(--chrome-text);
-    background: var(--chrome-hover);
-    background-image: var(--glow-selection, none);
     font-weight: 600;
 
-    &::before {
-      content: '';
-      display: var(--sidebar-marker-display, block);
-      position: absolute;
-      inset: 8px auto 8px calc(-1 * var(--sp-3));
-      width: 3px;
-      border-radius: 0 3px 3px 0;
-      background: var(--chrome-accent);
+    &::after {
+      opacity: 1;
+      transform: none;
     }
 
     :deep(.anticon) {
@@ -404,10 +486,6 @@ watch(() => auth.active, (active) => {
 
 .page-content--library > .content-width {
   max-width: clamp(1180px, 78%, 1740px);
-}
-
-.page-content--drama-detail > .content-width {
-  max-width: clamp(1180px, 72%, 1560px);
 }
 
 @media (min-width: 1600px) {

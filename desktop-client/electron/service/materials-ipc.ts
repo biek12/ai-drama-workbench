@@ -12,11 +12,13 @@ import { CloudError } from './cloud'
 import { licensing } from './license-session'
 import { getLibraryDrama } from './drama-library-store'
 import { database, getPreferences, getReportProfile } from './settings-store'
-import { locateDraftInputs, resolveOutputEpisode } from './media-ipc'
+import { locateDraftInputs, remakeTitleSource, resolveOutputEpisode } from './media-ipc'
 import {
   findPosterReference, findSynopsis, frameAt, mediaDuration, normalizeImage, readMaterialFile, storyboardFrames,
 } from './material-media'
 import { costFiles, storyboardFiles, type MaterialFile, type ShotAnalysis } from './material-render'
+import { controlStoryboardWorkflow, exportPipelineVideo, listStoryboardWorkflows, readStoryboardWorkflow, startStoryboardWorkflow } from './storyboard-workflow'
+import { listPipelineTitles, readPipelineProject, savePipelineProject } from './script-pipeline'
 import { createMaterialQuote, discardMaterialQuote, readMaterialJob, submitMaterialQuote, type MaterialAsset, type MaterialQuote } from './material-cloud'
 import {
   analyzeOriginalNovel, listOverviewVersions, parseSynopsis, readNovel, readOverviewPoster,
@@ -28,6 +30,7 @@ interface StoredRun {
   outputId?: string
   title: string
   source: string
+  license?: string
   storyboardLayout?: number
   storyboardEpisodes?: { episode: string; number: number; state: StoryboardEpisode['state'] }[]
   steps?: CloudStep[]
@@ -400,7 +403,7 @@ async function alreadyCreated(dramaId: string, directory: string, title: string,
   return false
 }
 
-async function start(input: MaterialRequest): Promise<MaterialRun> {
+async function start(input: MaterialRequest, importTitle?: string): Promise<MaterialRun> {
   if (!isDramaId(input?.dramaId) || (input.kind !== 'title' && !Object.hasOwn(materialLabels, input.kind))) throw new Error('剧目或材料类型无效')
   if (input.episode !== undefined && (input.kind !== 'storyboard' || typeof input.episode !== 'string' || !input.episode)) {
     throw new Error('请选择要分析的成片分集')
@@ -413,9 +416,17 @@ async function start(input: MaterialRequest): Promise<MaterialRun> {
   }
   const lock = input.dramaId
   if (operating.has(lock)) throw new Error('这部剧已有补图操作，请等待完成')
-  const pending = listRuns(lock).find((item) => item.kind === input.kind && item.state === 'working')
+  const runs = listRuns(lock)
+  if (importTitle) {
+    const existing = runs.find((item) => item.kind === 'title' && item.state === 'done' && findRun(item.id).title === importTitle)
+    if (existing) return existing
+  }
+  const pending = runs.find((item) => item.kind === input.kind && item.state === 'working')
   if (pending) {
-    if (input.kind === 'title') return pending
+    if (input.kind === 'title') {
+      if (importTitle && findRun(pending.id).title !== importTitle) throw new Error('上一批剧名仍在生成，请稍后再试')
+      return pending
+    }
     throw new Error('该材料已有正在处理的记录')
   }
   operating.add(lock)
@@ -423,19 +434,24 @@ async function start(input: MaterialRequest): Promise<MaterialRun> {
     run: { id: randomUUID(), dramaId: input.dramaId, kind: input.kind, mode: input.kind === 'cost' ? 'local' : 'ai',
       state: 'working', createdAt: new Date().toISOString() },
     outputId: input.outputId, title: '', source: '',
+    license: importTitle ? licensing.currentLicenseID() : undefined,
     steps: [],
   }
   const steps = record.steps ?? []
   try {
     if (input.kind === 'title') {
-      const { entry, source } = await dramaSource(input.dramaId)
-      const originalTitle = [...entry.drama.name].slice(0, 120).join('')
-      const synopsis = await readOverviewSynopsis({ id: input.dramaId, name: entry.drama.name, outputTitle: entry.drama.outputTitle, source })
-      const text = novelContext(input.dramaId, synopsis?.text)
-      const assets: MaterialAsset[] = text ? [{ bytes: Buffer.from(text), purpose: 'source_text', mime: 'text/plain' }] : []
-      record.title = originalTitle
-      record.source = [synopsis?.source, readNovel(input.dramaId) && '已确认原著'].filter(Boolean).join('、') || '原剧名'
-      const quote = await createMaterialQuote('title', originalTitle, 1, assets, { original_title: originalTitle })
+      const assets: MaterialAsset[] = []
+      record.title = importTitle ?? ''
+      record.source = '原剧名'
+      if (!importTitle) {
+        const { entry, source } = await dramaSource(input.dramaId)
+        record.title = [...entry.drama.name].slice(0, 120).join('')
+        const synopsis = await readOverviewSynopsis({ id: input.dramaId, name: entry.drama.name, outputTitle: entry.drama.outputTitle, source })
+        const text = novelContext(input.dramaId, synopsis?.text)
+        if (text) assets.push({ bytes: Buffer.from(text), purpose: 'source_text', mime: 'text/plain' })
+        record.source = [synopsis?.source, readNovel(input.dramaId) && '已确认原著'].filter(Boolean).join('、') || record.source
+      }
+      const quote = await createMaterialQuote('title', record.title, 1, assets, { original_title: record.title })
       steps.push({ id: randomUUID(), quote })
       record.run.amount = quote.amount
       record.run.billingUnit = 'cny_micros'
@@ -537,6 +553,7 @@ async function start(input: MaterialRequest): Promise<MaterialRun> {
     persist(record)
     return await checkRun(record.run.id)
   } catch (error) {
+    if (importTitle && steps.length) return persist(record)
     for (const step of steps) await discardMaterialQuote(step.quote, step.id).catch(() => undefined)
     for (const episode of record.storyboardEpisodes ?? []) episode.state = 'failed'
     return persist({ ...record, run: { ...record.run, state: 'failed', message: message(error) }, steps: undefined })
@@ -547,6 +564,7 @@ async function start(input: MaterialRequest): Promise<MaterialRun> {
 
 async function checkRun(id: string): Promise<MaterialRun> {
   const record = findRun(id)
+  if (record.license && record.license !== licensing.currentLicenseID()) throw new Error('激活账号已切换，请切回原账号查看生成结果')
   if (!record.steps?.length || record.run.state !== 'working' || operating.has(id)) return record.run
   operating.add(id)
   try {
@@ -566,15 +584,17 @@ async function checkRun(id: string): Promise<MaterialRun> {
         if (result.state === 'failed' || result.state === 'canceled') {
           step.state = 'failed'
           if (result.diagnostic === 'visual_request_rejected') record.run.message = '火山智能绘图拒绝请求，请核对服务权限、提示词或参考图'
+          if (result.diagnostic === 'visual_permission_denied') record.run.message = '当前火山 API Key 无权调用智能绘图，请核对视觉智能（cv）授权和所选模型的开通状态'
           if (result.diagnostic === 'visual_rate_limit') record.run.message = '火山智能绘图调用受限，请稍后重试'
           if (result.diagnostic === 'ark_request_rejected') record.run.message = '火山方舟拒绝请求，请核对推理权限和 Lite 模型开通状态'
+          if (result.diagnostic === 'ark_model_not_open') record.run.message = '当前火山方舟账号未开通该模型，请在方舟控制台开通后重试'
           if (result.diagnostic === 'ark_rate_limit') record.run.message = '火山方舟调用受限，请稍后重试'
           if (result.diagnostic === 'ark_invalid_source') record.run.message = '剧情素材无效，请检查源剧情文本'
           if (result.diagnostic === 'ark_invalid_output') record.run.message = '火山方舟未返回有效文本，请重试'
         }
       } catch (error) {
         if (!step.jobId && error instanceof CloudError &&
-          ['QUOTE_CHANGED', 'PROVIDER_CHANGED', 'PROVIDER_UNAVAILABLE', 'AI_BUDGET_UNAVAILABLE', 'INSUFFICIENT_QUOTA'].includes(error.code)) {
+          ['QUOTE_CHANGED', 'QUOTE_EXPIRED', 'PROVIDER_CHANGED', 'PROVIDER_UNAVAILABLE', 'AI_BUDGET_UNAVAILABLE', 'INSUFFICIENT_QUOTA'].includes(error.code)) {
           step.state = 'failed'
           record.run.message = message(error)
         } else throw error
@@ -656,8 +676,10 @@ export function registerMaterialsIpc(window: BrowserWindow, preview: (file: stri
     refreshing = true
     try {
       const pending = database().prepare(`
-        SELECT id FROM material_run WHERE json_extract(state_json, '$.run.state') = 'working' ORDER BY created_at
-      `).all()
+        SELECT id FROM material_run WHERE json_extract(state_json, '$.run.state') = 'working'
+          AND (json_extract(state_json, '$.license') IS NULL OR json_extract(state_json, '$.license') = ?)
+        ORDER BY created_at
+      `).all(licensing.currentLicenseID() ?? null)
       for (const row of pending) {
         if (closed) return
         if (typeof row.id === 'string') await checkRun(row.id)
@@ -711,9 +733,19 @@ export function registerMaterialsIpc(window: BrowserWindow, preview: (file: stri
   })
   handle('controller/materials/list', ({ dramaId, scope }) => listRuns(dramaId, scope))
   handle('controller/materials/start', start)
+  handle('controller/materials/startRemakeTitle', ({ id, originalTitle }) =>
+    start({ dramaId: id, kind: 'title' }, remakeTitleSource(window, id, originalTitle)))
   handle('controller/materials/check', ({ id }) => checkRun(id))
   handle('controller/materials/storyboardProgress', ({ dramaId }) => storyboardProgress(dramaId))
   handle('controller/materials/readStoryboard', readStoryboard)
+  handle('controller/materials/readWorkflow', (input) => readStoryboardWorkflow(input, preview))
+  handle('controller/materials/listWorkflows', ({ dramaId }) => listStoryboardWorkflows(dramaId))
+  handle('controller/materials/startWorkflow', (input) => startStoryboardWorkflow(input, preview))
+  handle('controller/materials/controlWorkflow', (input) => controlStoryboardWorkflow(input, preview))
+  handle('controller/materials/readPipelineProject', ({ dramaId }) => readPipelineProject(dramaId))
+  handle('controller/materials/listPipelineTitles', listPipelineTitles)
+  handle('controller/materials/savePipelineProject', ({ dramaId, project }) => savePipelineProject(dramaId, project))
+  handle('controller/materials/exportPipelineVideo', (input) => exportPipelineVideo(window, input))
   handle('controller/materials/getStoryboardProject', ({ dramaId }) => getStoryboardProject(dramaId))
   handle('controller/materials/saveStoryboardProject', ({ dramaId, project }) => saveStoryboardProject(dramaId, project))
   handle('controller/materials/quoteShotVideo', async (input) => {

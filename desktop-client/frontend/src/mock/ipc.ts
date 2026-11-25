@@ -1,6 +1,11 @@
 import type { MediaOperations } from '../../../shared/production'
 import type { SettingsOperations } from '../../../shared/settings'
 import type { MaterialOperations, MaterialRequest } from '../../../shared/materials'
+import type { AssetOperations } from '../../../shared/personal-assets'
+import type { CanvasOperations } from '../../../shared/storyboard-canvas'
+import { createPreviewCanvas, listPreviewCanvases, readPreviewCanvas, updatePreviewCanvas } from './storyboard-canvas'
+import { bindPreviewAsset, createPreviewAsset, editPreviewAsset, previewAsset, previewAssets, previewBindings, previewUsage, reviewPreviewAsset, unbindPreviewAsset } from './personal-assets'
+import { controlDemoWorkflow, listDemoWorkflows, readDemoPipelineProject, readDemoWorkflow, saveDemoPipelineProject, startDemoWorkflow } from './storyboard-workflow'
 import { ipcApiRoute } from '../api/index.js'
 import {
   previewDefaultDirectories, previewDrama, previewLibrary, previewPreferences, previewProductionRuns, previewReportProfile,
@@ -24,6 +29,19 @@ function draftTarget() {
 
 const handlers = new Map<string, (input: unknown) => unknown>([
   [ipcApiRoute.test, () => 'hello electron-egg'],
+  ['controller/canvas/list', () => wrap(listPreviewCanvases())],
+  ['controller/canvas/read', (input) => wrap(readPreviewCanvas((input as CanvasOperations['controller/canvas/read'][0]).id))],
+  ['controller/canvas/create', (input) => wrap(createPreviewCanvas(input as CanvasOperations['controller/canvas/create'][0]))],
+  ['controller/canvas/update', (input) => wrap(updatePreviewCanvas(input as CanvasOperations['controller/canvas/update'][0]))],
+  ['controller/assets/list', () => wrap(previewAssets())],
+  ['controller/assets/read', (input) => wrap(previewAsset(input as AssetOperations['controller/assets/read'][0]))],
+  ['controller/assets/create', (input) => wrap(createPreviewAsset(input as AssetOperations['controller/assets/create'][0]))],
+  ['controller/assets/edit', (input) => wrap(editPreviewAsset(input as AssetOperations['controller/assets/edit'][0]))],
+  ['controller/assets/review', (input) => wrap(reviewPreviewAsset(input as AssetOperations['controller/assets/review'][0]))],
+  ['controller/assets/bindings', (input) => wrap(previewBindings(input as AssetOperations['controller/assets/bindings'][0]))],
+  ['controller/assets/usage', (input) => wrap(previewUsage(input as AssetOperations['controller/assets/usage'][0]))],
+  ['controller/assets/bind', (input) => wrap(bindPreviewAsset(input as AssetOperations['controller/assets/bind'][0]))],
+  ['controller/assets/unbind', (input) => wrap(unbindPreviewAsset(input as AssetOperations['controller/assets/unbind'][0]))],
   ['controller/settings/get', () => wrap(previewPreferences())],
   ['controller/settings/update', (input) => wrap(savePreviewPreferences(input as SettingsOperations['controller/settings/update'][0]))],
   ['controller/settings/getReportProfile', () => wrap(previewReportProfile())],
@@ -33,6 +51,7 @@ const handlers = new Map<string, (input: unknown) => unknown>([
     return wrap(previewPreferences().values[field])
   }],
   ['controller/media/readLibrary', () => wrap(previewLibrary())],
+  ['controller/media/listRemakeImports', () => wrap([])],
   ['controller/media/pickWorkDirectory', () => wrap(previewLibrary())],
   ['controller/media/getDrama', (input) => wrap(previewDrama(input as MediaOperations['controller/media/getDrama'][0]))],
   ['controller/media/previewEpisode', () => { throw new Error('请在桌面版播放本机转码成片') }],
@@ -65,6 +84,22 @@ const handlers = new Map<string, (input: unknown) => unknown>([
   ['controller/materials/check', (input) => wrap(updatePreviewMaterial((input as { id: string }).id))],
   ['controller/materials/open', () => { throw new Error('请在桌面版打开本机制作材料') }],
   ['controller/materials/storyboardProgress', (input) => wrap(previewStoryboardProgress((input as { dramaId: string }).dramaId))],
+  ['controller/materials/listWorkflows', (input) => wrap(listDemoWorkflows((input as { dramaId: string }).dramaId))],
+  ['controller/materials/readWorkflow', (input) => wrap(readDemoWorkflow(input as MaterialOperations['controller/materials/readWorkflow'][0]))],
+  ['controller/materials/startWorkflow', (input) => wrap(startDemoWorkflow(input as MaterialOperations['controller/materials/startWorkflow'][0]))],
+  ['controller/materials/controlWorkflow', (input) => wrap(controlDemoWorkflow(input as MaterialOperations['controller/materials/controlWorkflow'][0]))],
+  ['controller/materials/readPipelineProject', (input) => {
+    const { dramaId } = input as MaterialOperations['controller/materials/readPipelineProject'][0]
+    const drama = previewDrama({ id: dramaId })?.drama
+    return wrap(readDemoPipelineProject(dramaId, drama?.outputTitle || drama?.name || ''))
+  }],
+  ['controller/materials/listPipelineTitles', () => wrap(Object.fromEntries(
+    previewLibrary().dramas.map(({ id, outputTitle, name }) => [id, readDemoPipelineProject(id, outputTitle || name).title]),
+  ))],
+  ['controller/materials/savePipelineProject', (input) => {
+    const { dramaId, project } = input as MaterialOperations['controller/materials/savePipelineProject'][0]
+    return wrap(saveDemoPipelineProject(dramaId, project))
+  }],
   ['controller/materials/readStoryboard', (input) => {
     const { outputId, episode } = input as MaterialOperations['controller/materials/readStoryboard'][0]
     return wrap(previewStoryboard(outputId, episode))

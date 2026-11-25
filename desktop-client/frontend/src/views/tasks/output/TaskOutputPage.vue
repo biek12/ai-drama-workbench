@@ -1,11 +1,7 @@
 <script setup lang="ts">
-import { useRoute } from 'vue-router'
-import RouteButton from '../../../components/RouteButton.vue'
 import type { DemoTask } from '../../../demo/tasks'
-import { RouteName } from '../../../router/names'
 
 defineProps<{ task: DemoTask }>()
-const route = useRoute()
 </script>
 
 <template>
@@ -19,13 +15,6 @@ const route = useRoute()
     <a-space class="mt-4" wrap>
       <a-button disabled>预览产物</a-button>
       <a-button disabled>打开产物目录</a-button>
-      <RouteButton
-        v-if="task.kind === 'transcode'"
-        :to="{ name: RouteName.draft, query: { ...route.query, fromTask: task.id } }"
-        type="primary"
-      >
-        制作工程图
-      </RouteButton>
     </a-space>
   </a-card>
 </template>

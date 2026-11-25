@@ -21,6 +21,16 @@ export interface LibraryDrama extends DramaSource {
   available: boolean
 }
 
+export type RemakeImportMode = 'directory' | 'files'
+export interface RemakeImportSelection {
+  id: string
+  originalTitle: string
+  firstEpisode: string
+  episodeCount: number
+  totalBytes: number
+  mode: RemakeImportMode
+}
+
 export interface DramaDetail {
   directory: string
   drama: LibraryDrama
@@ -146,6 +156,11 @@ export interface DraftCloudQuote {
 
 export interface MediaOperations {
   'controller/media/readLibrary': [undefined, DramaLibrary]
+  'controller/media/listRemakeImports': [undefined, LibraryDrama[]]
+  'controller/media/pickRemakeImport': [{ mode: RemakeImportMode }, RemakeImportSelection | null]
+  'controller/media/discardRemakeImport': [{ id: string }, true]
+  'controller/media/importRemakeFiles': [{ id: string; originalTitle: string; outputTitle: string }, LibraryDrama]
+  'controller/media/addRemakeFiles': [{ dramaId: string }, LibraryDrama | null]
   'controller/media/openWorkDirectory': [undefined, true]
   'controller/media/pickWorkDirectory': [undefined, DramaLibrary | null]
   'controller/media/getDrama': [{ id: string }, DramaDetail | null]

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { promisify } from 'node:util'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const require = createRequire(import.meta.url)
@@ -28,7 +27,6 @@ const frontend = path.join(fixture, 'public', 'dist')
 const profile = path.join(temp, 'profile')
 const documents = path.join(temp, 'documents')
 const desktopBinary = require('electron')
-const runFile = promisify(execFile)
 
 async function waitFor(read, label) {
   const deadline = Date.now() + 12_000
@@ -140,54 +138,6 @@ async function configureDesktop(client) {
   assert.equal(result.error, undefined, JSON.stringify(result.error))
 }
 
-async function checkOverviewHistory(client) {
-  const dramaId = await client.evaluate('location.hash.split("/")[3]')
-  assert.ok(dramaId, '获取桌面测试剧目标识')
-  const artifact = path.join(temp, 'overview-versions')
-  await mkdir(artifact)
-  await cp(path.join(root, 'public/images/logo-32.png'), path.join(artifact, '海报.png'))
-  await writeFile(path.join(artifact, '简介.txt'), '生成版本的简介，用于检查恢复旧版。')
-  const runs = [['poster', ['海报.png']], ['synopsis', ['简介.txt']], ['title', undefined, ['旧街重逢']]]
-    .map(([kind, files, titles]) => ({ id: 'appearance-history-' + kind, dramaId, kind, mode: 'ai', state: 'done',
-      createdAt: new Date().toISOString(), files, titles, directory: artifact }))
-  await runFile(desktopBinary, ['-e', `
-    const { DatabaseSync } = require('node:sqlite')
-    const store = new DatabaseSync(process.argv[1])
-    store.exec('PRAGMA busy_timeout = 3000')
-    const insert = store.prepare('INSERT INTO material_run (id, drama_id, created_at, state_json) VALUES (?, ?, ?, ?)')
-    for (const run of JSON.parse(process.argv[2])) insert.run(run.id, run.dramaId, run.createdAt, JSON.stringify({ run }))
-    store.close()
-  `, path.join(profile, 'workbench-data', 'settings.sqlite'), JSON.stringify(runs)], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true,
-  })
-
-  await client.click(textElement('.detail-navigation button', '刷新状态'))
-  const visibleTitles = 'Array.from(document.querySelectorAll(".ant-modal-title")).filter(title => title.getClientRects().length)'
-  const modal = (title) => visibleTitles + '.some(heading => heading.textContent.trim() === ' + JSON.stringify(title) +
-    ' && !heading.closest(".ant-modal").getAnimations().length)'
-  const close = () => client.wait(visibleTitles + '.length === 0', '弹窗关闭')
-  await client.wait('document.querySelector(".synopsis-text")?.textContent.includes("生成版本")', '读取最新生成简介')
-  await client.wait('document.querySelector(".poster-frame img")?.naturalWidth === 32', '读取最新生成海报')
-  for (const [kind, option] of [['剧名', '旧街重逢'], ['简介', '源素材简介'], ['海报', '源素材海报']]) {
-    await client.click(element('.overview button[aria-label="' + kind + '历史"]'))
-    await client.wait(modal(kind + '历史'), kind + '历史弹窗')
-    await client.click('Array.from(document.querySelectorAll(".version-option")).find(el => el.firstElementChild.textContent === ' + JSON.stringify(option) + ')')
-    await client.click(textElement('.ant-modal-footer button:not(:disabled)', '使用此版本'))
-    await close()
-  }
-  await client.click(textElement('.overview-resources button', '分析原小说'))
-  await client.wait(modal('原小说资料'), '打开原小说资料')
-  await client.wait('document.querySelector(".novel-match")?.textContent.includes("旧街来信")', '从本机署名资料识别原小说候选')
-  await client.click(textElement('.novel-match button', '填入核对'))
-  await client.click(textElement('.ant-modal-footer button:not(:disabled)', '确认并保存'))
-  await close()
-  await client.command('Page.reload')
-  await client.wait('document.querySelector(".overview h1")?.textContent === "旧街重逢" && ' +
-    'document.querySelector(".synopsis-text")?.textContent.includes("迟到的信") && ' +
-    'document.querySelector(".poster-frame img")?.naturalWidth === 200 && ' +
-    'document.querySelector(".overview-resources")?.textContent.includes("《旧街来信》")', '重新加载后保留选中的剧名、简介、海报和原著')
-}
-
 async function chooseTheme(client, name) {
   const trigger = element('.appearance-picker')
   await client.wait(trigger + '?.getAttribute("aria-expanded") === "false"', '上一次主题菜单已关闭')
@@ -199,66 +149,40 @@ async function chooseTheme(client, name) {
   await client.click(option, 0.35)
 }
 
-async function checkPalette(client, name, desktop, storyboard) {
+async function checkPalette(client, name, desktop) {
   await client.wait('document.documentElement.dataset.theme === ' + JSON.stringify(name), name + ' 主题应用')
   await client.mouse('mouseMoved', 4, 90)
   const snapshot = '(() => { ' +
     'const colors = getComputedStyle(document.documentElement); const token = (name) => { const node = document.createElement("i"); ' +
     'node.style.color = colors.getPropertyValue(name); document.body.append(node); const color = getComputedStyle(node).color; node.remove(); return color; }; ' +
     'const background = (selector) => getComputedStyle(document.querySelector(selector)).backgroundColor; ' +
-    'const page = document.querySelector(".story-workbench, .page-content"); const list = document.querySelector(".episode-nav") || page; ' +
-    'const ant = document.querySelector(".workbench-toolbar .ant-btn, .header-actions .ant-btn:not(.ant-btn-text)"); ' +
-    'return { page: getComputedStyle(page).backgroundColor, paper: token("--paper"), ant: getComputedStyle(ant).backgroundColor, surface: token("--surface"), inset: token("--surface-alt"), ' +
-    'navigation: background(document.querySelector(".workbench-nav") ? ".workbench-nav" : ".workbench-header"), ' +
+    'const page = document.querySelector(".page-content"); ' +
+    'const ant = document.querySelector(".header-actions .ant-btn:not(.ant-btn-text)"); ' +
+    'return { page: getComputedStyle(page).backgroundColor, paper: token("--paper"), ant: getComputedStyle(ant).backgroundColor, surface: token("--surface"), ' +
+    'navigation: background(".workbench-header"), ' +
     'titlebar: document.querySelector(".titlebar") ? background(".titlebar") : null, chrome: token("--chrome"), ' +
-    'scrollbar: getComputedStyle(list).scrollbarColor, thumb: token("--scrollbar-thumb"), width: getComputedStyle(list).scrollbarWidth, ' +
+    'scrollbar: getComputedStyle(page).scrollbarColor, thumb: token("--scrollbar-thumb"), width: getComputedStyle(page).scrollbarWidth, ' +
     'modal: document.querySelector(".ant-modal-content") ? background(".ant-modal-content") : null, scheme: colors.colorScheme }; })()'
-  const buttonBackground = (state) => name === 'glow' ? storyboard ? state.inset : 'rgba(0, 0, 0, 0)' : state.surface
+  const buttonBackground = (state) => name === 'glow' ? 'rgba(0, 0, 0, 0)' : state.surface
   const canvas = (state) => name === 'glow' ? 'rgba(0, 0, 0, 0)' : state.paper
   const state = await waitFor(async () => {
     const current = await client.evaluate(snapshot)
     return current.page === canvas(current) && current.ant === buttonBackground(current) ? current : undefined
   }, name + ' 页面与组件配色')
   assert.equal(state.ant, buttonBackground(state), name + ' Ant Design 控件')
-  assert.equal(state.navigation, storyboard && name !== 'glow' ? state.surface : canvas(state), name + ' 顶部导航')
+  assert.equal(state.navigation, canvas(state), name + ' 顶部导航')
   assert.equal(state.width, 'thin', name + ' 滚动条宽度')
   assert.match(state.scrollbar, new RegExp('^' + state.thumb.replace(/[()]/g, '\\$&') + ' rgba\\(0, 0, 0, 0\\)$'), name + ' 滚动条颜色')
   assert.equal(state.scheme, ['dark', 'midnight', 'violet'].includes(name) ? 'dark' : 'light', name + ' 原生控件配色')
   if (desktop) assert.equal(state.titlebar, 'rgba(0, 0, 0, 0)', name + ' Electron 窗口按钮背景跟随顶栏')
-  if (storyboard && state.modal) assert.equal(state.modal, state.surface, name + ' 弹窗')
   return state
 }
 
-async function checkRail(client) {
-  const width = () => client.evaluate('document.querySelector(".episode-rail").getBoundingClientRect().width')
-  const initial = await width()
-  const [x, y] = await client.evaluate('(() => { const box = document.querySelector(".episode-divider").getBoundingClientRect(); return [box.x + box.width / 2, box.y + 40]; })()')
-  assert.equal(await client.evaluate('document.elementFromPoint(' + x + ',' + y + ')?.className'), 'episode-divider', '鼠标命中分隔线')
-  await client.mouse('mousePressed', x, y, true)
-  await client.wait('Boolean(document.querySelector(".shot-workspace.is-resizing"))', '分隔线捕获指针')
-  await client.mouse('mouseMoved', x + 130, y, true)
-  await client.wait('Number(document.querySelector(".episode-divider").getAttribute("aria-valuenow")) === ' + (initial + 130))
-  await client.mouse('mouseReleased', x + 130, y)
-  await waitFor(async () => await width() === initial + 130, '鼠标拖宽分集栏')
-
-  await client.mouse('mousePressed', x + 130, y, true)
-  await client.wait('Boolean(document.querySelector(".shot-workspace.is-resizing"))', '分隔线再次捕获指针')
-  await client.mouse('mouseMoved', x + 85, y, true)
-  await client.wait('Number(document.querySelector(".episode-divider").getAttribute("aria-valuenow")) === ' + (initial + 85))
-  await client.mouse('mouseReleased', x + 85, y)
-  await waitFor(async () => await width() === initial + 85, '鼠标拖窄分集栏')
-
-  await client.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 })
-  await client.wait('Number(document.querySelector(".episode-divider").getAttribute("aria-valuenow")) === ' + (initial + 69))
-
-  const overflow = await client.evaluate('(() => { const list = document.querySelector(".episode-nav"); const main = document.querySelector(".shot-main"); ' +
-    'list.scrollTop = 160; return { listTop: list.scrollTop, mainTop: main.scrollTop, scrollWidth: list.scrollWidth, clientWidth: list.clientWidth, ' +
-    'workbenchOverflow: getComputedStyle(document.querySelector(".story-workbench")).overflowY }; })()')
-  assert.ok(overflow.listTop > 0, '长分集列表可纵向滚动')
-  assert.equal(overflow.mainTop, 0, '分集和内容各自滚动')
-  assert.equal(overflow.scrollWidth, overflow.clientWidth, '分集列表无横向滚动')
-  assert.equal(overflow.workbenchOverflow, 'hidden', '取消演算台外层重复滚动')
-  return initial + 69
+async function checkActivation(client) {
+  await client.wait('Boolean(document.querySelector(".activation-card"))', '激活页')
+  assert.equal(await client.evaluate('document.documentElement.dataset.theme'), 'glow', '激活页使用柔光')
+  assert.equal(await client.evaluate('Boolean(document.querySelector(".activation-screen .appearance-picker"))'), false, '激活页没有主题入口')
+  assert.match(await client.evaluate('getComputedStyle(document.querySelector(".activation-card")).backgroundImage'), /radial-gradient/, '激活卡片使用柔光渐变')
 }
 
 async function checkClient(client, url, desktop) {
@@ -267,9 +191,11 @@ async function checkClient(client, url, desktop) {
   await client.command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
   if (!desktop) {
     await client.command('Page.navigate', { url })
+    await checkActivation(client)
     await client.click(textElement('button', '进入原型预览'))
   } else {
     await client.wait('typeof window.electron?.ipcRenderer?.invoke === "function"', 'Electron preload')
+    await checkActivation(client)
     await configureDesktop(client)
     await client.evaluate('sessionStorage.setItem("drama-workbench.preview", "active"); history.replaceState(null, "", "#/")')
     await client.command('Page.reload')
@@ -285,12 +211,22 @@ async function checkClient(client, url, desktop) {
     await client.click(element('.titlebar .is-close'))
     await client.click(textElement('.ant-modal button', '取消'))
   }
-  assert.ok(await client.evaluate('document.querySelector(".sidebar-help").firstElementChild.matches(".appearance-picker")'), '主题入口位于设置与支持列表最上方')
-  const light = await checkPalette(client, 'light', desktop, false)
+  assert.equal(await client.evaluate('document.documentElement.dataset.theme'), 'glow', '工作台默认使用柔光')
+  if (!desktop) {
+    await chooseTheme(client, 'dark')
+    await client.wait('document.documentElement.dataset.theme === "dark"', '工作台切换到深色')
+    await client.click(textElement('.header-actions button', '退出预览'))
+    await checkActivation(client)
+    await client.click(textElement('button', '进入原型预览'))
+    await client.wait('document.documentElement.dataset.theme === "dark"', '返回工作台后恢复深色')
+  }
+  assert.ok(await client.evaluate('document.querySelector(".sidebar-help > :first-child").matches(".appearance-picker")'), '主题入口位于设置与支持入口之前')
+  await chooseTheme(client, 'light')
+  const light = await checkPalette(client, 'light', desktop)
   const backgrounds = new Set([light.paper])
   for (const name of ['mist', 'pine', 'midnight', 'violet', 'warm', 'glow']) {
     await chooseTheme(client, name)
-    const state = await checkPalette(client, name, desktop, false)
+    const state = await checkPalette(client, name, desktop)
     assert.ok(!backgrounds.has(state.paper), name + ' 配色需要独立的页面背景')
     backgrounds.add(state.paper)
   }
@@ -307,141 +243,116 @@ async function checkClient(client, url, desktop) {
     'return Math.abs(group.lastElementChild.getBoundingClientRect().right - group.getBoundingClientRect().right) < 2; })()'),
     '首页概览卡随实际数量排满当行')
   await chooseTheme(client, 'dark')
-  const dark = await checkPalette(client, 'dark', desktop, false)
+  const dark = await checkPalette(client, 'dark', desktop)
   assert.notEqual(dark.paper, light.paper)
   assert.notEqual(dark.thumb, light.thumb)
   assert.equal(await client.evaluate('getComputedStyle(document.querySelector(".page-content")).backgroundImage'), 'none')
   assert.equal(await client.evaluate('getComputedStyle(document.documentElement).getPropertyValue("--radius-lg").trim()'), '10px')
   if (desktop) assert.notEqual(dark.chrome, light.chrome)
 
-  await client.click(textElement('a.sidebar-link', '剧目管理'))
-  await client.wait('Boolean(document.querySelector(".library-table tbody .library-drama"))', '剧目列表载入')
+  await client.click(textElement('a.sidebar-link', '剧本逆向工厂'))
+  await client.wait('Boolean(document.querySelector(".factory-table tbody .factory-name"))', '逆向工厂剧目表载入')
   await chooseTheme(client, 'glow')
-  await checkPalette(client, 'glow', desktop, false)
-  const library = await client.evaluate('(() => { const table = document.querySelector(".library-table-wrap"); return { ' +
-    'height: table.clientHeight, viewport: innerHeight, locationInPanel: Boolean(document.querySelector(".drama-library > .library-location")), ' +
-    'emptySelectionBar: Boolean(document.querySelector(".library-selection")) }; })()')
-  assert.ok(library.locationInPanel && !library.emptySelectionBar, '工作目录与剧目列表同属一处，且未勾选时收起批量操作')
-  assert.ok(library.height < library.viewport / 2, '剧目少时列表高度随内容变化')
-  const seams = await client.evaluate('(() => { const style = selector => getComputedStyle(document.querySelector(selector)); ' +
-    'const shell = [".titlebar", ".workbench-header", ".sidebar", ".page-content"].filter(selector => document.querySelector(selector)); ' +
-    'return { canvases: shell.map(selector => style(selector).backgroundColor), ' +
-    'dividers: [".titlebar", ".workbench-header", ".brand", ".library-location", ".library-masthead", ".library-table th", ".library-table .ant-table-row td"] ' +
-    '.filter(selector => document.querySelector(selector)).filter(selector => style(selector).borderBottomWidth !== "0px"), ' +
-    'footer: style(".library-pagination").borderTopWidth, stat: style(".library-metrics > div").borderLeftWidth, ' +
-    'banner: style(".library-masthead").backgroundColor, bannerGradient: style(".library-masthead").backgroundImage, ' +
-    'column: getComputedStyle(document.querySelector(".library-table th:not(.ant-table-selection-column)"), "::before").display, ' +
-    'brandDecoration: style(".brand-rec").display, headerButton: style(".header-actions .ant-btn-default").borderTopColor }; })()')
-  assert.equal(new Set(seams.canvases).size, 1, '柔光的窗口、标题、侧栏和内容使用同一底色')
-  assert.deepEqual(seams.dividers, [], '箭头处的横向接缝已去除')
-  assert.equal(seams.footer, '0px')
-  assert.equal(seams.stat, '0px')
-  assert.equal(seams.banner, 'rgba(0, 0, 0, 0)')
-  assert.equal(seams.bannerGradient, 'none')
-  assert.equal(seams.column, 'none')
-  assert.equal(seams.brandDecoration, 'none')
-  assert.equal(seams.headerButton, 'rgba(0, 0, 0, 0)')
-  await client.click(element('.library-table tbody .ant-checkbox-wrapper'))
-  await client.wait('Boolean(document.querySelector(".library-selection"))', '选中剧目后出现批量操作')
-  await client.click(textElement('.library-selection button', '清空'))
-  await client.click(element('.library-table tbody .library-drama'))
-  await client.wait('Boolean(document.querySelector(".episode-scroll")?.clientHeight)', '列表内展开分集')
-  const episodeCount = 'document.querySelectorAll(".episode-table tbody .mono").length'
-  await client.wait(episodeCount + ' === 8', '普通窗口默认显示 8 集')
-  assert.ok(await client.evaluate('document.querySelector(".library-table .ant-table-thead th:last-child").getBoundingClientRect().width <= 130'),
-    '普通窗口的操作列保持紧凑')
-  await client.command('Emulation.setDeviceMetricsOverride', { width: 2560, height: 1400, deviceScaleFactor: 1, mobile: false })
-  await client.wait(episodeCount + ' === 12', '大屏展开后默认显示 12 集')
-  const wideLibrary = await client.evaluate('(() => { const bounds = selector => document.querySelector(selector).getBoundingClientRect(); ' +
-    'return { gap: bounds(".drama-library").left - bounds(".sidebar").right, ' +
-    'width: bounds(".drama-library").width, available: bounds(".page-content").width, ' +
-    'groups: document.querySelectorAll(".episode-table colgroup").length }; })()')
-  assert.ok(wideLibrary.gap > 180 && wideLibrary.width > wideLibrary.available * 0.7 &&
-    wideLibrary.width < wideLibrary.available * 0.8 && wideLibrary.groups === 3,
-    '大屏列表按区域比例收放，并用三列展示分集')
-  await client.command('Emulation.clearDeviceMetricsOverride')
-  await client.wait('innerWidth !== 2560 && ' + episodeCount + ' === 8', '恢复窗口大小后分集布局还原')
-  await client.click(element('.library-table tbody .library-drama'))
-  await client.wait('document.querySelector(".library-drama")?.getAttribute("aria-expanded") === "false"', '关闭展开的分集行')
-  const details = 'Array.from(document.querySelectorAll(".library-table .ant-table-row a")).filter(e => e.textContent.trim() === "详情")[' + (desktop ? 0 : 1) + ']'
-  await client.click(details)
-  await client.wait('Boolean(document.querySelector(".overview-heading h1"))', '详情概览和剧名')
-  await client.command('Emulation.setDeviceMetricsOverride', { width: 2560, height: 1400, deviceScaleFactor: 1, mobile: false })
-  await client.wait('innerWidth === 2560', '详情页大屏布局')
-  const detailRatio = await client.evaluate('document.querySelector(".overview").clientWidth / document.querySelector(".page-content").clientWidth')
-  assert.ok(detailRatio > 0.6 && detailRatio < 0.74, '大屏详情保留合理的阅读宽度')
-  await client.command('Emulation.clearDeviceMetricsOverride')
-  await client.wait('innerWidth !== 2560', '详情页恢复窗口大小')
-  if (desktop) {
-    await client.wait('document.querySelector(".poster-frame img")?.naturalWidth > 0', 'Electron 读取本机海报')
-    await client.wait('document.querySelector(".synopsis-text")?.textContent.includes("迟到的信")', 'Electron 读取本机简介')
-    await checkOverviewHistory(client)
-  } else {
-    const dialogReady = '(() => { const modal = document.querySelector(".materials-dialog")?.closest(".ant-modal"); ' +
-      'return Boolean(modal?.getClientRects().length) && !modal.getAnimations().length && !/-(?:appear|enter|leave)\\b/.test(modal.className); })()'
-    const original = await client.evaluate('document.querySelector(".overview-heading h1").textContent')
-    await client.click(textElement('.overview-heading button', '重新生成剧名'))
-    await client.wait(dialogReady, '剧名生成弹窗展开')
-    await client.click(textElement('.materials-row button:not(:disabled)', '生成新候选'))
-    await client.wait('Boolean(document.querySelector(".title-choices button"))', '生成剧名候选')
-    assert.equal(await client.evaluate('document.querySelector(".overview-heading h1").textContent'), original)
-    await client.click(element('.title-choices button'))
-    await client.wait('document.querySelector(".overview-heading h1").textContent !== ' + JSON.stringify(original), '选用候选后更新剧名')
-    for (const [label, ready] of [
-      ['生成简介', 'document.querySelector(".synopsis-text")?.textContent.includes("久别重逢")'],
-      ['生成海报', 'document.querySelector(".poster-frame img")?.naturalWidth > 0'],
-    ]) {
-      await client.click(textElement('.overview button', label))
-      await client.wait(dialogReady, label + '弹窗展开')
-      await client.click(textElement('.materials-row button:not(:disabled)', label))
-      await client.wait('Boolean(document.querySelector(".materials-run"))', label + '完成')
-      await client.click(element('.ant-modal:not([style*="display: none"]) .ant-modal-close'))
-      await client.wait(ready, label + '更新到概览')
-    }
+  await checkPalette(client, 'glow', desktop)
+  const factoryLayout = '(() => { const find = s => document.querySelector(s), table = find(".library-table-wrap"), ' +
+    'page = find(".page-content"), footer = find(".library-pagination"), head = find(".factory-table thead"), ' +
+    'bounds = e => e.getBoundingClientRect(); return { height: table.clientHeight, scrollHeight: table.scrollHeight, ' +
+    'headerTop: bounds(head).top, tableBottom: bounds(table).bottom, tableContentBottom: bounds(find(".factory-table table")).bottom, ' +
+    'footerTop: bounds(footer).top, footerBottom: bounds(footer).bottom, pageClient: page.clientHeight, pageScroll: page.scrollHeight, ' +
+    'availableBottom: bounds(page).bottom - parseFloat(getComputedStyle(page).paddingBottom) }; })()'
+  const normalFactory = await client.evaluate(factoryLayout)
+  assert.ok(Math.abs(normalFactory.footerBottom - normalFactory.availableBottom) <= 2, '逆向工厂占满页面剩余高度')
+  const filterFactory = (value) => client.evaluate('(() => { const input = document.querySelector(".library-search input"); ' +
+    'input.value = ' + JSON.stringify(value) + '; input.dispatchEvent(new Event("input", { bubbles: true })); })()')
+  const singleTitle = await client.evaluate('document.querySelector(".factory-name a").textContent.trim()')
+  await filterFactory(singleTitle)
+  await client.wait('document.querySelectorAll(".factory-table tr.ant-table-row").length === 1', '筛选为一条剧目')
+  const singleFactory = await client.evaluate(factoryLayout)
+  assert.ok(Math.abs(singleFactory.footerBottom - singleFactory.availableBottom) <= 2, '单行也占满页面剩余高度')
+  assert.ok(Math.abs(singleFactory.tableBottom - singleFactory.footerTop) <= 2, '表格区延伸到分页上方')
+  assert.ok(singleFactory.tableBottom > singleFactory.tableContentBottom, '保留正常行高，以表格留白填充剩余空间')
+  assert.equal(singleFactory.height, singleFactory.scrollHeight, '单行不产生纵向滚动')
+  await filterFactory('')
+  await client.wait('document.querySelector(".library-search input").value === ""', '清除筛选')
+  await client.wait('(() => { const head = document.querySelector(".factory-table th"); ' +
+    'const table = document.querySelector(".factory-table .ant-table"); ' +
+    'const color = token => { const node = document.createElement("div"); node.style.backgroundColor = "var(" + token + ")"; ' +
+    'document.body.append(node); const result = getComputedStyle(node).backgroundColor; node.remove(); return result; }; ' +
+    'return getComputedStyle(head).borderTopLeftRadius === "4px" && getComputedStyle(head).backgroundColor === color("--surface-alt") && ' +
+    'getComputedStyle(table).backgroundColor === color("--surface"); })()', '逆向工厂保留表格底色和收紧后的表头圆角')
+  if (!desktop) {
+    await client.command('Emulation.setDeviceMetricsOverride', { width: 1360, height: 460, deviceScaleFactor: 1, mobile: false })
+    await client.wait('innerHeight === 460 && Math.abs(document.querySelector(".page-content").getBoundingClientRect().bottom - 460) <= 1',
+      '逆向工厂矮窗口')
+    const compact = await client.evaluate(factoryLayout)
+    assert.ok(compact.height > 0 && compact.height < compact.scrollHeight, '满表时表格按页面剩余高度收缩')
+    assert.equal(compact.pageClient, compact.pageScroll, '只滚动表格区域')
+    assert.ok(Math.abs(compact.footerBottom - compact.availableBottom) <= 2, '分页留在表格滚动区外')
+    await client.evaluate('document.querySelector(".library-table-wrap").scrollTop = 80')
+    await client.wait('document.querySelector(".library-table-wrap").scrollTop > 0', '剧目表格滚动')
+    assert.ok(Math.abs((await client.evaluate(factoryLayout)).headerTop - compact.headerTop) <= 1, '表头保持可见')
+    await client.command('Emulation.clearDeviceMetricsOverride')
+    await client.wait('innerHeight !== 460', '恢复窗口高度')
   }
-  await client.click(textElement('[role=tab]', '分镜演算台'))
-  await client.click(textElement('a', '打开演算台'))
-  await client.wait('Boolean(document.querySelector(".episode-nav button"))', '逐集列表')
-  assert.equal(await client.evaluate('document.querySelector(".episode-nav .episode-number").textContent.trim()'), '01', '长文件名旁保留可辨认的集序')
-  const glow = await checkPalette(client, 'glow', desktop, true)
-  assert.notEqual(glow.paper, light.paper)
-  assert.equal(await client.evaluate('getComputedStyle(document.querySelector(".story-workbench")).backgroundImage'), 'none')
-  assert.equal(await client.evaluate('getComputedStyle(document.querySelector(".workbench-toolbar")).backgroundImage'), 'none')
-  assert.equal(await client.evaluate('getComputedStyle(document.querySelector(".episode-divider"), "::before").height'), '26px')
-  assert.equal(await client.evaluate('getComputedStyle(document.querySelector(".shot-workspace")).borderTopLeftRadius'), '18px')
-  const finalWidth = await checkRail(client)
-  await client.click(textElement('.workbench-nav button', '角色一致性'))
-  await client.click(textElement('button', '添加角色'))
-  await client.wait('Boolean(document.querySelector(".ant-modal-content"))', '角色弹窗')
-  assert.equal((await checkPalette(client, 'glow', desktop, true)).modal, glow.surface)
-  await client.click(textElement('.ant-modal-footer button', '取消'))
-  await client.wait('Array.from(document.querySelectorAll(".ant-modal-wrap")).every(el => !el.getClientRects().length)', '角色弹窗关闭')
-  await client.click(textElement('.workbench-nav button', '分镜演算台'))
+
+  assert.equal(await client.evaluate(`Boolean(document.querySelector('.legacy-menu, a[href^="#/production"]'))`), false,
+    '侧栏已移除旧版工具及入口')
+  for (const path of ['/production', '/production/transcode', '/production/transcode/new',
+    '/production/dramas/demo', '/production/dramas/demo/storyboard', '/production/erase', '/production/draft']) {
+    await client.evaluate('window.previousResult = document.querySelector(".ant-result-title"); ' +
+      'location.hash = ' + JSON.stringify('#' + path))
+    await client.wait('location.hash === ' + JSON.stringify('#' + path) +
+      ' && document.querySelector(".ant-result-title") !== window.previousResult' +
+      ' && document.querySelector(".ant-result-title")?.textContent === "找不到这个页面"', path + ' 已下线')
+  }
+
+  await client.click(textElement('a.sidebar-link', '任务中心'))
+  await client.wait('Boolean(document.querySelector(".task-list-panel"))', '任务中心')
+  if (!desktop) {
+    await client.click(element('a.task-details-link[href*="DEMO-001"]'))
+    await client.click(textElement('[role=tab]', '处理结果'))
+    await client.wait('document.querySelector(".ant-descriptions")?.textContent.includes("转码成片")', '仍可打开转码任务结果')
+    assert.equal(await client.evaluate('document.querySelector(".page-content").textContent.includes("制作工程图")'), false,
+      '历史结果已移除制作工程图入口')
+  }
+
+  await client.click(textElement('a.sidebar-link', '分镜画布创作台'))
+  await client.wait('Boolean(document.querySelector(".canvas-studio .template-card"))', '新版分镜画布入口')
+  await client.click(element('.template-card'))
+  await client.wait('Boolean(document.querySelector(".create-form")?.getClientRects().length)', '新建画布弹窗')
+  const glow = await checkPalette(client, 'glow', desktop)
+  assert.equal(glow.modal, glow.surface, '柔光画布弹窗采用主题底色')
+  if (desktop) {
+    await client.click(textElement('.ant-modal-footer button', '取消'))
+  } else {
+    await client.click(textElement('.ant-modal-footer button', '创建画布'))
+    await client.wait('location.hash.startsWith("#/storyboards/") && Boolean(document.querySelector(".canvas-editor .shot-card"))', '打开新版画布编辑器')
+  }
 
   await client.command('Page.reload')
-  await client.wait('Boolean(document.querySelector(".episode-nav button"))', '重载分镜')
-  await checkPalette(client, 'glow', desktop, true)
-  assert.equal(await client.evaluate('document.querySelector(".episode-rail").getBoundingClientRect().width'), finalWidth, '重载后恢复分集栏宽度')
+  await client.wait(desktop ? 'Boolean(document.querySelector(".canvas-studio"))' :
+    'Boolean(document.querySelector(".canvas-editor .shot-card"))', '重载后恢复新版画布页面')
+  await checkPalette(client, 'glow', desktop)
 
   await chooseTheme(client, 'system')
   for (const value of ['dark', 'light']) {
     await client.command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] })
-    await checkPalette(client, value, desktop, true)
+    await checkPalette(client, value, desktop)
   }
   if (desktop) {
-    await chooseTheme(client, 'glow')
-    await checkPalette(client, 'glow', true, true)
+    await chooseTheme(client, 'dark')
+    await checkPalette(client, 'dark', true)
   }
   assert.deepEqual(client.errors, [], '渲染进程异常')
-  console.log((desktop ? 'Electron 桌面端' : 'Chromium 浏览器') + '通过八套配色、弹窗、滚动条、分隔线、持久化和跟随系统检查。')
+  console.log((desktop ? 'Electron 桌面端' : 'Chromium 浏览器') + '通过八套配色、弹窗、滚动条、持久化、跟随系统和旧路由下线检查。')
 }
 
 async function checkAfterRestart(client) {
-  await client.wait('document.documentElement?.dataset.theme === "glow" && Boolean(document.querySelector(".titlebar")) && Boolean(document.querySelector(".appearance-picker"))',
-    '完整重启后自动加载此前保存的柔光主题')
-  const label = await client.evaluate('document.querySelector(".appearance-picker")?.getAttribute("aria-label")')
-  assert.equal(label, '切换主题，当前柔光')
-  console.log('Electron 退出并重新启动后恢复柔光主题。')
+  await checkActivation(client)
+  await client.click(textElement('button', '本机设置'))
+  await client.wait('document.documentElement.dataset.theme === "dark" && ' +
+    'document.querySelector(".appearance-picker")?.getAttribute("aria-label") === "切换主题，当前深色"', '完整重启后工作台恢复此前保存的深色主题')
+  console.log('Electron 重启后激活页使用柔光，进入本机设置后恢复此前保存的深色主题。')
 }
 
 async function stop(child, client) {

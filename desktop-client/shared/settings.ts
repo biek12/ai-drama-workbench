@@ -3,6 +3,13 @@ export const transcodePresets = [
   { value: 'source', label: '保持原始分辨率 · H.264' },
 ] as const
 
+export const videoProcessingModes = [
+  { value: 'software', label: 'CPU 软件处理' },
+  { value: 'hardware', label: '硬件优先（不可用时回退 CPU）' },
+] as const
+
+export type VideoProcessingMode = (typeof videoProcessingModes)[number]['value']
+
 export const directoryLabels = {
   workDir: '默认工作目录',
   outputDir: '默认输出目录',
@@ -16,6 +23,8 @@ export interface Preferences {
   outputDir: string
   draftDir: string
   preset: (typeof transcodePresets)[number]['value']
+  videoDecoding: VideoProcessingMode
+  videoEncoding: VideoProcessingMode
   concurrency: number
   episodeSeconds: number
   ultra: boolean
@@ -33,6 +42,8 @@ export const defaultPreferences: Preferences = {
   outputDir: '',
   draftDir: '',
   preset: 'standard',
+  videoDecoding: 'software',
+  videoEncoding: 'software',
   concurrency: 1,
   episodeSeconds: 55,
   ultra: false,

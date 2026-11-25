@@ -33,22 +33,24 @@ export function getLibrary(directory: string): DramaLibrary {
   return { directory, dramas: rows.map(readDrama) }
 }
 
-export function syncLibrary(directory: string, dramas: DramaSource[]): DramaLibrary {
+export function syncLibrary(directory: string, dramas: DramaSource[], titles?: ReadonlyMap<string, string>): DramaLibrary {
   const connection = database()
   const root = pathKey(directory)
   const upsert = connection.prepare(`
-    INSERT INTO drama_library (id, root_key, directory, name, episodes, error)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO drama_library (id, root_key, directory, name, episodes, error, output_title)
+    VALUES (?, ?, ?, ?, ?, ?, coalesce(?, ''))
     ON CONFLICT(id) DO UPDATE SET
       directory = excluded.directory, name = excluded.name, present = 1, error = excluded.error,
-      episodes = CASE WHEN excluded.error IS NULL THEN excluded.episodes ELSE drama_library.episodes END
+      episodes = CASE WHEN excluded.error IS NULL THEN excluded.episodes ELSE drama_library.episodes END,
+      output_title = coalesce(?, drama_library.output_title)
   `)
   connection.exec('BEGIN IMMEDIATE')
   try {
     connection.prepare('UPDATE drama_library SET present = 0 WHERE root_key = ?').run(root)
     for (const drama of dramas) {
       const id = createHash('sha256').update(pathKey(path.join(directory, drama.name))).digest('hex')
-      upsert.run(id, root, directory, drama.name, JSON.stringify(drama.episodes), drama.error ?? null)
+      const title = titles?.get(drama.name) ?? null
+      upsert.run(id, root, directory, drama.name, JSON.stringify(drama.episodes), drama.error ?? null, title, title)
     }
     connection.exec('COMMIT')
   } catch (error) {

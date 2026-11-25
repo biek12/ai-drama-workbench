@@ -9,6 +9,7 @@ import { capabilities, catalog, display, effectiveState, names, options, standar
 import ProviderPresetField from './ProviderPresetField.vue'
 import ProviderFinance from './ProviderFinance.vue'
 import OperationSelect from './OperationSelect.vue'
+import TaskConsole from './TaskConsole.vue'
 import { azureResourcePlaceholder, findProviderPreset, isVolcProvider, providerCostModels } from './provider-presets'
 
 const route = useRoute()
@@ -72,8 +73,7 @@ const visibleSections = computed(() => (settings.value?.sections ?? []).map(sect
     if (section.key === 'model_costs') return { ...section, rows: providerCostRows.value }
     return section
 }))
-const requiresReason = computed(() => operation.value && operation.value.action !== 'export' &&
-    !(noticeEditing.value && operation.value.action === 'create') &&
+const requiresReason = computed(() => operation.value && !['export', 'create', 'upload-file'].includes(operation.value.action) &&
     (operation.value.requireReason || settings.value?.requireReason !== false))
 const retailCapability = computed(() => fields.capability ?? record.value?.capability)
 const financeKeys = ['estimated_revenue_micros', 'estimated_cost_micros', 'usage_cost_micros', 'revenue_micros', 'cost_micros', 'margin_micros']
@@ -93,6 +93,11 @@ const returnTarget = computed(() => {
 const page = computed(() => Number(route.query.page) || 1)
 const pageSize = computed(() => Number(route.query.limit) || 20)
 const recordId = computed(() => route.params.recordId)
+const isTaskDetail = computed(() => route.name === 'production-tasks' && Boolean(recordId.value))
+const liveTask = computed(() => isTaskDetail.value && ['waiting', 'running', 'canceling', 'reconciling'].includes(record.value?.state))
+const refreshingTask = ref(false)
+const taskRefreshError = ref('')
+const taskRefreshedAt = ref()
 const titleFor = key => names[key] ?? (key === 'progress' ? '分集进度' : key)
 const related = computed(() => record.value
     ? (settings.value?.related?.(record.value) ?? []).filter(([name]) => router.hasRoute(name))
@@ -144,16 +149,24 @@ function changePage(pagination) {
     void router.replace(link('', { ...route.query, page: pagination.current, limit: pagination.pageSize }))
 }
 
-async function load() {
+async function load({ background = false } = {}) {
     const config = settings.value
     if (!config) return
     const current = ++generation
-    failed.value = ''
-    loading.value = true
+    if (background) {
+        refreshingTask.value = true
+        taskRefreshError.value = ''
+    } else {
+        failed.value = ''
+        loading.value = true
+    }
     try {
         if (recordId.value) {
             const data = await licensingRequest(config.endpoint + '/' + encodeURIComponent(recordId.value))
-            if (generation === current) record.value = data.manifest ? { ...data, ...data.manifest } : data
+            if (generation === current) {
+                record.value = data.manifest ? { ...data, ...data.manifest } : data
+                if (isTaskDetail.value) taskRefreshedAt.value = new Date()
+            }
         } else {
             const query = {
                 page: page.value, limit: pageSize.value,
@@ -168,11 +181,29 @@ async function load() {
             if (generation === current) result.value = data
         }
     } catch (error) {
-        if (generation === current) failed.value = error.message
+        if (generation === current) {
+            if (background) taskRefreshError.value = error.message
+            else failed.value = error.message
+        }
     } finally {
-        if (generation === current) loading.value = false
+        if (generation === current) {
+            loading.value = false
+            refreshingTask.value = false
+        }
     }
 }
+
+function refreshTaskConsole() {
+    if (isTaskDetail.value && !loading.value && !pending.value && !refreshingTask.value) void load({ background: true })
+}
+
+watch(liveTask, (active, _, onCleanup) => {
+    if (!active) return
+    const timer = window.setInterval(() => {
+        if (!document.hidden) refreshTaskConsole()
+    }, 4000)
+    onCleanup(() => window.clearInterval(timer))
+})
 
 watch(() => route.fullPath, () => {
     if (!settings.value) {
@@ -181,6 +212,9 @@ watch(() => route.fullPath, () => {
     }
     operation.value = undefined
     record.value = undefined
+    refreshingTask.value = false
+    taskRefreshError.value = ''
+    taskRefreshedAt.value = undefined
     downloadGrant.value = undefined
     result.value = { items: [], total: 0 }
     for (const { key } of settings.value.filters) filters[key] = typeof route.query[key] === 'string' ? route.query[key] : undefined
@@ -412,7 +446,7 @@ function changeProviderAdapter(value) {
     }
 }
 
-async function uploadFile(file, reason) {
+async function uploadFile(file) {
     const maxFileBytes = 2 * 1024 * 1024 * 1024
     if (!file || !file.size || file.size > maxFileBytes) throw new Error('请选择大于 0 字节且不超过 2 GiB 的文件')
     const { createSHA256 } = await import('hash-wasm')
@@ -428,7 +462,7 @@ async function uploadFile(file, reason) {
         reader.releaseLock()
     }
     const sha256 = digest.digest()
-    const input = { name: file.name, size_bytes: file.size, sha256, reason }
+    const input = { name: file.name, size_bytes: file.size, sha256 }
     const signature = JSON.stringify(input)
     if (uploadReceipt?.signature !== signature) uploadReceipt = { signature, createKey: crypto.randomUUID(), completeKey: crypto.randomUUID() }
     const receipt = uploadReceipt
@@ -436,17 +470,27 @@ async function uploadFile(file, reason) {
     const path = '/system/files/' + encodeURIComponent(receipt.file.asset_id)
     if (!receipt.transferred) {
         const grant = await licensingRequest(path + '/transfer-grants', { input: {} })
-        const target = new URL(grant.url)
-        if (target.protocol !== 'https:' || target.username || target.password || grant.method !== 'PUT') throw new Error('上传授权无效')
+        const target = fileTransferURL(grant.url)
+        if (grant.method !== 'PUT') throw new Error('上传授权无效')
         const headers = new Headers(Object.fromEntries(Object.entries(grant.headers ?? {})
             .filter(([key]) => !['content-length', 'host'].includes(key.toLowerCase()))
             .map(([key, values]) => [key, Array.isArray(values) ? values.join(', ') : values])))
         if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/octet-stream')
-        const response = await fetch(target, { method: 'PUT', headers, body: file, credentials:'omit', redirect:'error', signal: AbortSignal.timeout(900000) })
+        const response = await fetch(target, { method: 'PUT', headers, body: file, credentials:'omit', redirect:'error', referrerPolicy:'no-referrer', signal: AbortSignal.timeout(900000) })
         if (!response.ok) throw new Error('存储上传失败，请确认当前连接的写入权限和跨域配置')
         receipt.transferred = true
     }
     return licensingRequest(path + '/completion', { input: { sha256 }, key: receipt.completeKey })
+}
+
+function fileTransferURL(value) {
+    const target = new URL(value)
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)
+    const localTransfer = loopback && target.protocol === 'http:' && target.pathname === '/api/v1/file-transfer'
+    if ((target.protocol !== 'https:' && !localTransfer) || target.username || target.password || target.hash) {
+        throw new Error('服务端返回的文件传输地址无效')
+    }
+    return target
 }
 
 function readOperationFields(definitions) {
@@ -504,7 +548,7 @@ async function submit() {
         }
         if (item.action === 'upload-file') {
             pending.value = true
-            const uploaded = await uploadFile(fields.file,input.reason)
+            const uploaded = await uploadFile(fields.file)
             if (operation.value !== item) return
             operation.value = undefined
             delete fields.file
@@ -515,7 +559,16 @@ async function submit() {
         }
         Object.assign(input, readOperationFields(item.fields))
         if (release.value && item.action === 'create') {
-            input.manifest = Object.fromEntries(item.fields.filter(field => !['signature','file_id'].includes(field.key)).map(field => [field.key,input[field.key]]))
+            let signed
+            try {
+                signed = JSON.parse(input.signed_manifest)
+            } catch {
+                throw new Error('请粘贴有效的签名清单 JSON')
+            }
+            if (!signed?.manifest?.version || typeof signed.signature !== 'string') throw new Error('签名清单需包含 manifest 和 signature')
+            input.manifest = signed.manifest
+            input.signature = signed.signature
+            delete input.signed_manifest
         }
         const signature = JSON.stringify(input)
         if (signature !== requestSignature) {
@@ -528,8 +581,7 @@ async function submit() {
         if (operation.value !== item) return
         if (item.action === 'export') downloadCsv('redemption-' + recordId.value + '.csv', ['redemption_code', ...response.codes].join('\r\n'))
         if (item.action === 'download') {
-            const target = new URL(response.url)
-            if (target.protocol !== 'https:' || target.username || target.password) throw new Error('服务端返回的下载地址无效')
+            const target = fileTransferURL(response.url)
             downloadGrant.value = { ...response, url: target.href }
         }
         const id = response[config.id]
@@ -655,6 +707,8 @@ function exportAudit() {
                     </a-space>
                 </a-card>
 
+                <TaskConsole v-if="isTaskDetail" :task="record" :live="liveTask" :refreshing="refreshingTask"
+                    :updated-at="taskRefreshedAt" :error="taskRefreshError" @refresh="refreshTaskConsole" />
                 <ProviderFinance v-if="showProviderFinance" :provider-id="record.provider_id" :revision="record.revision" />
 
                 <a-card v-if="record.counts" size="small" title="兑换进度">

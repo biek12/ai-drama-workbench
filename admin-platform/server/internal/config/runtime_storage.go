@@ -11,6 +11,9 @@ import (
 
 // LoadRuntimeStorage applies per-machine service settings after loading TOML.
 func (c *Config) LoadRuntimeStorage() error {
+	if err := c.loadLocalAssets(); err != nil {
+		return err
+	}
 	if dsn := os.Getenv("GINADMIN_POSTGRES_DSN"); dsn != "" {
 		parsed, err := url.Parse(dsn)
 		if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") ||
@@ -61,5 +64,42 @@ func (c *Config) LoadRuntimeStorage() error {
 	c.Middleware.RateLimiter.Store.Type = "redis"
 	c.Middleware.RateLimiter.Store.Redis.Addr, c.Middleware.RateLimiter.Store.Redis.DB = addr, index
 	c.Middleware.RateLimiter.Store.Redis.Username, c.Middleware.RateLimiter.Store.Redis.Password = user, password
+	return nil
+}
+
+func (c *Config) loadLocalAssets() error {
+	assets := &c.Storage.LocalAssets
+	mode := strings.TrimSpace(os.Getenv("GINADMIN_ASSET_STORAGE"))
+	if mode != "" && mode != "oss" && mode != "local" {
+		return fmt.Errorf("GINADMIN_ASSET_STORAGE must be local or oss")
+	}
+	assets.UseDefault = mode == "local"
+	assets.Dir = strings.TrimSpace(os.Getenv("GINADMIN_LOCAL_ASSET_DIR"))
+	if assets.Dir == "" {
+		if !assets.UseDefault {
+			return nil
+		}
+		assets.Dir = "data/local-assets"
+	}
+
+	base := strings.TrimSpace(os.Getenv("GINADMIN_LOCAL_ASSET_BASE_URL"))
+	if base == "" {
+		host, port, err := net.SplitHostPort(c.General.HTTP.Addr)
+		if err != nil || !isLoopback(host) {
+			return fmt.Errorf("GINADMIN_LOCAL_ASSET_BASE_URL is required for a non-loopback listener")
+		}
+		scheme := "http"
+		if c.General.HTTP.CertFile != "" && c.General.HTTP.KeyFile != "" {
+			scheme = "https"
+		}
+		base = scheme + "://" + net.JoinHostPort(host, port)
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		(u.Path != "" && u.EscapedPath() != "/") || (u.Scheme != "https" && !(u.Scheme == "http" && isLoopback(u.Hostname()))) {
+		return fmt.Errorf("GINADMIN_LOCAL_ASSET_BASE_URL must be an HTTPS origin or a loopback HTTP origin")
+	}
+	u.Path = ""
+	assets.BaseURL = u.String()
 	return nil
 }

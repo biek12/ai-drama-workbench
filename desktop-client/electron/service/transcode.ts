@@ -1,7 +1,8 @@
 import { lstat, link, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { Preferences } from '../../shared/settings'
-import { decodeVideo, fileDigest, mediaTool, probeVideo } from './production-media'
+import { decodeVideo, fileDigest, probeVideo } from './production-media'
+import type { VideoProcessor } from './video-processing'
 
 export type SourceVideo = Awaited<ReturnType<typeof probeVideo>> & Awaited<ReturnType<typeof fileDigest>> & {
   file: string
@@ -51,18 +52,17 @@ async function checkSource(source: SourceVideo) {
 }
 
 export async function transcodeEpisode(spans: SourceSpan[], directory: string, filename: string, staging: string,
-  title: string, dimensions: [number, number], options: Pick<Preferences, 'burnTitle' | 'aiNotice'>, signal: AbortSignal) {
+  title: string, dimensions: [number, number], options: Pick<Preferences, 'burnTitle' | 'aiNotice'>, signal: AbortSignal,
+  video: VideoProcessor) {
   const [width, height] = dimensions
   const output = path.join(directory, filename)
   const temp = path.join(staging, 'output.mp4')
-  const args = ['-nostdin', '-v', 'error', '-xerror', '-filter_complex_threads', '2']
   const withAudio = spans.some(({ source }) => source.audio)
   const filters: string[] = []
   const duration = spans.reduce((sum, span) => sum + span.length, 0)
-  for (const [i, { source, start, length }] of spans.entries()) {
+  for (const [i, { source, length }] of spans.entries()) {
     await checkSource(source)
     const lengthSeconds = seconds(length)
-    args.push('-threads', '2', '-ss', seconds(start), '-t', lengthSeconds, '-i', source.file)
     filters.push(`[${i}:V:0]setpts=PTS-STARTPTS,scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1,` +
       `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,tpad=stop_mode=clone:stop_duration=0.1,fps=30,trim=duration=${lengthSeconds},format=yuv420p[v${i}]`)
     if (withAudio) {
@@ -82,15 +82,20 @@ export async function transcodeEpisode(spans: SourceSpan[], directory: string, f
     overlays.push(`drawtext=fontfile=font.ttc:textfile=${label}.txt:expansion=none:fontcolor=white:borderw=2:fontsize=h/36:x=(w-tw)/2:y=${position}`)
   }
   if (overlays.length) filters.push(`[joined]${overlays.join(',')}[video]`)
-  args.push('-filter_complex', filters.join(';'), '-map', overlays.length ? '[video]' : '[joined]')
-  if (withAudio) args.push('-map', '[audio]', '-c:a', 'aac', '-b:a', '160k')
   try {
-    await mediaTool('ffmpeg', [...args, '-c:v', 'libx264', '-threads', '2', '-preset', 'veryfast', '-crf', '20', '-fps_mode', 'cfr',
-      '-t', seconds(duration), '-movflags', '+faststart', '-n', temp], 30 * 60_000, { cwd: staging, signal })
-    const encoded = await probeVideo(temp, signal)
-    if (encoded.codec !== 'h264' || encoded.width !== width || encoded.height !== height || encoded.audio !== withAudio ||
-        Math.abs(encoded.seconds - duration / 1_000_000) > 0.15) throw new Error('成片时长、尺寸、编码或音轨校验失败')
-    await decodeVideo(temp, true, signal)
+    const { notes } = await video.render((input, encoding) => [
+      '-nostdin', '-v', 'error', '-xerror', '-filter_complex_threads', '2',
+      ...spans.flatMap(({ source, start, length }) => [...input(source.file), '-threads', '2', '-ss', seconds(start), '-t', seconds(length), '-i', source.file]),
+      '-filter_complex', filters.join(';'), '-map', overlays.length ? '[video]' : '[joined]',
+      ...(withAudio ? ['-map', '[audio]', '-c:a', 'aac', '-b:a', '160k'] : []),
+      ...encoding, '-fps_mode', 'cfr', '-t', seconds(duration), '-movflags', '+faststart',
+    ], { width, height, fps: 30, crf: 20, sources: spans.map(({ source }) => source.file),
+      output: temp, timeout: 30 * 60_000, cwd: staging, signal }, async () => {
+      const encoded = await probeVideo(temp, signal)
+      if (encoded.codec !== 'h264' || encoded.width !== width || encoded.height !== height || encoded.audio !== withAudio ||
+          Math.abs(encoded.seconds - duration / 1_000_000) > 0.15) throw new Error('成片时长、尺寸、编码或音轨校验失败')
+      await decodeVideo(temp, true, signal)
+    })
     const artifact = await fileDigest(temp, signal)
     await Promise.all(spans.map(({ source }) => checkSource(source)))
     signal.throwIfAborted()
@@ -103,7 +108,7 @@ export async function transcodeEpisode(spans: SourceSpan[], directory: string, f
       if (exists) throw new Error('目标成片已存在', { cause: error })
       await rename(temp, output)
     }
-    return { ...artifact, output }
+    return { ...artifact, output, notes }
   } finally {
     await unlink(temp).catch(() => undefined)
   }

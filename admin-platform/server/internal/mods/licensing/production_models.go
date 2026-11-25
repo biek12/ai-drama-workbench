@@ -138,17 +138,19 @@ type AIJob struct {
 }
 
 type AIAttempt struct {
-	ID            string    `gorm:"type:uuid;primaryKey" json:"attempt_id"`
-	JobID         string    `gorm:"type:uuid;uniqueIndex:ai_attempt_number" json:"job_id"`
-	Number        int       `gorm:"uniqueIndex:ai_attempt_number" json:"number"`
-	State         string    `gorm:"size:24" json:"state"`
-	ProviderJobID string    `gorm:"size:180" json:"provider_job_id,omitempty"`
-	SubmitStarted bool      `gorm:"not null;default:false" json:"-"`
-	LastError     string    `gorm:"size:80" json:"last_error,omitempty"`
-	NextCheck     time.Time `gorm:"index" json:"next_check_at"`
-	Deadline      time.Time `json:"deadline_at"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID                 string    `gorm:"type:uuid;primaryKey" json:"attempt_id"`
+	JobID              string    `gorm:"type:uuid;uniqueIndex:ai_attempt_number" json:"job_id"`
+	Number             int       `gorm:"uniqueIndex:ai_attempt_number" json:"number"`
+	State              string    `gorm:"size:24" json:"state"`
+	ProviderJobID      string    `gorm:"size:180" json:"provider_job_id,omitempty"`
+	SubmitStarted      bool      `gorm:"not null;default:false" json:"-"`
+	LastError          string    `gorm:"size:80" json:"last_error,omitempty"`
+	ProviderDiagnostic string    `gorm:"size:80" json:"provider_diagnostic,omitempty"`
+	ProviderHTTPStatus int       `json:"provider_http_status,omitempty"`
+	NextCheck          time.Time `gorm:"index" json:"next_check_at"`
+	Deadline           time.Time `json:"deadline_at"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 type AIPriceVersion struct {

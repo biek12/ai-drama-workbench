@@ -35,6 +35,7 @@ export function registerLicenseIpc(window: BrowserWindow): void {
 
   handle('controller/auth/deviceInfo', () => licensing.deviceInfo())
   handle('controller/auth/status', () => licensing.status())
+  handle('controller/auth/recover', () => licensing.recover())
   handle('controller/auth/activate', (input) => licensing.activate(input?.license_key, false))
   handle('controller/auth/switchLicense', (input) => licensing.activate(input?.new_license_key, true))
   handle('controller/auth/logout', () => licensing.logout())

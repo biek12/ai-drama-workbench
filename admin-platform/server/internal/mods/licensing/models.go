@@ -111,7 +111,7 @@ type LicenseEvent struct {
 	ID        string    `gorm:"type:uuid;primaryKey" json:"event_id"`
 	SubjectID string    `gorm:"type:uuid;index;not null" json:"subject_id"`
 	Actor     string    `gorm:"size:64" json:"actor"`
-	Action    string    `gorm:"size:24" json:"action"`
+	Action    string    `gorm:"size:40" json:"action"`
 	Reason    string    `gorm:"size:500" json:"reason"`
 	Before    string    `gorm:"size:64" json:"before"`
 	After     string    `gorm:"size:64" json:"after"`

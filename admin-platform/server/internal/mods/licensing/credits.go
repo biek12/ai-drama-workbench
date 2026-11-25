@@ -54,7 +54,8 @@ func (s *Service) createRedemptionBatch(c *gin.Context) {
 	adminMutation(s, c, "redemption_batch", func(tx *gorm.DB, actor string, input payload) (RedemptionBatch, error) {
 		var result RedemptionBatch
 		now := time.Now().UTC()
-		if !boundedText(input.Name, 80) || !validReason(strings.TrimSpace(input.Reason)) ||
+		reason := strings.TrimSpace(input.Reason)
+		if !boundedText(input.Name, 80) || (reason != "" && !validReason(reason)) ||
 			input.AIBalanceMicros == nil || *input.AIBalanceMicros <= 0 || !validBalanceGrant(*input.AIBalanceMicros) ||
 			input.BalanceDurationDays < 1 || input.BalanceDurationDays > 3650 ||
 			input.Quantity < 1 || input.Quantity > 200 || !now.Before(input.ExpiresAt) || input.ExpiresAt.After(now.AddDate(10, 0, 0)) {
@@ -83,7 +84,7 @@ func (s *Service) createRedemptionBatch(c *gin.Context) {
 		if err := tx.CreateInBatches(records, 50).Error; err != nil {
 			return result, err
 		}
-		return result, s.audit(c, tx, result.ID, actor, "create_redemption_batch", strings.TrimSpace(input.Reason), "", result.State)
+		return result, s.audit(c, tx, result.ID, actor, "create_redemption_batch", reason, "", result.State)
 	})
 }
 

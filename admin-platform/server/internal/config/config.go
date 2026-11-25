@@ -49,6 +49,11 @@ type General struct {
 }
 
 type Storage struct {
+	LocalAssets struct {
+		Dir        string
+		BaseURL    string
+		UseDefault bool
+	} `toml:"-"`
 	Cache struct {
 		Type      string `default:"memory"` // memory/badger/redis
 		Delimiter string `default:":"`      // delimiter for key

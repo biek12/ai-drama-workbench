@@ -88,6 +88,13 @@ func Run(ctx context.Context, runCfg RunConfig) error {
 	licenseCtx, stopLicensing := context.WithCancel(ctx)
 	defer stopLicensing()
 	licenses := licensing.New(injector.DB, config.C.LicensingKey)
+	local := config.C.Storage.LocalAssets
+	if local.Dir != "" {
+		if err := licenses.ConfigureLocalAssets(local.Dir, local.BaseURL, staticDir, local.UseDefault); err != nil {
+			cleanInjectorFn()
+			return err
+		}
+	}
 	if err := licenses.LoadIPRegions(strings.TrimSpace(os.Getenv("GINADMIN_IP_REGION_DIR"))); err != nil {
 		cleanInjectorFn()
 		return err

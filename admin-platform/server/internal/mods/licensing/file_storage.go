@@ -66,6 +66,9 @@ func (f *fileService) initialize(tx *gorm.DB) error {
 }
 
 func (f *fileService) defaultStorage(tx *gorm.DB) (*string, error) {
+	if f.localDefault {
+		return nil, nil
+	}
 	var selected AssetStorageDefault
 	if err := tx.Where("id = ?", storageDefaultID).Take(&selected).Error; err != nil {
 		return nil, err
@@ -94,7 +97,21 @@ func (f *fileService) managedStorage(profile AssetStorageProfile) (*privateAsset
 	return &privateAssets{client: s3.New(sess), bucket: profile.Bucket, profile: &profile}, nil
 }
 
-func (f *fileService) storageFor(tx *gorm.DB, profileID *string) (*privateAssets, error) {
+func (f *fileService) storageFor(tx *gorm.DB, file CloudAsset) (assetStore, error) {
+	switch file.StorageBackend {
+	case localAssetBackend:
+		if f.local == nil {
+			return nil, errAssetStorage
+		}
+		return f.local, nil
+	case "":
+		return f.s3Storage(tx, file.StorageProfileID)
+	default:
+		return nil, errAssetStorage
+	}
+}
+
+func (f *fileService) s3Storage(tx *gorm.DB, profileID *string) (*privateAssets, error) {
 	if profileID == nil {
 		if f.legacy == nil {
 			return nil, errAssetStorage
@@ -139,11 +156,11 @@ func (f *fileService) probeManagedStorage(ctx context.Context, profile AssetStor
 			_, _ = store.client.DeleteObjectWithContext(clean, &s3.DeleteObjectInput{Bucket: &store.bucket, Key: &key, VersionId: &versionID})
 		}()
 	}
-	version, verified, err := store.verify(ctx, key, digest, int64(len(content)))
+	version, verified, err := store.verify(ctx, key, "", digest, int64(len(content)))
 	if err != nil || !verified {
 		return "storage_checksum_failed"
 	}
-	signed, err := store.download(ctx, key, version, time.Minute, "")
+	signed, err := store.download(ctx, CloudAsset{ObjectKey: key, StorageVersion: version}, time.Minute)
 	if err != nil {
 		return "storage_read_failed"
 	}
@@ -340,9 +357,9 @@ func (s *Service) adminFileCreate(c *gin.Context) {
 	adminMutation(s, c, "admin_create_file", func(tx *gorm.DB, actor string, input adminFileInput) (CloudAsset, error) {
 		name := strings.TrimSpace(input.Name)
 		reason := strings.TrimSpace(input.Reason)
-		if !boundedText(name, 180) || strings.ContainsAny(name, "/\\\r\n\x00") || !validReason(reason) ||
+		if !boundedText(name, 180) || strings.ContainsAny(name, "/\\\r\n\x00") || (reason != "" && !validReason(reason)) ||
 			input.SizeBytes <= 0 || input.SizeBytes > 2<<30 || !validSHA(input.SHA256) {
-			return CloudAsset{}, bad("请检查文件名、大小、校验和及上传用途，单次上传上限为 2 GiB")
+			return CloudAsset{}, bad("请检查文件名、大小和校验和，单次上传上限为 2 GiB")
 		}
 		item, err := s.files.register(tx, CloudAsset{Name: name, CreatedBy: actor, Purpose: "manual", ContentType: "application/octet-stream",
 			SizeBytes: input.SizeBytes, SHA256: input.SHA256})

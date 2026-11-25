@@ -65,7 +65,7 @@ func (s *Service) challenge(c *gin.Context) {
 	if !body(c, &input) {
 		return
 	}
-	if input.Purpose != "activate" && input.Purpose != "switch" && input.Purpose != "refresh" {
+	if input.Purpose != "activate" && input.Purpose != "switch" && input.Purpose != "refresh" && input.Purpose != "recover" {
 		fail(c, bad("设备验证用途无效"))
 		return
 	}
@@ -387,6 +387,88 @@ func authError(err error) error {
 		return errAuth
 	}
 	return err
+}
+
+func (s *Service) recoverSession(c *gin.Context) {
+	var input struct {
+		PublicKey   string         `json:"device_public_key"`
+		ChallengeID string         `json:"challenge_id"`
+		Proof       string         `json:"proof"`
+		Profile     *deviceProfile `json:"device_profile"`
+	}
+	if !body(c, &input) {
+		return
+	}
+	if canonicalKey(input.PublicKey) == nil {
+		fail(c, errChallenge)
+		return
+	}
+	if err := input.Profile.validate(); err != nil {
+		fail(c, err)
+		return
+	}
+	if proof := requestDevice(c); proof != nil && input.Profile != nil && proof.Code != input.Profile.Code {
+		fail(c, errChallenge)
+		return
+	}
+	publicKey, err := s.useProof(c, "recover", input.ChallengeID, input.Proof, input.PublicKey, input.PublicKey)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	var data sessionEnvelope
+	err = s.tx(c, func(tx *gorm.DB) error {
+		now := time.Now().UTC()
+		// A device may only recover a still-valid session already held by that key.
+		// Logout and unbind remove those sessions, so possession of the key alone
+		// cannot create a binding or bring a revoked session back.
+		var sessions []LicenseSession
+		devices := tx.Model(&LicenseDevice{}).Select("id").Where("public_key = ? AND unbound_at IS NULL", publicKey)
+		if err := tx.Where("device_id IN (?) AND refresh_until > ?", devices, now).Order("device_id").Find(&sessions).Error; err != nil {
+			return err
+		}
+		var chosen *principal
+		for _, candidate := range sessions {
+			p, err := loadPrincipal(tx, candidate, true)
+			if err != nil {
+				var failure *fault
+				if errors.As(err, &failure) && failure.status == http.StatusUnauthorized {
+					continue
+				}
+				return err
+			}
+			if p.device.PublicKey != publicKey || cardState(p.card, p.batch, now) != "active" {
+				continue
+			}
+			if p.device.DeviceCode != "" && (input.Profile == nil || input.Profile.Code != p.device.DeviceCode) {
+				continue
+			}
+			if err := lock(tx).Where("id = ? AND refresh_until > ?", candidate.ID, now).Take(&p.session).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					continue
+				}
+				return err
+			}
+			if chosen != nil {
+				return &fault{409, "RECOVERY_MULTIPLE_LICENSES", "本机有多份可用授权，请输入要使用的卡密"}
+			}
+			chosen = &p
+		}
+		if chosen == nil {
+			return &fault{401, "RECOVERY_UNAVAILABLE", "当前服务找不到本机仍可恢复的授权会话"}
+		}
+		if err := s.audit(c, tx, chosen.card.ID, chosen.device.ID, "recover_session", "", "", "active"); err != nil {
+			return err
+		}
+		var err error
+		data, err = s.issue(c, tx, chosen.card, chosen.batch, chosen.device, chosen.session, randomToken(), "", now, input.Profile)
+		return err
+	})
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, data)
 }
 
 func loadPrincipal(tx *gorm.DB, session LicenseSession, write bool) (principal, error) {

@@ -3,7 +3,7 @@ import { App, Switch as ASwitch, Tooltip as ATooltip } from 'ant-design-vue'
 import { FolderOpenOutlined } from '@ant-design/icons-vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
-import { defaultPreferences, directoryLabels, transcodePresets } from '../../../../../shared/settings'
+import { defaultPreferences, directoryLabels, transcodePresets, videoProcessingModes } from '../../../../../shared/settings'
 import type { DirectoryField, Preferences } from '../../../../../shared/settings'
 import { errorMessage, settingsRequest } from '../../../api/settings'
 import { usePreferencesStore } from '../../../stores/preferences'
@@ -126,6 +126,12 @@ onBeforeRouteLeave(() => {
         </a-form-item>
         <a-form-item label="处理并发" html-for="concurrency" extra="同时处理的分集数，支持 1 至 16。">
           <a-input-number id="concurrency" v-model:value="values.concurrency" :min="1" :max="16" :disabled="blocked" />
+        </a-form-item>
+        <a-form-item label="视频解码" html-for="videoDecoding" extra="用于成片转码和草稿视频切片。">
+          <a-select id="videoDecoding" v-model:value="values.videoDecoding" :options="[...videoProcessingModes]" :disabled="blocked" />
+        </a-form-item>
+        <a-form-item label="H.264 视频编码" html-for="videoEncoding" extra="用于成片和草稿视频片段。">
+          <a-select id="videoEncoding" v-model:value="values.videoEncoding" :options="[...videoProcessingModes]" :disabled="blocked" />
         </a-form-item>
       </div>
     </a-card>

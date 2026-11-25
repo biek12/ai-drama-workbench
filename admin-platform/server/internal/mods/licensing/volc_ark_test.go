@@ -24,7 +24,7 @@ func TestVolcArkResponseRecovery(t *testing.T) {
 			const host = "ark.cn-beijing.volces.com"
 			const id = "resp_fixture"
 			var submissions, lookups int
-			service := &Service{externalHTTP: &http.Client{Transport: fileTestTransport(func(request *http.Request) (*http.Response, error) {
+			service := &Service{arkHTTP: &http.Client{Transport: fileTestTransport(func(request *http.Request) (*http.Response, error) {
 				if request.URL.Host != host || request.Header.Get("Authorization") != "Bearer fixture-iam-key" {
 					t.Fatal("request used the wrong host or credential")
 				}
@@ -67,7 +67,7 @@ func TestVolcArkResponseRecovery(t *testing.T) {
 			}
 			input := arkTextInput{OriginalTitle: "原剧名", SourceText: "已校验的剧情"}
 			first, diagnostic := service.arkText(context.Background(), claim, "fixture-iam-key", true, input)
-			if diagnostic != "" || !first.retrySubmission || first.ProviderJobID != "" {
+			if diagnostic != "" || !first.retrySubmission || first.ProviderJobID != "" || first.httpStatus != http.StatusTooManyRequests {
 				t.Fatalf("rate limit was not retried safely: %+v %s", first.providerReply, diagnostic)
 			}
 			submitted, diagnostic := service.arkText(context.Background(), claim, "fixture-iam-key", true, input)
@@ -85,5 +85,19 @@ func TestVolcArkResponseRecovery(t *testing.T) {
 				t.Fatalf("unexpected operation counts: %d submissions and %d lookups", submissions, lookups)
 			}
 		})
+	}
+}
+
+func TestVolcArkModelNotOpen(t *testing.T) {
+	service := &Service{arkHTTP: &http.Client{Transport: fileTestTransport(func(_ *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(
+			`{"error":{"code":"ModelNotOpen","message":"account details must not become a diagnostic"}}`,
+		))}, nil
+	})}}
+	claim := claimedAttempt{job: AIJob{Capability: "title", Model: arkLiteModel}}
+	result, diagnostic := service.arkText(context.Background(), claim, "fixture-key", true, arkTextInput{OriginalTitle: "测试剧"})
+	if diagnostic != "" || result.State != "failed" || !result.notSubmitted || result.rejection != "ark_model_not_open" ||
+		result.httpStatus != http.StatusNotFound || result.diagnostic != "ModelNotOpen" {
+		t.Fatalf("unexpected model activation error: %+v %s", result.providerReply, diagnostic)
 	}
 }

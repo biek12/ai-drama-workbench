@@ -3,6 +3,8 @@ package licensing
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -60,6 +62,8 @@ type providerReply struct {
 	retrySubmission bool
 	rejection       string
 	notSubmitted    bool
+	httpStatus      int
+	diagnostic      string
 }
 
 func (s *Service) callAdapter(ctx context.Context, provider AIProvider, route string, payload any) (providerReply, string) {
@@ -433,21 +437,24 @@ func (s *Service) claimAttempt(ctx context.Context, id, jobID string) (claimedAt
 			return err
 		}
 		now := time.Now().UTC()
-		if err := tx.Where("id = ? AND next_check <= ? AND state IN ?", id, now, []string{"queued", "running"}).Take(&claim.attempt).Error; err != nil {
+		if err := tx.Where("id = ? AND job_id = ? AND next_check <= ? AND state IN ?", id, jobID, now, []string{"queued", "running"}).Take(&claim.attempt).Error; err != nil {
 			return err
 		}
-		if err := lock(tx).Where("id = ?", claim.job.ProviderID).Take(&claim.provider).Error; err != nil {
+		providerQuery := tx
+		if claim.job.State == "queued" {
+			providerQuery = lock(tx)
+		}
+		if err := providerQuery.Where("id = ?", claim.job.ProviderID).Take(&claim.provider).Error; err != nil {
 			return err
 		}
 		if claim.job.State == "queued" {
 			var running int64
-			if err := tx.Model(&AIJob{}).Where("provider_id = ? AND state IN ?", claim.provider.ID, []string{"running", "canceling"}).Count(&running).Error; err != nil {
+			if err := claim.job.queueKey().jobs(tx).Where("state IN ?", []string{"running", "canceling"}).Count(&running).Error; err != nil {
 				return err
 			}
 			if running >= int64(claim.provider.Concurrency) {
-				// Leave the attempt in the queue and give other providers a turn.
 				claim.attempt.ID = ""
-				return tx.Model(&AIAttempt{}).Where("id = ?", id).Update("next_check", now.Add(5*time.Second)).Error
+				return nil
 			}
 			if err := saveRevision(tx, &claim.job, claim.job.Revision, map[string]any{"state": "running"}); err != nil {
 				return err
@@ -474,13 +481,32 @@ func (s *Service) markAISubmitted(ctx context.Context, attempt AIAttempt) bool {
 	return marked.Error == nil && marked.RowsAffected == 1
 }
 
-func (s *Service) adapterInputs(ctx context.Context, job AIJob) ([]gin.H, error) {
+func (s *Service) adapterInputs(ctx context.Context, job AIJob, inlineSeedEditReference bool) ([]gin.H, error) {
 	assets, err := s.files.readyInputs(s.db.WithContext(ctx), job.TaskID, job.LicenseID, job.AssetIDs)
 	if err != nil {
 		return nil, err
 	}
 	links := make([]gin.H, 0, len(assets))
 	for _, asset := range assets {
+		if inlineSeedEditReference && asset.StorageBackend == localAssetBackend && asset.Purpose == "reference_image" {
+			store, err := s.files.storageFor(s.db.WithContext(ctx), asset)
+			if err != nil {
+				return nil, err
+			}
+			file, err := store.read(ctx, asset.storageKey(), asset.StorageVersion)
+			if err != nil {
+				return nil, err
+			}
+			data, err := io.ReadAll(io.LimitReader(contextFileReader{ctx, file}, maxVisualReferenceImage+1))
+			file.Close()
+			digest := sha256.Sum256(data)
+			if err != nil || len(data) == 0 || len(data) > maxVisualReferenceImage ||
+				int64(len(data)) != asset.SizeBytes || hex.EncodeToString(digest[:]) != asset.SHA256 {
+				return nil, errAssetStorage
+			}
+			links = append(links, gin.H{"purpose": asset.Purpose, "image_bytes": data})
+			continue
+		}
 		link, err := s.files.signedRead(s.db.WithContext(ctx), ctx, asset, 10*time.Minute)
 		if err != nil {
 			return nil, err
@@ -492,6 +518,7 @@ func (s *Service) adapterInputs(ctx context.Context, job AIJob) ([]gin.H, error)
 }
 
 func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error {
+	started := time.Now()
 	route := "ensure"
 	if claim.job.State == "canceling" {
 		route = "cancel"
@@ -501,6 +528,12 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 	var reply providerReply
 	diagnostic := ""
 	newDispatch := !claim.attempt.SubmitStarted && claim.attempt.ProviderJobID == ""
+	log := zap.L().With(zap.String("task_id", claim.job.TaskID), zap.String("job_id", claim.job.ID),
+		zap.String("attempt_id", claim.attempt.ID), zap.String("capability", claim.job.Capability),
+		zap.String("model", claim.job.Model), zap.String("operation", route))
+	if route == "ensure" && newDispatch && claim.attempt.LastError == "" {
+		log.Info("AI dispatch started")
+	}
 	if claim.job.Billing != nil && newDispatch && !s.unchangedCostRate(claim.job, claim.provider) {
 		reply = providerReply{State: "failed", notSubmitted: true, rejection: "model_cost_changed"}
 	}
@@ -529,7 +562,8 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 	if reply.State == "" && route == "ensure" && (!native ||
 		!claim.attempt.SubmitStarted && claim.job.executionAdapter(claim.provider) != volcArkResponses) {
 		var err error
-		links, err = s.adapterInputs(ctx, claim.job)
+		inlineSeedEditReference := native && claim.job.executionAdapter(claim.provider) == volcVisual && claim.job.Model == volcImageToImage
+		links, err = s.adapterInputs(ctx, claim.job, inlineSeedEditReference)
 		if err != nil {
 			diagnostic = "input_storage_unavailable"
 		} else {
@@ -608,7 +642,8 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 			}
 		}
 	}
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	var logResult []zap.Field
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		task, err := loadTask(tx, claim.job.TaskID, "", true)
 		if err != nil {
 			return err
@@ -625,6 +660,7 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 			return nil
 		}
 		now := time.Now().UTC()
+		receiptChanged := validReceipt && reply.ProviderJobID != "" && reply.ProviderJobID != attempt.ProviderJobID
 		if validReceipt && reply.ProviderJobID != "" {
 			attempt.ProviderJobID = reply.ProviderJobID
 		}
@@ -680,9 +716,13 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 				return err
 			}
 		}
+		lastError, providerDiagnostic, providerHTTPStatus := attempt.LastError, attempt.ProviderDiagnostic, attempt.ProviderHTTPStatus
 		attempt.LastError, attempt.NextCheck = diagnostic, now.Add(5*time.Second)
 		if diagnostic == "" && reply.rejection != "" {
 			attempt.LastError = reply.rejection
+		}
+		if reply.httpStatus != 0 || reply.diagnostic != "" {
+			attempt.ProviderDiagnostic, attempt.ProviderHTTPStatus = reply.diagnostic, reply.httpStatus
 		}
 		if reply.retrySubmission && diagnostic == "" {
 			attempt.SubmitStarted = false
@@ -693,6 +733,12 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 		}
 		if err := tx.Save(&attempt).Error; err != nil {
 			return err
+		}
+		if state != previousState || receiptChanged || lastError != attempt.LastError ||
+			providerDiagnostic != attempt.ProviderDiagnostic || providerHTTPStatus != attempt.ProviderHTTPStatus {
+			logResult = []zap.Field{zap.String("state", state), zap.String("provider_job_id", attempt.ProviderJobID),
+				zap.String("diagnostic", attempt.LastError), zap.String("provider_diagnostic", attempt.ProviderDiagnostic),
+				zap.Int("provider_http_status", attempt.ProviderHTTPStatus), zap.Duration("elapsed", time.Since(started))}
 		}
 		usageChanged := terminalReply && job.recordAIUsage(settlement)
 		if state == previousState && !usageChanged {
@@ -734,46 +780,14 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 			}
 		}
 		event := LicenseEvent{ID: newID(), SubjectID: job.ID, Actor: "ai-worker", Action: "apply_provider_result",
-			Reason: diagnostic, Before: previousState, After: state, RequestID: newID()}
+			Reason: attempt.LastError, Before: previousState, After: state, RequestID: newID()}
 		if err := tx.Create(&event).Error; err != nil {
 			return err
 		}
 		return refreshTask(tx, task)
 	})
-}
-
-func (s *Service) runAIQueue(ctx context.Context) {
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-	workers := make(chan struct{}, 8)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-			slots := cap(workers) - len(workers)
-			if slots == 0 {
-				continue
-			}
-			var attempts []AIAttempt
-			if err := s.db.WithContext(ctx).Where("next_check <= ? AND state IN ?", time.Now().UTC(), []string{"queued", "running"}).
-				Order("next_check, id").Limit(slots).Find(&attempts).Error; err != nil {
-				zap.L().Warn("AI queue query failed")
-				continue
-			}
-			for _, attempt := range attempts {
-				workers <- struct{}{}
-				go func() {
-					defer func() { <-workers }()
-					claim, err := s.claimAttempt(ctx, attempt.ID, attempt.JobID)
-					if err == nil && claim.attempt.ID != "" {
-						err = s.checkAttempt(ctx, claim)
-					}
-					if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) && ctx.Err() == nil {
-						zap.L().Warn("AI queue attempt failed", zap.String("attempt_id", attempt.ID))
-					}
-				}()
-			}
-		}
+	if err == nil && logResult != nil {
+		log.Info("AI attempt updated", logResult...)
 	}
+	return err
 }

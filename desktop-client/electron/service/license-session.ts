@@ -27,7 +27,7 @@ interface Access extends Tokens {
   binding: { device_id: string; license_id: string; code: string }
 }
 
-type Purpose = 'activate' | 'switch' | 'refresh'
+type Purpose = 'activate' | 'switch' | 'refresh' | 'recover'
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/
@@ -157,7 +157,7 @@ class Licensing {
     })
   }
 
-  private async proof(purpose: Purpose, value: string) {
+  private async proof(purpose: Purpose, value?: string) {
     const device_public_key = (await this.publicKey()).toString('base64url')
     const result = await this.request<Challenge>('auth/challenges', {
       input: { purpose, device_public_key },
@@ -167,7 +167,7 @@ class Licensing {
     if (!tokenPattern.test(result.nonce) || result.signing_context !== context) {
       throw new CloudError('设备验证挑战无效，请重试', 'INVALID_RESPONSE')
     }
-    const hash = createHash('sha256').update(value).digest('hex')
+    const hash = createHash('sha256').update(value ?? device_public_key).digest('hex')
     const proof = sign(null, Buffer.from(context + '\n' + hash), await this.key()).toString('base64url')
     return { challenge_id, proof, device_public_key }
   }
@@ -251,6 +251,20 @@ class Licensing {
   async status(): Promise<Authorization | null> {
     if (!this.access) return this.refresh()
     return this.authed<Authorization>('license')
+  }
+
+  async recover(): Promise<Authorization | null> {
+    try {
+      const current = await this.status()
+      if (current) return current
+    } catch (error) {
+      if (!(error instanceof CloudError) || !['SESSION_EXPIRED', 'CREDENTIAL_UNREADABLE'].includes(error.code)) throw error
+    }
+    if (!readLicenseSecret('device-key')) return null
+    const device_profile = await this.deviceProfile()
+    const proof = await this.proof('recover')
+    const data = await this.request<AuthResponse>('auth/sessions/recover', { input: { ...proof, device_profile } })
+    return this.accept(data)
   }
 
   private async ensureAccess(): Promise<Access> {
