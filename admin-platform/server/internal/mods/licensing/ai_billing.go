@@ -65,7 +65,7 @@ func validAIMeter(capability, meter string) bool {
 	}
 	switch meter {
 	case aiTokenMeter:
-		return capability == "title" || capability == "synopsis"
+		return capability == "title" || capability == "synopsis" || capability == assetPolish
 	case aiDurationMeter:
 		return capability == "speech_to_text" || capability == "vocal_separation" || capability == "subtitle_detect"
 	}
@@ -93,7 +93,7 @@ func newAIBillingBudget(price AIPriceVersion, episode ProductionEpisode, raw jso
 			return budget, bad("视频生成需要指定 1 至 120000 毫秒的时长上限")
 		}
 		budget.Limit.DurationMS = input.DurationMS
-	case "title", "synopsis":
+	case "title", "synopsis", assetPolish:
 		// Bound prompt bytes, JSON escaping, system instructions and completion separately.
 		size := int64(len(raw))
 		for _, asset := range assets {
@@ -102,7 +102,7 @@ func newAIBillingBudget(price AIPriceVersion, episode ProductionEpisode, raw jso
 			}
 		}
 		budget.Limit.InputTokens = size*6 + 4096
-		budget.Limit.OutputTokens = aiOutputTokens
+		budget.Limit.OutputTokens = arkOutputTokens(price.Capability)
 	}
 	return budget, nil
 }

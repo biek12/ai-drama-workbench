@@ -3,6 +3,7 @@ import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { nativeImage } from 'electron'
 import { newPipelineProject, pipelineGenre, pipelineVideoPresets, type PipelineAsset, type PipelineBoard, type PipelineGenre, type PipelineProject, type PipelineStage, type StoryboardWorkflow } from '../../shared/storyboard-workflow'
+import { composeVisualPrompt, sourceStyle, systemStyles, visualStyleDirection, type StyleVersion } from '../../shared/style-presets'
 import { getLibraryDrama } from './drama-library-store'
 import { licensing } from './license-session'
 import type { createMaterialQuote } from './material-cloud'
@@ -11,6 +12,7 @@ import { assetBindings, assetReferenceImage, assetReferenceSheet, projectAssetDi
 import { frameAt } from './material-media'
 import { decodeVideo, mediaTool, probeVideo } from './production-media'
 import { database } from './settings-store'
+import { resolveStylePreset } from './style-presets'
 
 function projectStore() {
   const license = licensing.currentLicenseID()
@@ -39,7 +41,7 @@ export function readPipelineProject(dramaId: string): PipelineProject {
   return row ? { ...defaults, ...JSON.parse(String(row.value)) as Partial<PipelineProject> } : defaults
 }
 
-export function savePipelineProject(dramaId: string, project: PipelineProject): PipelineProject {
+export function savePipelineProject(dramaId: string, project: PipelineProject, styleSelection?: StyleVersion): PipelineProject {
   const { license, db } = projectRecord(dramaId)
   const bounded = (value: unknown, limit: number) => typeof value === 'string' && value.length <= limit
   const video = project?.video
@@ -47,9 +49,12 @@ export function savePipelineProject(dramaId: string, project: PipelineProject): 
     !['9:16', '16:9', '1:1'].includes(project.ratio) || !video || !Object.hasOwn(pipelineVideoPresets, video.preset) ||
     !Number.isInteger(video.duration) || video.duration < 2 || video.duration > 12 ||
     typeof video.dialogue !== 'boolean' || typeof video.continuity !== 'boolean') throw new Error('项目信息或视频参数无效')
-  const row = db.prepare("SELECT json_extract(value, '$.detectedGenre') AS genre FROM script_pipeline_project WHERE license = ? AND drama = ?").get(license, dramaId)
+  const row = db.prepare('SELECT value FROM script_pipeline_project WHERE license = ? AND drama = ?').get(license, dramaId)
+  const saved = row ? JSON.parse(String(row.value)) as Partial<PipelineProject> : undefined
+  if (styleSelection && (!Number.isSafeInteger(styleSelection.version) || styleSelection.version < 1)) throw new Error('风格版本无效')
+  const stylePreset = styleSelection ? resolveStylePreset(license, styleSelection.id, styleSelection.version) : saved?.stylePreset
   const value: PipelineProject = { title: project.title.trim(), genre: project.genre.trim(), ratio: project.ratio, adaptationNotes: project.adaptationNotes.trim(),
-    detectedGenre: typeof row?.genre === 'string' ? row.genre : undefined,
+    detectedGenre: saved?.detectedGenre, stylePreset,
     video: { preset: video.preset, duration: video.duration, dialogue: video.dialogue, continuity: video.continuity } }
   db.prepare('INSERT INTO script_pipeline_project VALUES (?, ?, ?) ON CONFLICT(license, drama) DO UPDATE SET value = excluded.value')
     .run(license, dramaId, JSON.stringify(value))
@@ -143,6 +148,12 @@ async function assemble(value: StoryboardWorkflow, root: string, project: Pipeli
 export async function executePipelineStage(stage: PipelineStage, value: StoryboardWorkflow & { license: string }, root: string, project: PipelineProject,
   reference: (id: string) => Promise<Buffer>, generate: Generate, checkpoint: () => void, original: string) {
   const output = value.pipeline ??= { boards: [], assets: [], exports: 0 }
+  const legacyStyle = value.stylePreset ?? systemStyles.find(({ id }) => id === value.style) ?? sourceStyle
+  if (!output.stylePreset && ['boards', 'artwork', 'stills', 'pipelineVideo'].includes(stage)) {
+    output.stylePreset = stage === 'boards' ? project.stylePreset ?? legacyStyle : legacyStyle
+    checkpoint()
+  }
+  const style = output.stylePreset ?? legacyStyle
   const pausing = () => value.state === 'pausing'
   const bindings = ['artwork', 'stills', 'pipelineVideo'].includes(stage) ? assetBindings(value.license, value.dramaId) : []
   function boundReference(asset: PipelineAsset) {
@@ -174,9 +185,11 @@ export async function executePipelineStage(stage: PipelineStage, value: Storyboa
     const bytes = await generate(stage, 'storyboard', 1, [{ bytes: await reference(source.id), purpose: 'storyboard_frame', mime: 'image/png' }], {
       episode: value.episode,
       instruction: [
-        '把改编剧本拆成 1 至 12 个可连续拍摄的镜头。第一张图是原剧风格参考，内容以改编剧本为准。',
+        '把改编剧本拆成 1 至 12 个可连续拍摄的镜头。内容以改编剧本为准。',
+        style.id === 'source' ? '图片用于提取原剧的视觉特征，请在分镜中描述已观察到的风格。' : '图片提供原剧人物和布景背景。视觉呈现采用下列剧目风格。',
+        visualStyleDirection(style, 'image'),
         '仅返回 JSON {"assets":[{"kind":"人物、场景或道具，三选一","name":"","description":""}],"boards":[{"description":"","prompt":"","dialogue":"","assets":["资产名"]}]}。',
-        '相同角色、场景和道具只出现一次。每镜必须有画面描述和视频提示词；对白留空代表本镜无台词。',
+        '相同角色、场景和道具只出现一次。每镜必须有画面描述和视频提示词。提示词侧重这一镜的动作、位置、景别和机位，共用风格会在生成时添加。对白留空代表本镜无台词。',
         projectAssetDirections(value.license, value.dramaId),
         '使用已绑定的资产时，人物名称严格采用绑定的剧中角色名，场景采用绑定的资产名。',
         '改编剧本：\n' + output.adaptation.slice(0, 14000),
@@ -208,7 +221,7 @@ export async function executePipelineStage(stage: PipelineStage, value: Storyboa
       if (pausing()) return
       if (asset.image) continue
       const bytes = boundReference(asset) ?? await generate(stage + ':' + asset.id, 'image_generation', 1, [], {
-        prompt: `为短剧制作独立的${asset.kind}参考图。主体：${asset.name}。${asset.description}。画面清晰，统一写实风格，无文字和水印。`,
+        prompt: composeVisualPrompt(`为短剧制作独立的${asset.kind}参考图。主体：${asset.name}。${asset.description}。画面清晰，无文字和水印。`, style, 'image'),
         aspect_ratio: '16:9',
       })
       if (!bytes) return
@@ -231,7 +244,7 @@ export async function executePipelineStage(stage: PipelineStage, value: Storyboa
           : bound[0] ? [image(bound[0].picture)] : existing?.image ? [image(await readFile(path.join(root, existing.image)))] : []
         const hint = bound.length ? '参考图中的主体' + (bound.length > 1 ? '从左到右' : '') + '为 ' + bound.map(({ name }) => name).join('、') + '。按镜头描述构图。\n' : ''
         const bytes = await generate(stage + ':' + board.id, 'image_generation', 1, refs, {
-          prompt: '制作短剧分镜画面，保持剧内人物与场景设定。无文字和水印。\n' + hint + board.prompt, aspect_ratio: project.ratio,
+          prompt: composeVisualPrompt('定格短剧镜头的起幅，依据描述建立构图，保持剧内人物与场景设定。无文字和水印。\n' + hint + board.description, style, 'image'), aspect_ratio: project.ratio,
         })
         if (!bytes) return
         board.image = await saveImage(root, bytes)
@@ -242,14 +255,20 @@ export async function executePipelineStage(stage: PipelineStage, value: Storyboa
         const firstBound = () => output.assets.filter((item) => board.assets.includes(item.name)).map(boundReference).find(Boolean)
         const ref = board.image ? await readFile(path.join(root, board.image))
           : (continuity && previous ? await continuityFrame(path.join(root, previous)) : undefined) ?? firstBound()
-        const prompt = [
-          preset === 'detail' ? '电影级布光，保留微表情与情绪变化。' : '优先表现完整的动作过程与流畅运镜。',
-          continuity && '保持同一人物、服装、场景和色彩，动作承接相邻镜头。',
+        const prompt = composeVisualPrompt([
           dialogue && board.dialogue ? '以自然人声清楚说出对白：' + board.dialogue : '不生成对白。',
           board.prompt,
-        ].filter(Boolean).join('\n').slice(0, 4000)
+          preset === 'detail' ? '保留微表情与情绪变化。' : '优先表现完整的动作过程与流畅运镜。',
+          continuity && '保持同一人物、服装、场景和色彩，动作承接相邻镜头。',
+        ].filter(Boolean).join('\n'), style, 'video', board.image ? '参考图是分镜起幅。延续其构图和视觉设定，按镜头要求表现动作与运镜。'
+          : ref ? '参考图用于衔接主体或上一镜；本镜的视觉呈现遵循下列风格。' : '')
+        const submittedPrompt = board.videoPrompt ?? prompt
+        if (!board.videoPrompt) {
+          board.videoPrompt = submittedPrompt
+          checkpoint()
+        }
         const bytes = await generate(stage + ':' + board.id, 'video_generation', duration, ref ? [image(ref)] : [], {
-          prompt, duration_ms: duration * 1000, aspect_ratio: project.ratio,
+          prompt: submittedPrompt, duration_ms: duration * 1000, aspect_ratio: project.ratio,
         })
         if (!bytes) return
         if (bytes.length < 12 || bytes.toString('ascii', 4, 8) !== 'ftyp') throw new PipelineArtifactError('视频生成服务未返回 MP4')

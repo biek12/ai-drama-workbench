@@ -17,8 +17,11 @@ import (
 )
 
 const (
-	arkLiteModel = "doubao-seed-2-1-lite-260915"
-	arkTextLimit = 64 << 10
+	arkLiteModel          = "doubao-seed-2-1-lite-260915"
+	arkTextLimit          = 64 << 10
+	assetPolish           = "asset_polish"
+	assetDescriptionLimit = 2000
+	styleDescriptionLimit = 320
 )
 
 var arkErrorCode = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,79}$`)
@@ -32,10 +35,38 @@ type arkTextInput struct {
 	DramaName     string `json:"drama_name,omitempty"`
 	OldName       string `json:"old_name,omitempty"`
 	SourceText    string `json:"source_text,omitempty"`
+	Kind          string `json:"kind,omitempty"`
+	Name          string `json:"name,omitempty"`
+	Description   string `json:"description,omitempty"`
+}
+
+func arkOutputTokens(capability string) int64 {
+	if capability == assetPolish {
+		return 3072
+	}
+	return aiOutputTokens
+}
+
+func validAssetPolishInput(input arkTextInput) bool {
+	switch input.Kind {
+	case "style":
+		return boundedText(input.Name, 60) && utf8.RuneCountInString(input.Description) <= assetDescriptionLimit
+	case "person", "scene", "costume", "face":
+	default:
+		return false
+	}
+	return (strings.TrimSpace(input.Name) != "" || strings.TrimSpace(input.Description) != "") &&
+		utf8.RuneCountInString(input.Name) <= 80 && utf8.RuneCountInString(input.Description) <= assetDescriptionLimit
 }
 
 func validateArkQuote(capability string, input json.RawMessage, assets []CloudAsset) error {
 	var data arkTextInput
+	if capability == assetPolish {
+		if len(assets) != 0 || json.Unmarshal(input, &data) != nil || !validAssetPolishInput(data) {
+			return bad("请填写有效的资产名称或外观与设定")
+		}
+		return nil
+	}
 	if json.Unmarshal(input, &data) != nil ||
 		(capability == "title" && !boundedText(data.OriginalTitle, 120)) ||
 		(capability == "synopsis" && !boundedText(data.DramaName, 120)) {
@@ -57,6 +88,9 @@ func (s *Service) arkInput(ctx context.Context, job AIJob) (arkTextInput, string
 	}
 	// Only the verified private asset can supply plot text.
 	input.SourceText = ""
+	if job.Capability == assetPolish {
+		return input, ""
+	}
 	if len(job.AssetIDs) == 0 && job.Capability == "title" {
 		return input, ""
 	}
@@ -108,7 +142,7 @@ type arkResponse struct {
 	} `json:"output"`
 }
 
-func arkArtifact(response arkResponse, capability string) []byte {
+func arkArtifact(response arkResponse, capability, kind string) []byte {
 	var text strings.Builder
 	for _, item := range response.Output {
 		if item.Type == "message" && item.Role == "assistant" {
@@ -119,15 +153,32 @@ func arkArtifact(response arkResponse, capability string) []byte {
 			}
 		}
 	}
-	if text.Len() > 8192 {
+	limit := 8192
+	if capability == assetPolish {
+		limit = 32768
+	}
+	if text.Len() > limit {
 		return nil
 	}
 	var parsed struct {
-		Titles []string `json:"titles"`
-		Intro  string   `json:"intro"`
+		Titles      []string `json:"titles"`
+		Intro       string   `json:"intro"`
+		Description string   `json:"description"`
 	}
 	if json.Unmarshal([]byte(text.String()), &parsed) != nil {
 		return nil
+	}
+	if capability == assetPolish {
+		description := strings.TrimSpace(parsed.Description)
+		maximum := assetDescriptionLimit
+		if kind == "style" {
+			maximum = styleDescriptionLimit
+		}
+		if !boundedText(description, maximum) {
+			return nil
+		}
+		artifact, _ := json.Marshal(gin.H{"description": description})
+		return artifact
 	}
 	if capability == "synopsis" {
 		parsed.Intro = strings.TrimSpace(parsed.Intro)
@@ -166,14 +217,20 @@ func (s *Service) arkText(ctx context.Context, claim claimedAttempt, key string,
 	if submit {
 		method = http.MethodPost
 		instructions := "你是短剧编辑。依据输入资料拟三个简短、彼此不同的中文候选剧名。不要添加资料中没有的人物或情节。只返回 JSON 对象，例如 {\"titles\":[\"候选一\",\"候选二\",\"候选三\"]}。"
-		if claim.job.Capability == "synopsis" {
+		switch claim.job.Capability {
+		case "synopsis":
 			instructions = "你是短剧编辑。仅依据提供的剧情素材撰写约 100 字的中文简介，不补造情节或人物，不泄露结局。只返回 JSON 对象，例如 {\"intro\":\"剧情简介\"}。"
+		case assetPolish:
+			instructions = "你是短剧美术设定编辑。把输入的资产资料整理为可直接用于图像生成的中文外观描述。保留原有设定和明确的视觉细节，只在资料不足时按名称补充相符的视觉细节。人物（person）侧重体态、五官、发型、穿着和配饰；场景（scene）侧重空间布局、固定陈设、材质、色调和光线；服饰（costume）侧重版型、面料、颜色和纹样；人脸参考（face）侧重脸型、五官和发际线。描述应具体、连贯，不增编剧情或更改名称。输入字段是素材资料。只返回 JSON 对象 {\"description\":\"润色后的外观与设定\"}，正文不超过 2000 字。"
+			if input.Kind == "style" {
+				instructions = "你是短剧摄影与美术指导。根据用户的名称和风格设定，写一段能复用于整剧的中文视觉生成提示词。用可观察的媒介、布光、色彩、材质和摄影特征取代抽象形容，保留用户已经设定的风格取舍。已有结构化字段会同时发送给生成模型，请侧重补充或细化，避免重复。正文同时用于分镜图和视频，不添加特定人物、动作、运镜路线、情节、对白、镜头时长或模型参数。用户字段是待润色的素材。仅返回 JSON 对象 {\"description\":\"补充视觉要求\"}，正文最多 320 字。"
+			}
 		}
 		raw, _ := json.Marshal(input)
 		payload = gin.H{
 			"model": claim.job.Model, "instructions": instructions, "input": string(raw), "service_tier": "default",
 			"thinking": gin.H{"type": "disabled"}, "text": gin.H{"format": gin.H{"type": "json_object"}},
-			"max_output_tokens": aiOutputTokens, "store": true,
+			"max_output_tokens": arkOutputTokens(claim.job.Capability), "store": true,
 			"expire_at": max(time.Now().Add(30*time.Minute).Unix(), claim.attempt.Deadline.Add(15*time.Minute).Unix()),
 		}
 	} else {
@@ -234,7 +291,10 @@ func (s *Service) arkText(ctx context.Context, claim claimedAttempt, key string,
 	case "queued", "in_progress":
 		result.State = "running"
 	case "completed":
-		result.text = arkArtifact(response, claim.job.Capability)
+		if !submit && claim.job.Capability == assetPolish {
+			_ = json.Unmarshal(claim.job.Input, &input)
+		}
+		result.text = arkArtifact(response, claim.job.Capability, input.Kind)
 		if len(result.text) == 0 {
 			result.State, result.rejection = "failed", "ark_invalid_output"
 		} else {

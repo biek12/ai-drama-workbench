@@ -11,6 +11,7 @@ import { registerPersonalAssetsIpc } from '../service/personal-assets-ipc'
 import { registerProductionIpc } from '../service/production-ipc'
 import { registerSettingsIpc } from '../service/settings-ipc'
 import { registerStoryboardCanvasIpc } from '../service/storyboard-canvas-ipc'
+import { registerStylePresetsIpc } from '../service/style-presets'
 import { registerWindowControl } from '../service/window-control'
 
 export class Lifecycle {
@@ -38,6 +39,7 @@ export class Lifecycle {
     registerMaterialsIpc(window, previewMedia)
     registerPersonalAssetsIpc(window)
     registerStoryboardCanvasIpc(window)
+    registerStylePresetsIpc(window)
     registerJianyingIpc(window)
     registerProductionIpc(window)
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))

@@ -54,6 +54,8 @@ func nativeModelOptions(provider string) []nativeModelOption {
 			add(capability, arkLiteModel, "260915", volcArkResponses, "豆包 Seed 2.1 Lite", "")
 			add(capability, arkProModel, "260915", volcArkResponses, "豆包 Seed 2.1 Pro", "")
 		}
+		add(assetPolish, arkLiteModel, "260915", volcArkResponses, "豆包 Seed 2.1 Lite", "text")
+		add(assetPolish, arkProModel, "260915", volcArkResponses, "豆包 Seed 2.1 Pro", "text")
 	}
 	if unifiedVolcProvider(provider) || provider == volcASR {
 		add("speech_to_text", "volc.seedasr.auc", "2.0", volcASR, "豆包录音文件识别 2.0", "")

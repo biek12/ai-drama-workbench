@@ -4,7 +4,8 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { app, dialog, type BrowserWindow } from 'electron'
 import type { OutputEpisodeSelection } from '../../shared/production'
-import { newStoryboardWorkflow, pipelineGenres, pipelineStages, qualityLabels, stagesThrough, storyboardOriginal, storyboardStyles, summarizeWorkflow, type PipelineProject, type StoryboardWorkflow, type StoryboardWorkflowOperations, type WorkflowShot, type WorkflowStage, type WorkflowSummary } from '../../shared/storyboard-workflow'
+import { newStoryboardWorkflow, pipelineGenres, pipelineStages, qualityLabels, stagesThrough, storyboardOriginal, summarizeWorkflow, type PipelineProject, type StoryboardWorkflow, type StoryboardWorkflowOperations, type WorkflowShot, type WorkflowStage, type WorkflowSummary } from '../../shared/storyboard-workflow'
+import { composeVisualPrompt, systemStyles, sourceStyle, visualStyleDirection } from '../../shared/style-presets'
 import { CloudError } from './cloud'
 import { createMaterialQuote, discardMaterialQuote, readMaterialJob, submitMaterialQuote, type MaterialQuote } from './material-cloud'
 import { frameAt, readMaterialFile } from './material-media'
@@ -17,6 +18,7 @@ import { StoryboardRunner } from './storyboard-runner'
 import { indexNovel, shotIntervals } from './storyboard-local'
 import { projectAssetDirections } from './personal-asset-store'
 import { executePipelineStage, PipelineArtifactError, readPipelineProject, recordPipelineGenre } from './script-pipeline'
+import { resolveStylePreset } from './style-presets'
 
 interface CloudWork { key: string; requestId: string; quote: MaterialQuote; jobId?: string; failed?: boolean }
 interface StoredWorkflow extends StoryboardWorkflow {
@@ -55,6 +57,7 @@ function load(input: OutputEpisodeSelection): StoredWorkflow | undefined {
     const row = storage().prepare('SELECT value FROM storyboard_workflow WHERE id = ?').get(id)
     const saved = typeof row?.value === 'string' ? JSON.parse(row.value) as StoredWorkflow : undefined
     if (saved?.license === license) {
+      saved.stylePreset ??= systemStyles.find(({ id }) => id === saved.style) ?? sourceStyle
       for (const [key, label] of pipelineStages) {
         if (!saved.stages.some((stage) => stage.key === key)) saved.stages.push({ key, label, state: 'pending' })
       }
@@ -230,9 +233,10 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
           instruction: [
             '这五张图属于同一镜头：主画面、起幅、动作A、动作B、落幅。结合时序分析，返回 JSON {shots:[{description,scene,roles,prompt,scale,angle,camera,views,characters}]}，shots 仅一项。',
             'description 描述动作与背景；views 按时序记录景别、机位、运镜、动作、背景；characters 为 {id,name,appearance,wardrobe} 数组，已知人物沿用目录 id，陌生人物用新的短代号，未知姓名使用外观代称。',
-            'roles 分述主要人物和配角的外观和衣装。scale 景别、angle 角度、camera 运镜。prompt 为重制画面提示词。不得根据静帧编造台词、配乐、原著或质量评分。',
+            'roles 分述主要人物和配角的外观和衣装。scale 景别、angle 角度、camera 运镜。prompt 描述该镜头的主体、动作与镜头语言，共用的重制风格会在生成时添加。不得根据静帧编造台词、配乐、原著或质量评分。',
             ...(classify ? [`在 shots[0] 中附加 genre。结合原剧名和镜头内容，从${pipelineGenres.join('、')}中选出最符合原剧的一项，证据不足时留空。`] : []),
-            `重制风格：${storyboardStyles[value.style].prompt}`,
+            '根据原片记录剧情、角色身份、服装和动作。重制的视觉要求仅用于提示词中的画面表现。',
+            `重制风格：\n${visualStyleDirection(value.stylePreset ?? sourceStyle, 'image')}`,
             `已知角色：${JSON.stringify(value.characters.slice(-20).map(({ id, name, appearance, wardrobe }) => ({
               id, name, appearance: appearance.slice(0, 100), wardrobe: wardrobe.slice(0, 100),
             })))}`,
@@ -253,7 +257,7 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
         throw new Error('云端画面分析没有返回该镜头的结构化描述')
       }
       const genreHint = pipelineGenres.find((genre) => genre === text(result.genre, 30))
-      Object.assign(shot, { description: text(result.description), scene: text(result.scene), roles: text(result.roles), prompt: text(result.prompt), genreHint,
+      Object.assign(shot, { description: text(result.description), scene: text(result.scene), roles: text(result.roles), prompt: text(result.prompt), analysisPrompt: text(result.prompt), genreHint,
         scale: text(result.scale, 40), angle: text(result.angle, 40), camera: text(result.camera, 80),
         views: Array.isArray(result.views) ? result.views.slice(0, 12).map((item: unknown) => text(item, 1600)).filter(Boolean) : [] })
       for (const item of Array.isArray(result.characters) ? result.characters.slice(0, 20) : []) {
@@ -332,9 +336,12 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
     const directions = projectAssetDirections(value.license, value.dramaId)
     for (const shot of value.shots) {
       const characters = value.characters.filter((item) => shot.characters.includes(item.id))
-      shot.prompt = [storyboardStyles[value.style].prompt, directions, shot.prompt || shot.description,
+      shot.analysisPrompt ||= shot.prompt || shot.description
+      const style = value.stylePreset ?? sourceStyle
+      shot.prompt = composeVisualPrompt([shot.analysisPrompt,
         characters.map((item) => `@${item.name}：${item.appearance}；服装：${item.wardrobe}`).join('\n'),
-        shot.views.join('\n'), '角色外观和服装一致，手部结构正常，光影连贯，真实材质，无穿模畸变。'].filter(Boolean).join('\n').slice(0, 4000)
+        directions, shot.views.join('\n'), '角色外观和服装一致，手部结构自然，光影连贯，材质符合选定风格。'].filter(Boolean).join('\n'),
+      style, 'video', style.id === 'source' ? '参考图提供原剧的角色、构图和视觉风格。' : '参考图提供角色和构图；按下列风格重制画面。')
     }
   } else if (stage === 'generation') {
     for (const shot of value.shots) {
@@ -403,7 +410,7 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
     await rename(pending, path.join(root, 'episode.mp4'))
     // 原音暂不自动复制：这份是画面合成预览，未接入音轨分析/配音。
     value.preview = 'episode.mp4'
-    await atomic(path.join(root, 'manifest.json'), JSON.stringify({ episode: value.episode, style: value.style, shots: value.shots }, null, 2))
+    await atomic(path.join(root, 'manifest.json'), JSON.stringify({ episode: value.episode, style: value.style, stylePreset: value.stylePreset, shots: value.shots }, null, 2))
   } else {
     const project = value.pipelineProject ?? readPipelineProject(value.dramaId)
     const projectRow = database().prepare('SELECT value FROM storyboard_project WHERE drama_id = ?').get(value.dramaId)
@@ -428,7 +435,7 @@ const runner = new StoryboardRunner<StoredWorkflow>(persist, execute)
 function publicValue(value: StoredWorkflow, preview: (file: string) => string): StoryboardWorkflow {
   const { images } = value
   const result: StoryboardWorkflow = { id: value.id, dramaId: value.dramaId, outputId: value.outputId, episode: value.episode, revision: value.revision,
-    state: value.state, through: value.through, style: value.style, budget: value.budget, reserved: value.reserved, createdAt: value.createdAt, updatedAt: value.updatedAt,
+    state: value.state, through: value.through, style: value.style, stylePreset: value.stylePreset, budget: value.budget, reserved: value.reserved, createdAt: value.createdAt, updatedAt: value.updatedAt,
     stages: value.stages, characters: value.characters, shots: [], script: value.script, error: value.error }
   const root = rootFor(value)
   const pipeline = value.pipeline
@@ -453,7 +460,7 @@ const scriptReady = (value: StoredWorkflow) => value.stages.some(({ key, state }
 
 export async function startStoryboardWorkflow(input: StoryboardWorkflowOperations['controller/materials/startWorkflow'][0], preview: (file: string) => string) {
   await resolveStoryboardEpisode(input)
-  if (!Object.hasOwn(storyboardStyles, input.style) || !Number.isSafeInteger(input.budget) || input.budget <= 0 || input.budget > 10_000_000_000) throw new Error('风格或自动生成预算无效')
+  if (!Number.isSafeInteger(input.budget) || input.budget <= 0 || input.budget > 10_000_000_000) throw new Error('自动生成预算无效')
   if (input.through && input.through !== 'script' && (input.outputId !== storyboardOriginal || !pipelineStages.some(([key]) => key === input.through))) {
     throw new Error('流水线阶段无效')
   }
@@ -480,7 +487,7 @@ export async function startStoryboardWorkflow(input: StoryboardWorkflowOperation
     return publicValue(runner.start(existing), preview)
   }
   const value: StoredWorkflow = { ...newStoryboardWorkflow({ dramaId: input.dramaId, outputId: input.outputId, episode: input.episode }, keyFor(input, license), input.style, input.budget),
-    through: input.through, license, cloud: {}, analyzed: [], images: {},
+    through: input.through, license, stylePreset: resolveStylePreset(license, input.style), cloud: {}, analyzed: [], images: {},
     pipelineProject: input.through && input.through !== 'script' ? readPipelineProject(input.dramaId) : undefined }
   return publicValue(runner.start(value), preview)
 }
@@ -531,10 +538,14 @@ function restartPipeline(value: StoredWorkflow, target: NonNullable<StoryboardWo
   if (affected.includes('boards')) {
     value.pipeline.boards = []
     value.pipeline.assets = []
+    value.pipeline.stylePreset = undefined
   }
   if (affected.includes('artwork')) for (const asset of value.pipeline.assets) asset.image = undefined
   if (affected.includes('stills')) for (const board of value.pipeline.boards) board.image = undefined
-  if (affected.includes('pipelineVideo')) for (const board of value.pipeline.boards) board.video = undefined
+  if (affected.includes('pipelineVideo')) for (const board of value.pipeline.boards) {
+    board.video = undefined
+    board.videoPrompt = undefined
+  }
   if (affected.includes('pipelineExport')) value.pipeline.preview = undefined
 }
 

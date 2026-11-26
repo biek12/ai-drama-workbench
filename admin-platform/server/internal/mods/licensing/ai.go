@@ -13,7 +13,7 @@ import (
 
 func validCapability(capability string) bool {
 	switch capability {
-	case "erase", "title", "synopsis", "poster", "storyboard", "subtitle_detect", "speech_to_text", "vocal_separation", "image_subtitle_erase", "image_effects", "image_generation", "video_generation":
+	case "erase", "title", "synopsis", assetPolish, "poster", "storyboard", "subtitle_detect", "speech_to_text", "vocal_separation", "image_subtitle_erase", "image_effects", "image_generation", "video_generation":
 		return true
 	}
 	return false
@@ -178,7 +178,7 @@ func (s *Service) quoteCapability(tx *gorm.DB, p principal, taskID string, input
 	if ep.State != "waiting" && ep.State != "running" {
 		return quote, errConflict
 	}
-	if task.Kind == "materials" && input.Capability != "title" && input.Capability != "synopsis" &&
+	if task.Kind == "materials" && input.Capability != "title" && input.Capability != "synopsis" && input.Capability != assetPolish &&
 		input.Capability != "poster" && input.Capability != "storyboard" && input.Capability != "image_effects" &&
 		input.Capability != "image_generation" && input.Capability != "video_generation" {
 		return quote, bad("该材料任务不支持此 AI 用途")
@@ -314,7 +314,7 @@ func betterAIRoute(candidate AIProvider, load int64, current AIProvider, current
 
 func validateCapabilityRequest(capability string, raw json.RawMessage, assets []CloudAsset) error {
 	switch capability {
-	case "title", "synopsis":
+	case "title", "synopsis", assetPolish:
 		return validateArkQuote(capability, raw, assets)
 	case "poster", "image_effects", "image_generation":
 		_, err := visualQuoteModel(ProviderModel{Capability: capability}, raw, assets)
@@ -340,6 +340,8 @@ func standardAIInput(capability string, raw json.RawMessage) json.RawMessage {
 		keys = []string{"original_title"}
 	case "synopsis":
 		keys = []string{"drama_name", "old_name", "instruction"}
+	case assetPolish:
+		keys = []string{"kind", "name", "description"}
 	case "poster":
 		keys = []string{"title", "synopsis", "aspect_ratio", "instruction"}
 	case "image_effects":

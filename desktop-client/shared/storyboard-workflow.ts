@@ -1,5 +1,6 @@
 import type { OutputEpisodeSelection } from './production'
 import type { StoryboardCharacter, StoryboardShot, StoryboardStill } from './materials'
+import type { StylePreset, StyleVersion } from './style-presets'
 
 export const storyboardOriginal = 'original'
 
@@ -43,6 +44,7 @@ export interface PipelineProject {
   ratio: '9:16' | '16:9' | '1:1'
   adaptationNotes: string
   video: PipelineVideoOptions
+  stylePreset?: StylePreset
 }
 export const pipelineGenres = ['都市', '古装', '甜宠', '逆袭', '悬疑', '家庭', '奇幻', '科幻', '喜剧', '年代', '武侠'] as const
 export type PipelineGenre = typeof pipelineGenres[number]
@@ -77,6 +79,7 @@ export interface PipelineBoard {
   assets: string[]
   image?: string
   video?: string
+  videoPrompt?: string
 }
 export interface PipelineOutput {
   adaptation?: string
@@ -85,6 +88,7 @@ export interface PipelineOutput {
   videoOptions?: PipelineVideoOptions
   preview?: string
   exports: number
+  stylePreset?: StylePreset
 }
 export type StageState = 'pending' | 'running' | 'done' | 'unavailable' | 'failed'
 export type WorkflowState = 'idle' | 'running' | 'pausing' | 'paused' | 'failed' | 'done' | 'partial'
@@ -92,17 +96,11 @@ export const workflowLabels: Record<WorkflowState, string> = {
   idle: '尚未开始', running: '自动生成中', pausing: '正在保存进度', paused: '已暂停',
   failed: '处理失败', done: '已完成', partial: '已生成预览 · 有待处理项',
 }
-export const storyboardStyles = {
-  source: { label: '跟随原剧', prompt: '保持参考画面的时代、材质、色彩与照明风格。' },
-  period: { label: '古装写实', prompt: '古装真人短剧，真实布料、皮肤、木石材质，符合场景时代的服装与道具，自然电影光影。' },
-  urban: { label: '都市写实', prompt: '当代都市真人短剧，真实皮肤与生活材质，自然照明，现代服饰与建筑。' },
-  animation: { label: '三维动画', prompt: '统一三维动画角色造型、服装材质与场景渲染，连贯电影照明。' },
-  anime: { label: '二维动漫', prompt: '统一二维动漫线稿、上色和人物设定，保持服装结构与场景色彩连续。' },
-} as const
-export type StoryboardStyle = keyof typeof storyboardStyles
+export type StoryboardStyle = string
 export const qualityLabels = ['角色一致', '服装统一', '手部正常', '光影连贯', '质感真实', '无穿模畸变'] as const
 export interface WorkflowShot extends StoryboardShot {
   id: string
+  analysisPrompt?: string
   genreHint?: PipelineGenre
   scale?: string
   angle?: string
@@ -123,6 +121,7 @@ export interface StoryboardWorkflow extends OutputEpisodeSelection {
   state: WorkflowState
   through?: WorkflowLimit
   style: StoryboardStyle
+  stylePreset?: StylePreset
   /** 单位与材料报价一致：人民币微元。 */
   budget: number
   reserved: number
@@ -143,7 +142,7 @@ export interface StoryboardWorkflowOperations {
   'controller/materials/controlWorkflow': [OutputEpisodeSelection & { action: 'pause' | 'resume' | 'retry'; through?: WorkflowLimit }, StoryboardWorkflow]
   'controller/materials/readPipelineProject': [{ dramaId: string }, PipelineProject]
   'controller/materials/listPipelineTitles': [undefined, Record<string, string>]
-  'controller/materials/savePipelineProject': [{ dramaId: string; project: PipelineProject }, PipelineProject]
+  'controller/materials/savePipelineProject': [{ dramaId: string; project: PipelineProject; styleSelection?: StyleVersion }, PipelineProject]
   'controller/materials/exportPipelineVideo': [OutputEpisodeSelection, number | null]
 }
 export type WorkflowSummary = OutputEpisodeSelection & Pick<StoryboardWorkflow, 'state' | 'updatedAt'> & {
@@ -157,7 +156,7 @@ export type WorkflowSummary = OutputEpisodeSelection & Pick<StoryboardWorkflow, 
   budget?: number
   error?: string
   stageStates?: Partial<Record<WorkflowStage, StageState>>
-  pipeline?: { adapted: boolean; scriptLength?: number; boards: number; assets: number; images: number; artwork: number; videos: number; preview: boolean; exports: number }
+  pipeline?: { adapted: boolean; scriptLength?: number; boards: number; assets: number; images: number; artwork: number; videos: number; preview: boolean; exports: number; style?: StyleVersion & { name: string } }
 }
 
 export function summarizeWorkflow(value: StoryboardWorkflow): WorkflowSummary {
@@ -170,7 +169,8 @@ export function summarizeWorkflow(value: StoryboardWorkflow): WorkflowSummary {
     stageStates: Object.fromEntries(stages.map(({ key, state }) => [key, state])),
     pipeline: pipeline && { adapted: !!pipeline.adaptation, scriptLength: pipeline.adaptation?.length, boards: pipeline.boards.length, assets: pipeline.assets.length,
       images: pipeline.boards.filter((board) => board.image).length, artwork: pipeline.assets.filter((asset) => asset.image).length,
-      videos: pipeline.boards.filter((board) => board.video).length, preview: !!pipeline.preview, exports: pipeline.exports },
+      videos: pipeline.boards.filter((board) => board.video).length, preview: !!pipeline.preview, exports: pipeline.exports,
+      style: pipeline.stylePreset && { id: pipeline.stylePreset.id, name: pipeline.stylePreset.name, version: pipeline.stylePreset.version } },
   }
 }
 

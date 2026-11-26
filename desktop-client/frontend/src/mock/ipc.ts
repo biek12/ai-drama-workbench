@@ -3,6 +3,8 @@ import type { SettingsOperations } from '../../../shared/settings'
 import type { MaterialOperations, MaterialRequest } from '../../../shared/materials'
 import type { AssetOperations } from '../../../shared/personal-assets'
 import type { CanvasOperations } from '../../../shared/storyboard-canvas'
+import type { StyleOperations } from '../../../shared/style-presets'
+import { discardPreviewStyle, listPreviewStyles, polishPreviewStyle, quotePreviewStyle, removePreviewStyle, savePreviewStyle } from './style-presets'
 import { createPreviewCanvas, listPreviewCanvases, readPreviewCanvas, updatePreviewCanvas } from './storyboard-canvas'
 import { bindPreviewAsset, createPreviewAsset, editPreviewAsset, previewAsset, previewAssets, previewBindings, previewUsage, reviewPreviewAsset, unbindPreviewAsset } from './personal-assets'
 import { controlDemoWorkflow, listDemoWorkflows, readDemoPipelineProject, readDemoWorkflow, saveDemoPipelineProject, startDemoWorkflow } from './storyboard-workflow'
@@ -33,6 +35,12 @@ const handlers = new Map<string, (input: unknown) => unknown>([
   ['controller/canvas/read', (input) => wrap(readPreviewCanvas((input as CanvasOperations['controller/canvas/read'][0]).id))],
   ['controller/canvas/create', (input) => wrap(createPreviewCanvas(input as CanvasOperations['controller/canvas/create'][0]))],
   ['controller/canvas/update', (input) => wrap(updatePreviewCanvas(input as CanvasOperations['controller/canvas/update'][0]))],
+  ['controller/styles/list', () => wrap(listPreviewStyles())],
+  ['controller/styles/save', (input) => wrap(savePreviewStyle(input as StyleOperations['controller/styles/save'][0]))],
+  ['controller/styles/remove', (input) => wrap(removePreviewStyle(input as StyleOperations['controller/styles/remove'][0]))],
+  ['controller/styles/quotePolish', (input) => wrap(quotePreviewStyle(input as StyleOperations['controller/styles/quotePolish'][0]))],
+  ['controller/styles/polish', (input) => wrap(polishPreviewStyle(input as StyleOperations['controller/styles/polish'][0]))],
+  ['controller/styles/discardPolish', (input) => wrap(discardPreviewStyle(input as StyleOperations['controller/styles/discardPolish'][0]))],
   ['controller/assets/list', () => wrap(previewAssets())],
   ['controller/assets/read', (input) => wrap(previewAsset(input as AssetOperations['controller/assets/read'][0]))],
   ['controller/assets/create', (input) => wrap(createPreviewAsset(input as AssetOperations['controller/assets/create'][0]))],
@@ -97,8 +105,8 @@ const handlers = new Map<string, (input: unknown) => unknown>([
     previewLibrary().dramas.map(({ id, outputTitle, name }) => [id, readDemoPipelineProject(id, outputTitle || name).title]),
   ))],
   ['controller/materials/savePipelineProject', (input) => {
-    const { dramaId, project } = input as MaterialOperations['controller/materials/savePipelineProject'][0]
-    return wrap(saveDemoPipelineProject(dramaId, project))
+    const { dramaId, project, styleSelection } = input as MaterialOperations['controller/materials/savePipelineProject'][0]
+    return wrap(saveDemoPipelineProject(dramaId, project, styleSelection))
   }],
   ['controller/materials/readStoryboard', (input) => {
     const { outputId, episode } = input as MaterialOperations['controller/materials/readStoryboard'][0]

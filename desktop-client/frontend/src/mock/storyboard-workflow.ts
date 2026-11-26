@@ -1,6 +1,8 @@
 import type { OutputEpisodeSelection } from '../../../shared/production'
 import { newPipelineProject, newStoryboardWorkflow, pipelineStages, stagesThrough, storyboardOriginal, summarizeWorkflow, type PipelineProject,
   type StoryboardWorkflow, type StoryboardWorkflowOperations, type WorkflowSummary } from '../../../shared/storyboard-workflow'
+import { composeVisualPrompt, sourceStyle, type StyleVersion } from '../../../shared/style-presets'
+import { listPreviewStyles, resolvePreviewStyle } from './style-presets'
 
 const prefix = 'demo-workflow:'
 const key = (input: OutputEpisodeSelection) => prefix + JSON.stringify([input.dramaId, input.outputId, input.episode])
@@ -49,7 +51,7 @@ export function readDemoWorkflow(input: OutputEpisodeSelection): StoryboardWorkf
     value.characters = [{ id: 'demo-person', name: '旧街来客', appearance: '深色短发，步伐迟疑', wardrobe: '深青色外套' }]
     for (const shot of value.shots) shot.characters = ['demo-person']
   }
-  if (current === 6) for (const shot of value.shots) shot.prompt = shot.description + '\n暖色窗灯，平视轻推。'
+  if (current === 6) for (const shot of value.shots) shot.prompt = composeVisualPrompt(shot.description + '\n平视轻推。', value.stylePreset ?? sourceStyle, 'video')
   if (stage.key === 'adaptation') {
     const pipeline = value.pipeline ??= { boards: [], assets: [], exports: 0 }
     pipeline.adaptation = '第 1 场 · 旧街 · 夜\n\n来客走向亮着灯的店铺，抬手准备敲门。窗内有人将一封信推到玻璃前。\n\n来客：你知道我会回来？\n\n屋里人：这封信等了你三年。'
@@ -65,8 +67,11 @@ export function readDemoWorkflow(input: OutputEpisodeSelection): StoryboardWorkf
       { id: 'prop', kind: '道具', name: '信封', description: '泛黄纸面，深红色封蜡。' },
     ]
   }
+  if (stage.key === 'pipelineVideo' && value.pipeline) {
+    for (const board of value.pipeline.boards) board.videoPrompt = composeVisualPrompt(board.prompt, value.pipeline.stylePreset ?? sourceStyle, 'video')
+  }
   const next = nextStage(value)
-  if (next) next.state = 'running'
+  if (next) beginStage(value, next)
   else value.state = value.through === 'script' ? 'paused'
     : value.stages.some(({ key, state }) => stagesThrough(value.through).includes(key) && state === 'unavailable') ? 'partial' : 'done'
   value.revision++
@@ -84,15 +89,23 @@ export function readDemoPipelineProject(id: string, title: string): PipelineProj
   return { ...project, title: project.title || title }
 }
 
-export function saveDemoPipelineProject(id: string, project: PipelineProject) {
-  const { detectedGenre } = readDemoPipelineProject(id, project.title)
-  const saved = { ...project, genre: project.genre.trim(), detectedGenre }
+export function saveDemoPipelineProject(id: string, project: PipelineProject, styleSelection?: StyleVersion) {
+  const { detectedGenre, stylePreset } = readDemoPipelineProject(id, project.title)
+  const saved = { ...project, genre: project.genre.trim(), detectedGenre, stylePreset: styleSelection ? resolvePreviewStyle(styleSelection) : stylePreset }
   sessionStorage.setItem('preview-pipeline-project:' + id, JSON.stringify(saved))
   return saved
 }
 
+function beginStage(value: StoryboardWorkflow, stage: StoryboardWorkflow['stages'][number]) {
+  stage.state = 'running'
+  if (stage.key === 'boards' && value.pipeline) {
+    value.pipeline.stylePreset ??= readDemoPipelineProject(value.dramaId, '').stylePreset ?? value.stylePreset ?? sourceStyle
+  }
+}
+
 export function startDemoWorkflow(input: StoryboardWorkflowOperations['controller/materials/startWorkflow'][0]) {
   const value = readDemoWorkflow(input) ?? newStoryboardWorkflow(input, crypto.randomUUID(), input.style, input.budget)
+  value.stylePreset ??= listPreviewStyles().find(({ id }) => id === value.style) ?? sourceStyle
   if (value.state === 'running') return value
   if (input.restart && input.through) {
     const through = input.through
@@ -101,13 +114,17 @@ export function startDemoWorkflow(input: StoryboardWorkflowOperations['controlle
         : [through]
     for (const stage of value.stages) if (affected.includes(stage.key)) stage.state = 'pending'
     if (affected.includes('adaptation')) value.pipeline = undefined
-    else if (affected.includes('boards') && value.pipeline) { value.pipeline.boards = []; value.pipeline.assets = [] }
+    else if (affected.includes('boards') && value.pipeline) {
+      value.pipeline.boards = []
+      value.pipeline.assets = []
+      value.pipeline.stylePreset = undefined
+    }
   }
   value.through = input.through
   value.budget = Math.max(value.budget, input.budget)
   const stage = nextStage(value)
   if (stage) {
-    stage.state = 'running'
+    beginStage(value, stage)
     value.state = 'running'
   }
   return save(value)

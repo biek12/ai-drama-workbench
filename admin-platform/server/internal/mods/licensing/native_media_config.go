@@ -63,8 +63,8 @@ func nativePolicyModels(input providerInput) ([]ProviderModel, error) {
 	if len(input.Capabilities) == 0 {
 		return nil, bad("请选择至少一项火山 AI MediaKit 能力")
 	}
-	if len(input.Capabilities) > 6 {
-		return nil, bad("火山引擎供应商最多可配置六项能力")
+	if len(input.Capabilities) > 7 {
+		return nil, bad("火山引擎供应商最多可配置七项能力")
 	}
 	models := make([]ProviderModel, 0, len(input.Capabilities))
 	seen := map[string]bool{}
@@ -84,7 +84,7 @@ func nativePolicyModels(input providerInput) ([]ProviderModel, error) {
 			models = append(models, ProviderModel{Capability: capability, Model: "asr-subtitles", Version: "v1"})
 		case "poster", "image_effects":
 			models = append(models, visualPolicyModel(capability))
-		case "title", "synopsis":
+		case "title", "synopsis", assetPolish:
 			models = append(models, arkPolicyModel(capability))
 		default:
 			return nil, bad("请选择供应商支持的媒体处理、文本生成或智能绘图能力")
@@ -102,7 +102,7 @@ func preferredFor(provider AIProvider, capability string) bool {
 
 func nativeCapabilitiesSummary(provider AIProvider) string {
 	var configured []string
-	for _, capability := range []string{"erase", "speech_to_text", "title", "synopsis", "poster", "image_effects"} {
+	for _, capability := range []string{"erase", "speech_to_text", "title", "synopsis", assetPolish, "poster", "image_effects"} {
 		if _, ok := providerModelFor(provider, capability); ok {
 			configured = append(configured, capability)
 		}

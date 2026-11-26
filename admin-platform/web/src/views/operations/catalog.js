@@ -47,7 +47,7 @@ export const terms = {
     available: '可用', redeemed: '已兑', void: '已作废', expired: '已过期', draft: '草稿',
     published: '已发布', scheduled: '待生效', retired: '已停用', withdrawn: '已撤回', paused: '已暂停分发',
     pending_verification: '待验证', candidate: '候选版本', erase: '视频去字幕', transcode: '转码', title: '标题生成',
-    synopsis: '简介生成', poster: '海报生成', image_effects: '图像特效', storyboard: '分镜', materials: '制作材料', probe: '素材探测',
+    synopsis: '简介生成', asset_polish: '资产设定润色', poster: '海报生成', image_effects: '图像特效', storyboard: '分镜', materials: '制作材料', probe: '素材探测',
     subtitle_detect: '字幕区域检测', speech_to_text: '语音识别', vocal_separation: '人声与伴奏分离', image_subtitle_erase: '图片字幕擦除',
     image_generation: '图片生成', video_generation: '视频生成',
     request: '按次', duration: '按时长（秒）', tokens: '按千 Token', receipt: '供应商回执',
@@ -120,11 +120,11 @@ const number = (key, min = 0) => field(key, 'number', { min })
 const date = key => field(key, 'date', { optional: true })
 const reason = { ...area('reason'), label: '操作原因' }
 const states = (...keys) => select('state', keys)
-export const capabilities = ['erase', 'speech_to_text', 'title', 'synopsis', 'poster', 'image_generation', 'video_generation',
+export const capabilities = ['erase', 'speech_to_text', 'title', 'synopsis', 'asset_polish', 'poster', 'image_generation', 'video_generation',
     'storyboard', 'subtitle_detect', 'vocal_separation', 'image_subtitle_erase', 'image_effects']
 export function standardMeterOptions(capability) {
     if (capability === 'erase' || capability === 'video_generation') return options(['duration'])
-    if (capability === 'title' || capability === 'synopsis') return options(['request', 'tokens'])
+    if (['title', 'synopsis', 'asset_polish'].includes(capability)) return options(['request', 'tokens'])
     if (['speech_to_text', 'vocal_separation', 'subtitle_detect'].includes(capability)) return options(['request', 'duration'])
     return options(['request'])
 }

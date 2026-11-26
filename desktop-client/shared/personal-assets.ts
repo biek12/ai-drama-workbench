@@ -11,6 +11,8 @@ export type AssetImageSlot = AssetAngle | 'portrait'
 export type AssetGenerationMode = 'views' | 'portrait'
 export interface AssetVersion { id: string; version: number }
 export interface AssetDraft { kind: AssetKind; name: string; description: string }
+export interface AssetPolishQuote { taskId: string; quoteId: string; amount: number; expiresAt: string }
+export type AssetPolishResult = { state: 'working' } | { state: 'failed'; message?: string } | { state: 'succeeded'; description: string }
 export interface PersonalAsset extends AssetDraft, AssetVersion {
   reviewed: boolean
   viewCount: number

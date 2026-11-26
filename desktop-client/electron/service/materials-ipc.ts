@@ -8,6 +8,7 @@ import { imageEffectTemplates, materialLabels, type MaterialContext, type Materi
   type StoryboardEpisode, type StoryboardProject, type StoryboardShot, type StoryboardStill } from '../../shared/materials'
 import type { OutputEpisodeSelection } from '../../shared/production'
 import type { IPCResult } from '../../shared/settings'
+import { composeVisualPrompt } from '../../shared/style-presets'
 import { CloudError } from './cloud'
 import { licensing } from './license-session'
 import { getLibraryDrama } from './drama-library-store'
@@ -744,7 +745,7 @@ export function registerMaterialsIpc(window: BrowserWindow, preview: (file: stri
   handle('controller/materials/controlWorkflow', (input) => controlStoryboardWorkflow(input, preview))
   handle('controller/materials/readPipelineProject', ({ dramaId }) => readPipelineProject(dramaId))
   handle('controller/materials/listPipelineTitles', listPipelineTitles)
-  handle('controller/materials/savePipelineProject', ({ dramaId, project }) => savePipelineProject(dramaId, project))
+  handle('controller/materials/savePipelineProject', ({ dramaId, project, styleSelection }) => savePipelineProject(dramaId, project, styleSelection))
   handle('controller/materials/exportPipelineVideo', (input) => exportPipelineVideo(window, input))
   handle('controller/materials/getStoryboardProject', ({ dramaId }) => getStoryboardProject(dramaId))
   handle('controller/materials/saveStoryboardProject', ({ dramaId, project }) => saveStoryboardProject(dramaId, project))
@@ -762,19 +763,23 @@ export function registerMaterialsIpc(window: BrowserWindow, preview: (file: stri
     }
     const assets: MaterialAsset[] = useReference
       ? [{ purpose: 'reference_image', mime: 'image/png', bytes: await frameAt(file, shot.atSeconds) }] : []
+    if (licensing.currentLicenseID() !== license) throw new Error('激活账号已切换，请重新发起生成')
+    const style = readPipelineProject(dramaId).stylePreset
+    const referenceDirection = style?.id === 'source' ? '参考帧提供主体、构图和原剧视觉风格。' : '参考帧提供主体和构图。画面呈现遵循下列风格。'
+    const finalPrompt = style ? composeVisualPrompt(prompt, style, 'video', useReference ? referenceDirection : '') : prompt.trim()
     const quote = await createMaterialQuote('video_generation', title, duration, assets, {
-      prompt: prompt.trim(), duration_ms: duration * 1000, aspect_ratio: aspectRatio,
-    })
+      prompt: finalPrompt, duration_ms: duration * 1000, aspect_ratio: aspectRatio,
+    }, license)
     const id = randomUUID()
     const record: StoredRun = {
-      title, outputId, source: useReference ? '镜头提示词与成片参考帧' : '镜头提示词',
+      title, outputId, source: [useReference ? '镜头提示词与成片参考帧' : '镜头提示词', style && `风格：${style.name} v${style.version}`].filter(Boolean).join(' · '),
       run: { id, dramaId, shot: { dramaId, outputId, episode, index, duration, aspectRatio },
         kind: 'shot_video', mode: 'ai', state: 'working', createdAt: '',
         amount: quote.amount, billingUnit: 'cny_micros' },
       steps: [{ id: randomUUID(), quote }],
     }
     if (closed) {
-      await discardMaterialQuote(quote, randomUUID()).catch(() => undefined)
+      await discardMaterialQuote(quote, randomUUID(), license).catch(() => undefined)
       throw new Error('工作台已关闭')
     }
     const timer = setTimeout(() => { void discardVideoQuote(id) }, Math.max(0, Date.parse(quote.expiresAt) - Date.now())).unref()

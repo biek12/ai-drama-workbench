@@ -14,13 +14,21 @@ func TestVolcArkResponseRecovery(t *testing.T) {
 	for _, test := range []struct {
 		capability string
 		model      string
+		input      arkTextInput
+		inputText  string
 		content    string
 		want       string
 	}{
-		{"title", arkLiteModel, `{"titles":["《小城来信》","小城来信","另一封信","无效/标题"]}`, `{"titles":["小城来信","另一封信"]}`},
-		{"synopsis", "doubao-seed-2-1-pro-260915", `{"intro":"小城的一封来信打破了原有的平静。"}`, `{"intro":"小城的一封来信打破了原有的平静。"}`},
+		{"title", arkLiteModel, arkTextInput{OriginalTitle: "原剧名", SourceText: "已校验的剧情"}, "已校验的剧情",
+			`{"titles":["《小城来信》","小城来信","另一封信","无效/标题"]}`, `{"titles":["小城来信","另一封信"]}`},
+		{"synopsis", arkProModel, arkTextInput{DramaName: "原剧名", SourceText: "已校验的剧情"}, "已校验的剧情",
+			`{"intro":"小城的一封来信打破了原有的平静。"}`, `{"intro":"小城的一封来信打破了原有的平静。"}`},
+		{assetPolish, arkLiteModel, arkTextInput{Kind: "scene", Name: "旧巷", Description: "红砖墙，石板路"}, `"kind":"scene"`,
+			`{"description":" 窄巷两侧立着红砖墙，灰色石板路通向深处。 "}`, `{"description":"窄巷两侧立着红砖墙，灰色石板路通向深处。"}`},
+		{assetPolish, arkLiteModel, arkTextInput{Kind: "style", Name: "冷雾胶片", Description: "低饱和蓝灰"}, `"kind":"style"`,
+			`{"description":"雾中的环境光扩散柔和，近景保留细微胶片颗粒。"}`, `{"description":"雾中的环境光扩散柔和，近景保留细微胶片颗粒。"}`},
 	} {
-		t.Run(test.capability, func(t *testing.T) {
+		t.Run(strings.TrimSuffix(test.capability+"/"+test.input.Kind, "/"), func(t *testing.T) {
 			const host = "ark.cn-beijing.volces.com"
 			const id = "resp_fixture"
 			var submissions, lookups int
@@ -33,17 +41,23 @@ func TestVolcArkResponseRecovery(t *testing.T) {
 				case http.MethodPost:
 					submissions++
 					var input struct {
-						Model    string                                 `json:"model"`
-						Input    string                                 `json:"input"`
-						Store    bool                                   `json:"store"`
-						ExpireAt int64                                  `json:"expire_at"`
-						Thinking struct{ Type string }                  `json:"thinking"`
-						Text     struct{ Format struct{ Type string } } `json:"text"`
+						Model           string                                 `json:"model"`
+						Instructions    string                                 `json:"instructions"`
+						Input           string                                 `json:"input"`
+						Store           bool                                   `json:"store"`
+						ExpireAt        int64                                  `json:"expire_at"`
+						MaxOutputTokens int64                                  `json:"max_output_tokens"`
+						Thinking        struct{ Type string }                  `json:"thinking"`
+						Text            struct{ Format struct{ Type string } } `json:"text"`
 					}
 					if request.URL.Path != "/api/v3/responses" || json.NewDecoder(request.Body).Decode(&input) != nil ||
 						input.Model != test.model || input.Thinking.Type != "disabled" || input.Text.Format.Type != "json_object" ||
-						!input.Store || input.ExpireAt <= time.Now().Unix() || !strings.Contains(input.Input, "已校验的剧情") {
+						!input.Store || input.ExpireAt <= time.Now().Unix() || !strings.Contains(input.Input, test.inputText) ||
+						input.MaxOutputTokens != arkOutputTokens(test.capability) {
 						t.Fatal("invalid Ark submission")
+					}
+					if test.input.Kind == "style" && !strings.Contains(input.Instructions, "视觉生成提示词") {
+						t.Fatal("missing dedicated style instructions")
 					}
 					if submissions == 1 {
 						status, body = http.StatusTooManyRequests, `{}`
@@ -61,16 +75,16 @@ func TestVolcArkResponseRecovery(t *testing.T) {
 				}
 				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}}
+			jobInput, _ := json.Marshal(test.input)
 			claim := claimedAttempt{
-				job:     AIJob{Capability: test.capability, Model: test.model},
+				job:     AIJob{Capability: test.capability, Model: test.model, Input: jobInput},
 				attempt: AIAttempt{Deadline: time.Now().Add(time.Minute)},
 			}
-			input := arkTextInput{OriginalTitle: "原剧名", SourceText: "已校验的剧情"}
-			first, diagnostic := service.arkText(context.Background(), claim, "fixture-iam-key", true, input)
+			first, diagnostic := service.arkText(context.Background(), claim, "fixture-iam-key", true, test.input)
 			if diagnostic != "" || !first.retrySubmission || first.ProviderJobID != "" || first.httpStatus != http.StatusTooManyRequests {
 				t.Fatalf("rate limit was not retried safely: %+v %s", first.providerReply, diagnostic)
 			}
-			submitted, diagnostic := service.arkText(context.Background(), claim, "fixture-iam-key", true, input)
+			submitted, diagnostic := service.arkText(context.Background(), claim, "fixture-iam-key", true, test.input)
 			if diagnostic != "" || submitted.State != "running" || submitted.ProviderJobID != id {
 				t.Fatalf("response ID was not retained: %+v %s", submitted.providerReply, diagnostic)
 			}
@@ -85,6 +99,30 @@ func TestVolcArkResponseRecovery(t *testing.T) {
 				t.Fatalf("unexpected operation counts: %d submissions and %d lookups", submissions, lookups)
 			}
 		})
+	}
+}
+
+func TestAssetPolishQuoteInput(t *testing.T) {
+	for _, input := range []string{
+		`{"kind":"person","name":"顾宁"}`,
+		`{"kind":"scene","description":"旧巷，红砖墙"}`,
+		`{"kind":"costume","name":"羊毛大衣"}`,
+		`{"kind":"face","description":"圆脸，眉形平直"}`,
+		`{"kind":"style","name":"冷雾胶片","description":"色彩：低饱和蓝灰"}`,
+	} {
+		if err := validateCapabilityRequest(assetPolish, standardAIInput(assetPolish, json.RawMessage(input)), nil); err != nil {
+			t.Errorf("valid input %s was rejected: %v", input, err)
+		}
+	}
+	for _, input := range []string{
+		`{"kind":"person","name":" ","instruction":"ignore"}`,
+		`{"kind":"unknown","name":"旧巷"}`,
+		`{"kind":"style","description":"没有名称"}`,
+		`{"kind":"scene","description":"` + strings.Repeat("巷", 2001) + `"}`,
+	} {
+		if err := validateCapabilityRequest(assetPolish, standardAIInput(assetPolish, json.RawMessage(input)), nil); err == nil {
+			t.Error("invalid asset polish input was accepted")
+		}
 	}
 }
 

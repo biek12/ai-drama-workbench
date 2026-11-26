@@ -6,9 +6,11 @@ import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import type { StoryboardProject } from '../../../../shared/materials'
 import { storyboardOriginal, newPipelineProject, pipelineGenre, pipelineVideoPresets, workflowLabels,
   type PipelineProject, type StoryboardWorkflow, type WorkflowLimit, type WorkflowSummary } from '../../../../shared/storyboard-workflow'
+import { sourceStyle, systemStyles, type StylePreset } from '../../../../shared/style-presets'
 import { materialRequest } from '../../api/materials'
 import { mediaRequest } from '../../api/media'
 import { errorMessage } from '../../api/settings'
+import { styleRequest } from '../../api/style-presets'
 import RouteButton from '../../components/RouteButton.vue'
 import { RouteName } from '../../router/names'
 import { formatMediaSize } from '../../stores/production'
@@ -32,6 +34,10 @@ const project = ref(newPipelineProject(''))
 const suggestedGenre = computed(() => pipelineGenre({ ...project.value, genre: '' }))
 const currentGenre = computed(() => project.value.genre || suggestedGenre.value)
 const draft = ref<PipelineProject>()
+const stylePresets = ref<StylePreset[]>([])
+const draftStyleKey = ref('')
+const stylesLoading = ref(false)
+const stylesError = ref('')
 const runs = ref<WorkflowSummary[]>([])
 const assetPanel = ref<InstanceType<typeof ProjectAssetPanel>>()
 const outputPanel = ref<HTMLElement>()
@@ -56,6 +62,29 @@ const target = ref<WorkflowLimit>()
 const selectedEpisodes = ref<string[]>([])
 const budget = ref<number | undefined>(10)
 const repeat = ref(false)
+const projectStyle = computed(() => project.value.stylePreset ?? sourceStyle)
+const styleKey = ({ id, version }: { id: string; version: number }) => `${id}:${version}`
+const styleOptions = computed(() => {
+  const active = projectStyle.value
+  const groups = (['system', 'personal'] as const).map((source) => ({
+    label: source === 'system' ? '系统预设' : '个人预设',
+    options: stylePresets.value.filter((style) => style.source === source).map((style) => ({ label: `${style.name} · v${style.version}`, value: styleKey(style) })),
+  })).filter(({ options }) => options.length)
+  if (!stylePresets.value.some((style) => styleKey(style) === styleKey(active))) {
+    groups.unshift({ label: '当前应用', options: [{ label: `${active.name} · v${active.version}`, value: styleKey(active) }] })
+  }
+  return groups
+})
+const stageStyles = computed(() => {
+  if (!target.value || !['boards', 'artwork', 'stills', 'pipelineVideo'].includes(target.value)) return []
+  return [...new Set(selectedEpisodes.value.map((episode) => {
+    const run = runs.value.find((item) => item.episode === episode)
+    const saved = run?.pipeline?.style
+    const legacy = systemStyles.find(({ id }) => id === run?.style) ?? sourceStyle
+    const style = target.value === 'boards' && (repeat.value && ready('boards', run) || !saved) ? projectStyle.value : saved ?? legacy
+    return `${style.name} · v${style.version}`
+  }))]
+})
 const exportEpisode = ref<string>()
 const product = ref<StoryboardWorkflow>()
 const productTab = ref<'shots' | 'assets' | 'final'>('shots')
@@ -174,9 +203,15 @@ async function refresh(reloadSource = false) {
   await refreshRuns()
 }
 
-function openInfo() {
+async function openInfo() {
   draft.value = { ...project.value, video: { ...project.value.video } }
+  draftStyleKey.value = styleKey(projectStyle.value)
   infoOpen.value = true
+  stylesLoading.value = true
+  stylesError.value = ''
+  try { stylePresets.value = await styleRequest('controller/styles/list', undefined) }
+  catch (cause) { stylesError.value = errorMessage(cause) }
+  finally { stylesLoading.value = false }
 }
 
 async function saveInfo() {
@@ -184,8 +219,10 @@ async function saveInfo() {
   saving.value = true
   try {
     await videoSettingsWrite
+    const chosen = stylePresets.value.find((style) => styleKey(style) === draftStyleKey.value)
     project.value = await materialRequest('controller/materials/savePipelineProject', { dramaId,
-      project: { ...draft.value, video: project.value.video } })
+      project: { ...draft.value, video: project.value.video },
+      styleSelection: chosen && styleKey(chosen) !== styleKey(projectStyle.value) ? { id: chosen.id, version: chosen.version } : undefined })
     infoOpen.value = false
   } catch (cause) {
     void message.error(errorMessage(cause))
@@ -484,6 +521,7 @@ onUnmounted(() => { disposed = true; window.clearInterval(timer) })
           <div class="pipeline-card-meta"><span>06</span><b :data-status="stageStatus('stills', 'pipelineVideo')">{{ statusText[stageStatus('stills', 'pipelineVideo')] }}</b></div>
           <h2>分镜画面 + 视频</h2>
           <p>{{ totals.images }}/{{ totals.boards }} 画面 · {{ totals.videos }}/{{ totals.boards }} 视频</p>
+          <a-button class="pipeline-style-button" type="link" size="small" @click="openInfo">剧目风格 · {{ projectStyle.name }} · v{{ projectStyle.version }}</a-button>
           <div class="pipeline-render-options">
             <a-select :value="project.video.preset" size="small" :options="videoPresets" aria-label="分镜生成方案"
               @change="(value) => updateVideo({ preset: value as PipelineProject['video']['preset'] })" />
@@ -594,6 +632,11 @@ onUnmounted(() => { disposed = true; window.clearInterval(timer) })
         <a-input v-model:value="draft.genre" aria-label="题材" :maxlength="30" :placeholder="suggestedGenre || '等待自动识别'" allow-clear />
       </a-form-item>
       <a-form-item label="画幅"><a-select v-model:value="draft.ratio" :options="ratioOptions" aria-label="画幅" /></a-form-item>
+      <a-form-item label="剧目风格" html-for="pipeline-style" extra="新拆解的分集使用所选版本。已拆解的分集重新拆解后应用。">
+        <a-select id="pipeline-style" v-model:value="draftStyleKey" :options="styleOptions" :loading="stylesLoading" />
+        <a-alert v-if="stylesError" type="warning" show-icon :message="stylesError" />
+        <RouteButton type="link" class="pipeline-style-button" :to="{ name: RouteName.stylePresets }">管理风格预设</RouteButton>
+      </a-form-item>
       <a-form-item label="改编要求"><a-textarea v-model:value="draft.adaptationNotes" :rows="4" aria-label="改编要求" :maxlength="2500" /></a-form-item>
     </a-form>
   </a-modal>
@@ -616,6 +659,7 @@ onUnmounted(() => { disposed = true; window.clearInterval(timer) })
     </a-form>
     <a-alert v-if="repeat && ['script', 'adaptation', 'boards', 'pipelineVideo'].includes(target ?? '')" class="dialog-alert" type="warning" show-icon
       message="重新处理会更新当前结果，依赖这些结果的下游阶段需要重新生成。" />
+    <p v-if="stageStyles.length" class="pipeline-muted">本次使用风格 · {{ stageStyles.join('、') }}</p>
   </a-modal>
 
   <a-modal v-model:open="exportOpen" title="导出成片" :ok-text="runs.find(({ episode }) => episode === exportEpisode)?.pipeline?.preview ? '保存 MP4' : '合成成片'"
@@ -638,6 +682,9 @@ onUnmounted(() => { disposed = true; window.clearInterval(timer) })
   <a-modal v-model:open="productOpen" :title="(product ? episodeLabel(product.episode) + ' · ' : '') + ({ shots: '分镜', assets: '素材', final: '成片' }[productTab])"
     width="880px" :footer="null">
     <a-spin :spinning="productPending">
+      <p v-if="product?.pipeline?.stylePreset && productTab !== 'final'" class="pipeline-muted">
+        分集风格 · {{ product.pipeline.stylePreset.name }} · v{{ product.pipeline.stylePreset.version }}
+      </p>
       <div v-if="productTab === 'shots'" class="pipeline-gallery">
         <article v-for="(board, index) in product?.pipeline?.boards" :key="board.id">
           <button v-if="board.image" class="pipeline-thumb" type="button" @click="image = { title: '分镜 ' + (index + 1), url: board.image }">
@@ -645,6 +692,10 @@ onUnmounted(() => { disposed = true; window.clearInterval(timer) })
           </button>
           <strong>镜头 {{ index + 1 }}</strong><p>{{ board.description }}</p>
           <small v-if="board.dialogue">对白 · {{ board.dialogue }}</small>
+          <details v-if="board.videoPrompt" class="pipeline-prompt">
+            <summary>视频生成提示词</summary>
+            <pre>{{ board.videoPrompt }}</pre>
+          </details>
           <a-button v-if="board.video" size="small" @click="video = { title: '分镜 ' + (index + 1), url: board.video }">播放视频</a-button>
         </article>
       </div>
@@ -763,6 +814,10 @@ onUnmounted(() => { disposed = true; window.clearInterval(timer) })
 .pipeline-card-meta [data-status='failed'] { color: var(--danger); }
 .pipeline-card h2 { margin: 7px 0 3px; font-size: 16px; font-weight: 650; }
 .pipeline-card p, .pipeline-muted, .pipeline-row small { margin: 0; color: var(--ink-500); font-size: 12px; }
+.pipeline-style-button { max-width: 100%; align-self: flex-start; padding-inline: 0; overflow: hidden; text-overflow: ellipsis; }
+.pipeline-prompt { margin-block: var(--sp-2); }
+.pipeline-prompt summary { cursor: pointer; color: var(--signal); }
+.pipeline-prompt pre { margin-block: var(--sp-2); max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .pipeline-card-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 12px; }
 .pipeline-render-options { display: grid; row-gap: var(--sp-3); margin-top: 10px; }
 .pipeline-inline { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
