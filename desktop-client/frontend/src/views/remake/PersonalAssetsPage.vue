@@ -8,6 +8,7 @@ import type { AssetAngle, AssetDetail, AssetDraft, AssetGeneration, AssetGenerat
 import PageHeading from '../../components/PageHeading.vue'
 import RouteButton from '../../components/RouteButton.vue'
 import { assetRequest } from '../../api/personal-assets'
+import { materialRequest } from '../../api/materials'
 import { errorMessage } from '../../api/settings'
 import { importPreviewImage } from '../../mock/personal-assets'
 import { RouteName } from '../../router/names'
@@ -24,6 +25,7 @@ const types = (Object.entries(assetKinds) as [AssetKind, (typeof assetKinds)[Ass
   .map(([value, { label }]) => ({ value, label }))
 const assets = ref<PersonalAsset[]>([])
 const jobs = ref<AssetGeneration[]>([])
+const projectTitles = ref<Record<string, string>>({})
 const category = ref<AssetKind | 'all'>('all')
 const busy = ref(false)
 const loading = ref(false)
@@ -55,8 +57,8 @@ const results = computed(() => assets.value.filter((asset) =>
   (asset.name + ' ' + asset.description).toLocaleLowerCase().includes(keyword.value.trim().toLocaleLowerCase())))
 const counters = computed(() => Object.fromEntries(types.map(({ value }) => [value, assets.value.filter(({ kind }) => kind === value).length])))
 const dramaOptions = computed(() => dramas.value.filter(({ available }) => available)
-  .map(({ id, name, outputTitle }) => ({ value: id, label: outputTitle.trim() || name })))
-const dramaName = (id?: string) => dramaOptions.value.find(({ value }) => value === id)?.label
+  .map(({ id, name, outputTitle }) => ({ value: id, label: projectTitles.value[id] || outputTitle.trim() || name })))
+const dramaName = (id?: string) => id ? dramaOptions.value.find(({ value }) => value === id)?.label || projectTitles.value[id] : undefined
 const bindingOptions = computed(() => selected.value?.projectId
   ? dramaOptions.value.filter(({ value }) => value === selected.value?.projectId) : dramaOptions.value)
 const faces = computed(() => assets.value.filter(({ kind, viewCount }) => kind === 'face' && viewCount > 0))
@@ -71,7 +73,7 @@ const price = (micros: number) => (micros / 1_000_000).toLocaleString('zh-CN', {
 const reference = ({ id, version }: AssetVersion): AssetVersion => ({ id, version })
 const generationLabel = (mode?: AssetGenerationMode) => mode === 'portrait' ? '人物形象照' : '三视图'
 const scriptLink = (dramaId: string) => ({ name: RouteName.scriptFactoryDetail, params: { dramaId }, query: { tab: 'assets' } })
-const canGenerate = computed(() => !!selected.value && !selected.value.sources && !!(selected.value.description.trim() || selected.value.cover))
+const canGenerate = computed(() => !!selected.value && !!(selected.value.description.trim() || selected.value.cover))
 const readyLabel = (asset: PersonalAsset) => asset.reviewed ? (asset.kind === 'face' ? '已核对' : '可用于剧本')
   : asset.viewCount === 3 ? '待核对' : asset.cover ? '素材待补齐' : '草稿 · 待添加素材'
 const requestMode = computed(() => preparing.value && 'mode' in preparing.value ? preparing.value.mode : undefined)
@@ -306,6 +308,9 @@ watch(() => selected.value?.id, (id) => { uses.value = []; void readUsage(id) })
 onMounted(() => {
   void refresh()
   void load()
+  void materialRequest('controller/materials/listPipelineTitles', undefined).then((titles) => {
+    if (mounted) projectTitles.value = titles
+  }).catch(() => undefined)
   const id = typeof route.query.asset === 'string' ? route.query.asset : ''
   const version = typeof route.query.version === 'string' ? Number(route.query.version) : undefined
   if (id) void perform(async () => { selected.value = await assetRequest('controller/assets/read', { id, version: Number.isSafeInteger(version) ? version : undefined }) })
@@ -321,8 +326,8 @@ onUnmounted(() => {
 <template>
   <PageHeading title="素材资产库" description="准备人物形象照和三视图，核对后即可在剧本中按角色选用。">
     <a-space wrap>
-      <a-button @click="startComposition"><AimOutlined /> 合成剧内角色</a-button>
-      <a-button type="primary" @click="newAsset"><PlusOutlined /> 新建资产</a-button>
+      <a-button @click="startComposition"><AimOutlined aria-hidden="true" /> 合成剧内角色</a-button>
+      <a-button type="primary" @click="newAsset"><PlusOutlined aria-hidden="true" /> 新建资产</a-button>
     </a-space>
   </PageHeading>
 
@@ -423,7 +428,7 @@ onUnmounted(() => {
           <p class="asset-meta">定妆参考，用于资产封面和分镜出图。建议使用清晰的单人全身照。</p>
           <a-space v-if="!historical" wrap>
             <a-button :disabled="busy" @click="importView('portrait')">{{ selected.portrait ? '更换形象照' : '上传形象照' }}</a-button>
-            <a-button v-if="!selected.sources" type="primary" ghost :disabled="isPreview || busy || generating || !canGenerate" @click="generate('portrait')">AI 生成形象照</a-button>
+            <a-button type="primary" ghost :disabled="isPreview || busy || generating || !canGenerate" @click="generate('portrait')">AI 生成形象照</a-button>
           </a-space>
         </div>
       </section>
@@ -432,10 +437,10 @@ onUnmounted(() => {
           <h3>三视图 <span class="asset-meta">{{ selected.viewCount }}/3</span></h3>
           <a-space v-if="!historical" wrap>
             <a-button :disabled="busy" @click="importView('sheet')">上传三联图</a-button>
-            <a-button v-if="!selected.sources" type="primary" ghost :disabled="isPreview || busy || generating || !canGenerate" @click="generate('views')">AI 生成三视图</a-button>
+            <a-button type="primary" ghost :disabled="isPreview || busy || generating || !canGenerate" @click="generate('views')">AI 生成三视图</a-button>
           </a-space>
         </div>
-        <p v-if="!historical" class="asset-meta">三联图按「{{ assetKinds[selected.kind].angles.join('、') }}」从左到右自动拆分。{{ !isPreview && !selected.sources && !canGenerate ? '填写外观设定或先上传参考图，即可 AI 生成。' : '' }}</p>
+        <p v-if="!historical" class="asset-meta">三联图按「{{ assetKinds[selected.kind].angles.join('、') }}」从左到右自动拆分。{{ !isPreview && !canGenerate ? '填写外观设定或先上传参考图，即可 AI 生成。' : '' }}</p>
         <div class="angle-grid">
           <figure v-for="(angle, index) in assetKinds[selected.kind].angles" :key="angle">
             <div class="angle-image">
@@ -456,7 +461,7 @@ onUnmounted(() => {
       <section v-if="selected.kind !== 'face'" class="asset-section">
         <div class="asset-line">
           <h3>关联剧本</h3>
-          <a-button type="primary" :disabled="!selected.reviewed || !bindingOptions.length || busy" @click="startBind()"><PlusOutlined /> 关联剧本</a-button>
+          <a-button type="primary" :disabled="!selected.reviewed || !bindingOptions.length || busy" @click="startBind()"><PlusOutlined aria-hidden="true" /> 关联剧本</a-button>
         </div>
         <p v-if="!selected.reviewed" class="asset-meta">核对三视图后即可在剧本中选用。</p>
         <p v-else-if="!bindingOptions.length" class="asset-meta">请先在剧本逆向工厂导入或读取一部可用的短剧。</p>
@@ -488,7 +493,7 @@ onUnmounted(() => {
   <a-modal v-model:open="bindOpen" title="关联剧本" ok-text="确认关联" cancel-text="取消" :confirm-loading="busy"
     :ok-button-props="{ disabled: !bindTarget.dramaId || selected?.kind === 'person' && !bindTarget.roleName.trim() }" @ok="bind">
     <a-form layout="vertical">
-      <a-form-item label="选择剧本"><a-select v-model:value="bindTarget.dramaId" :options="bindingOptions" :disabled="!!selected?.projectId" show-search option-filter-prop="label" /></a-form-item>
+      <a-form-item label="选择剧本"><a-select :value="bindTarget.dramaId || undefined" :options="bindingOptions" :disabled="!!selected?.projectId" placeholder="搜索或选择剧本" show-search option-filter-prop="label" @update:value="bindTarget.dramaId = $event as string" /></a-form-item>
       <a-form-item v-if="selected?.kind === 'person'" label="剧中角色名"><a-input v-model:value="bindTarget.roleName" :maxlength="80" :disabled="!!selected?.roleName" /></a-form-item>
       <p class="asset-meta">剧本将使用 v{{ selected?.version }}。更新资产后，可按剧本切换到新版本。</p>
     </a-form>
@@ -538,7 +543,7 @@ onUnmounted(() => {
 .asset-card-body { padding: var(--sp-3); display: grid; gap: var(--sp-2); }
 .asset-card h3 { margin: 0; overflow-wrap: anywhere; }
 .asset-card-preview { width: 100%; display: block; padding: 0; border: 0; cursor: pointer; background: var(--surface-alt); }
-.asset-card-preview:focus-visible { outline: 2px solid var(--ant-color-primary, #1677ff); outline-offset: -2px; }
+.asset-card-preview:focus-visible { outline: 2px solid var(--signal); outline-offset: -2px; }
 .asset-cover { width: 100%; height: 174px; display: block; object-fit: contain; background: var(--surface-alt); }
 .asset-placeholder { display: grid; place-items: center; font-size: 26px; color: var(--ink-500); }
 .asset-meta { color: var(--ink-500); font-size: 13px; }
@@ -555,9 +560,9 @@ onUnmounted(() => {
 .asset-usage-row + .asset-usage-row { border-top: 1px solid var(--line); }
 .angle-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: var(--sp-3); }
 .angle-grid figure { min-width: 0; }
-.angle-image { min-height: 130px; height: 160px; display: grid; place-items: center; border: 1px solid var(--line); background: var(--surface-alt); border-radius: var(--radius-sm); overflow: hidden; }
-.angle-image :deep(.ant-image) { width: 100%; height: 100%; }
-.angle-image :deep(img) { width: 100%; height: 100%; object-fit: contain; }
+.angle-image { position: relative; min-height: 130px; height: 160px; display: grid; place-items: center; border: 1px solid var(--line); background: var(--surface-alt); border-radius: var(--radius-sm); overflow: hidden; }
+.angle-image :deep(.ant-image) { position: absolute; inset: 0; }
+.angle-image :deep(img) { display: block; width: 100%; height: 100%; object-fit: contain; }
 .angle-grid figcaption { margin-top: var(--sp-2); }
 .compose-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 0 var(--sp-4); }
 .compose-cover { width: 100%; height: 102px; margin-top: var(--sp-2); object-fit: contain; background: var(--surface-alt); border-radius: var(--radius-sm); }

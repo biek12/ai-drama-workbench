@@ -66,7 +66,6 @@ function composition(license: string, input: AssetComposition) {
 export async function quoteAssetGeneration(license: string, input: AssetOperations['controller/assets/quote'][0]) {
   const plan = 'composition' in input ? composition(license, input.composition) : undefined
   const asset = 'asset' in input ? requireCurrentAsset(license, input.asset) : undefined
-  if (asset?.sources) throw new Error('请使用合成剧内角色，指定原人脸与服饰素材')
   const mode = 'asset' in input ? input.mode ?? 'views' : 'views'
   if (!['views', 'portrait'].includes(mode) || mode === 'portrait' && asset?.kind !== 'person') throw new Error('生成类型无效')
   const draft = plan?.draft ?? asset!

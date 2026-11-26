@@ -131,7 +131,7 @@ defineExpose({ openPicker })
   <section class="project-assets" aria-labelledby="project-assets-heading">
     <div class="project-assets-line">
       <div><h3 id="project-assets-heading">本剧引用的资产</h3><p>按剧中角色名选用人物素材，分镜出图时可复用该版本的参考照。</p></div>
-      <a-button type="primary" @click="openPicker()"><PlusOutlined /> 从资产库选用</a-button>
+      <a-button type="primary" @click="openPicker()"><PlusOutlined aria-hidden="true" /> 从资产库选用</a-button>
     </div>
     <a-alert v-if="error" type="warning" show-icon :message="error">
       <template #action><a-button size="small" @click="load">重试</a-button></template>
@@ -206,7 +206,7 @@ defineExpose({ openPicker })
 .asset-picker-search { width: min(100%, 250px); }
 .asset-picker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 135px), 1fr)); gap: var(--sp-2); max-height: min(380px, 45vh); overflow: auto; padding: 2px; }
 .asset-picker-option { display: grid; gap: var(--sp-1); text-align: left; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: inherit; padding: var(--sp-2); cursor: pointer; }
-.asset-picker-option[aria-pressed='true'], .asset-picker-option:focus-visible { outline: 2px solid var(--ant-color-primary, #1677ff); outline-offset: -2px; }
+.asset-picker-option[aria-pressed='true'], .asset-picker-option:focus-visible { outline: 2px solid var(--signal); outline-offset: -2px; }
 .asset-picker-option img, .asset-picker-option .project-assets-placeholder { width: 100%; height: 105px; border-radius: var(--radius-sm); }
 .asset-picker-option strong { overflow-wrap: anywhere; }
 .asset-picker-version { color: var(--ink-500); font-size: 12px; }
