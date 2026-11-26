@@ -19,6 +19,7 @@
     "lint": "eslint electron cmd scripts && npm run lint --workspace frontend",
     "check": "npm run typecheck && npm run lint",
     "test:appearance": "npm run build-electron && node scripts/check-appearance.mjs",
+    "test:script-runtime": "node scripts/check-script-runtime.mjs",
     "build": "npm run typecheck && npm run build-frontend && npm run build-electron && ee-bin encrypt",
     "build-frontend": "ee-bin build --cmds=frontend && ee-bin move --flag=frontend_dist",
     "build-electron": "ee-bin build --cmds=electron",

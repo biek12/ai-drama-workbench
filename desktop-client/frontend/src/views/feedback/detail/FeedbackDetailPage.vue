@@ -112,6 +112,9 @@ async function submit(): Promise<void> {
   </a-card>
 </template>
 
-<style scoped>
-.issue-message { white-space: pre-wrap; overflow-wrap: anywhere; }
+<style scoped lang="scss">
+.issue-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 </style>

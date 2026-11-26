@@ -181,26 +181,38 @@ onBeforeRouteLeave(() => {
   </a-form>
 </template>
 
-<style scoped>
+<style scoped lang="scss">
 .settings-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
   column-gap: var(--sp-5);
 }
-
-.settings-fields :deep(.ant-form-item) { margin-bottom: var(--sp-3); }
-.directory-settings :deep(.ant-form-item) { margin-bottom: var(--sp-3); }
-.directory-settings :deep(.ant-form-item:last-child) { margin-bottom: 0; }
+.settings-fields :deep(.ant-form-item) {
+  margin-bottom: var(--sp-3);
+}
+.directory-settings :deep(.ant-form-item) {
+  margin-bottom: var(--sp-3);
+}
+.directory-settings :deep(.ant-form-item:last-child) {
+  margin-bottom: 0;
+}
 .directory-settings :deep(.ant-form-item-row) {
   display: grid;
   grid-template-columns: 134px minmax(0, 1fr);
   align-items: center;
   column-gap: var(--sp-4);
 }
-.directory-settings :deep(.ant-form-item-label) { padding: 0; text-align: start; }
-.path-field { display: flex; }
-.path-input { flex: 1 1 auto; width: 0; }
-
+.directory-settings :deep(.ant-form-item-label) {
+  padding: 0;
+  text-align: start;
+}
+.path-field {
+  display: flex;
+}
+.path-input {
+  flex: 1 1 auto;
+  width: 0;
+}
 .setting-row {
   display: flex;
   align-items: center;
@@ -209,13 +221,40 @@ onBeforeRouteLeave(() => {
   border-top: 1px solid var(--line);
   padding-block: var(--sp-3);
 }
-
-.setting-row label { display: block; font-weight: 600; }
-.setting-row label + span:not(.ant-tag) { display: block; color: var(--ink-500); font-size: 13px; }
-.setting-row:first-child { border-top: 0; padding-top: 0; }
-.ultra-label { display: flex; align-items: center; gap: var(--sp-2); }
-.disabled-switch { display: inline-flex; cursor: not-allowed; }
-.disabled-switch :deep(button) { pointer-events: none; }
-.material-options { border-top: 1px solid var(--line); padding-top: var(--sp-4); margin-bottom: 0; }
-.settings-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-4); }
+.setting-row label {
+  display: block;
+  font-weight: 600;
+}
+.setting-row label + span:not(.ant-tag) {
+  display: block;
+  color: var(--ink-500);
+  font-size: 13px;
+}
+.setting-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.ultra-label {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.disabled-switch {
+  display: inline-flex;
+  cursor: not-allowed;
+}
+.disabled-switch :deep(button) {
+  pointer-events: none;
+}
+.material-options {
+  border-top: 1px solid var(--line);
+  padding-top: var(--sp-4);
+  margin-bottom: 0;
+}
+.settings-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-4);
+}
 </style>

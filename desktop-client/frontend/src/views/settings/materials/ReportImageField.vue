@@ -47,7 +47,7 @@ function selected(event: Event): void {
   </section>
 </template>
 
-<style scoped>
+<style scoped lang="scss">
 .report-image {
   display: flex;
   align-items: center;
@@ -56,7 +56,6 @@ function selected(event: Event): void {
   padding-block: var(--sp-4);
   border-top: 1px solid var(--line);
 }
-
 .asset-preview {
   display: grid;
   width: 160px;
@@ -68,8 +67,17 @@ function selected(event: Event): void {
   color: var(--ink-500);
   font-size: 13px;
 }
-
-.asset-preview :deep(.ant-image-img) { width: 156px; height: 92px; object-fit: contain; }
-.asset-details { display: grid; gap: var(--sp-2); }
-.asset-details > span { color: var(--ink-500); font-size: 13px; }
+.asset-preview :deep(.ant-image-img) {
+  width: 156px;
+  height: 92px;
+  object-fit: contain;
+}
+.asset-details {
+  display: grid;
+  gap: var(--sp-2);
+}
+.asset-details > span {
+  color: var(--ink-500);
+  font-size: 13px;
+}
 </style>

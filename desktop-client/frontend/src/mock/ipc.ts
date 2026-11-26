@@ -6,7 +6,7 @@ import type { CanvasOperations } from '../../../shared/storyboard-canvas'
 import type { StyleOperations } from '../../../shared/style-presets'
 import { discardPreviewStyle, listPreviewStyles, polishPreviewStyle, quotePreviewStyle, removePreviewStyle, savePreviewStyle } from './style-presets'
 import { createPreviewCanvas, listPreviewCanvases, readPreviewCanvas, updatePreviewCanvas } from './storyboard-canvas'
-import { bindPreviewAsset, createPreviewAsset, editPreviewAsset, previewAsset, previewAssets, previewBindings, previewUsage, reviewPreviewAsset, unbindPreviewAsset } from './personal-assets'
+import { bindPreviewAsset, createPreviewAsset, discardPreviewPolish, editPreviewAsset, polishPreviewAsset, previewAsset, previewAssets, previewBindings, previewUsage, quotePreviewPolish, reviewPreviewAsset, unbindPreviewAsset } from './personal-assets'
 import { controlDemoWorkflow, listDemoWorkflows, readDemoPipelineProject, readDemoWorkflow, saveDemoPipelineProject, startDemoWorkflow } from './storyboard-workflow'
 import { ipcApiRoute } from '../api/index.js'
 import {
@@ -45,6 +45,9 @@ const handlers = new Map<string, (input: unknown) => unknown>([
   ['controller/assets/read', (input) => wrap(previewAsset(input as AssetOperations['controller/assets/read'][0]))],
   ['controller/assets/create', (input) => wrap(createPreviewAsset(input as AssetOperations['controller/assets/create'][0]))],
   ['controller/assets/edit', (input) => wrap(editPreviewAsset(input as AssetOperations['controller/assets/edit'][0]))],
+  ['controller/assets/quotePolish', (input) => wrap(quotePreviewPolish(input as AssetOperations['controller/assets/quotePolish'][0]))],
+  ['controller/assets/polish', (input) => wrap(polishPreviewAsset(input as AssetOperations['controller/assets/polish'][0]))],
+  ['controller/assets/discardPolish', (input) => wrap(discardPreviewPolish(input as AssetOperations['controller/assets/discardPolish'][0]))],
   ['controller/assets/review', (input) => wrap(reviewPreviewAsset(input as AssetOperations['controller/assets/review'][0]))],
   ['controller/assets/bindings', (input) => wrap(previewBindings(input as AssetOperations['controller/assets/bindings'][0]))],
   ['controller/assets/usage', (input) => wrap(previewUsage(input as AssetOperations['controller/assets/usage'][0]))],

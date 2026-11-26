@@ -1,16 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFile, mkdir, lstat, readFile, readdir, realpath, rename, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, lstat, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { app, dialog, type BrowserWindow } from 'electron'
 import type { OutputEpisodeSelection } from '../../shared/production'
-import { newStoryboardWorkflow, pipelineGenres, pipelineStages, qualityLabels, stagesThrough, storyboardOriginal, summarizeWorkflow, type PipelineProject, type StoryboardWorkflow, type StoryboardWorkflowOperations, type WorkflowShot, type WorkflowStage, type WorkflowSummary } from '../../shared/storyboard-workflow'
+import { newStoryboardWorkflow, pipelineGenres, pipelineStages, qualityLabels, stagesThrough, storyboardOriginal, summarizeWorkflow, type PipelineProject, type ReverseScript, type StoryboardWorkflow, type StoryboardWorkflowOperations, type TimedDialogue, type WorkflowShot, type WorkflowStage, type WorkflowSummary } from '../../shared/storyboard-workflow'
 import { composeVisualPrompt, systemStyles, sourceStyle, visualStyleDirection } from '../../shared/style-presets'
 import { CloudError } from './cloud'
 import { createMaterialQuote, discardMaterialQuote, readMaterialJob, submitMaterialQuote, type MaterialQuote } from './material-cloud'
-import { frameAt, readMaterialFile } from './material-media'
+import { frameAt, readEpisodeDialogue, readMaterialFile } from './material-media'
 import { resolveStoryboardEpisode } from './media-ipc'
-import { decodeVideo, mediaTool, probeVideo } from './production-media'
+import { decodeVideo, extractSpeechTrack, fileDigest, mediaTool, probeVideo } from './production-media'
 import { database } from './settings-store'
 import { getLibraryDrama } from './drama-library-store'
 import { licensing } from './license-session'
@@ -19,11 +20,15 @@ import { indexNovel, shotIntervals } from './storyboard-local'
 import { projectAssetDirections } from './personal-asset-store'
 import { executePipelineStage, PipelineArtifactError, readPipelineProject, recordPipelineGenre } from './script-pipeline'
 import { resolveStylePreset } from './style-presets'
+import { buildReverseScript, mergeRecognizedDialogue, parseScriptSubtitles, renderReverseScript } from './storyboard-script'
+import { recognizeLocalDialogue } from './script-recognition'
 
 interface CloudWork { key: string; requestId: string; quote: MaterialQuote; jobId?: string; failed?: boolean }
+interface DialogueEvidence { cues: TimedDialogue[]; source: ReverseScript['dialogueSource']; audio: boolean }
 interface StoredWorkflow extends StoryboardWorkflow {
   license: string
   fingerprint?: string
+  sourceHash?: string
   duration?: number
   aspectRatio?: string
   intervals?: [number, number][]
@@ -32,6 +37,9 @@ interface StoredWorkflow extends StoryboardWorkflow {
   images: Record<string, { main: string; grid: string[] }>
   pipelineProject?: PipelineProject
   pipelineVersions?: Partial<Record<WorkflowStage, number>>
+  transcribe?: boolean
+  dialogueEvidence?: DialogueEvidence
+  adaptationInput?: { text: string; edited: boolean; assetDirections: string }
 }
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const keyFor = (input: OutputEpisodeSelection, license?: string) => hash(JSON.stringify(license
@@ -92,7 +100,7 @@ async function metadata(file: string) {
 }
 
 /** 报价及提交幂等键都在提交前写入 SQLite；网络超时后继续查询同一云端作业。 */
-async function cloud(value: StoredWorkflow, key: string, kind: 'storyboard' | 'video_generation' | 'image_generation',
+async function cloud(value: StoredWorkflow, key: string, kind: 'storyboard' | 'video_generation' | 'image_generation' | 'speech_to_text',
   duration: number, assets: Parameters<typeof createMaterialQuote>[3], input: Record<string, unknown>, checkpoint: () => void) {
   if (value.license !== licensing.currentLicenseID()) throw new Error('当前激活账号已变化，请切回创建本任务的账号后继续')
   let work = value.cloud[key]
@@ -124,7 +132,7 @@ async function cloud(value: StoredWorkflow, key: string, kind: 'storyboard' | 'v
   }
   const deadline = Date.now() + 3 * 60 * 60_000
   while (!pausing()) {
-    const maximum = { video_generation: 256, image_generation: 20, storyboard: 2 }[kind]
+    const maximum = { video_generation: 256, image_generation: 20, storyboard: 2, speech_to_text: 2 }[kind]
     const result = await readMaterialJob(work.jobId, true, maximum * 1024 * 1024)
     if (result.state === 'succeeded' && result.artifact) return result.artifact
     if (['failed', 'canceled'].includes(result.state)) {
@@ -137,6 +145,53 @@ async function cloud(value: StoredWorkflow, key: string, kind: 'storyboard' | 'v
     await delay(3000)
   }
   return undefined
+}
+
+async function episodeDialogue(file: string, value: StoredWorkflow, checkpoint: () => void): Promise<DialogueEvidence | undefined> {
+  const pausing = () => value.state === 'pausing'
+  const durationMs = Math.round(value.duration! * 1000)
+  let evidence = value.dialogueEvidence
+  if (!evidence) {
+    const local = await readEpisodeDialogue(file, durationMs)
+    if (pausing()) return
+    if (local.source) {
+      const { source } = local
+      evidence = { ...local, source, cues: local.cues.map((cue) => ({ ...cue, kind: source.kind })) }
+    } else {
+      const { ocr, speech, issues, speechDevice } = await recognizeLocalDialogue(file, durationMs, local.audio, pausing)
+      if (pausing()) return
+      const cues = mergeRecognizedDialogue(ocr, speech)
+      const kinds = new Set(cues.map(({ kind }) => kind))
+      const localSpeech = speechDevice === 'cuda' ? '本地音频识别（GPU）' : speechDevice === 'cpu' ? '本地音频识别（CPU）' : '本地音频识别'
+      const source: ReverseScript['dialogueSource'] = kinds.size > 1
+        ? { kind: 'mixed', label: '画面字幕识别与' + localSpeech, speechDevice }
+        : kinds.has('ocr') ? { kind: 'ocr', label: '画面字幕识别' }
+          : kinds.has('local_speech') ? { kind: 'local_speech', label: localSpeech, speechDevice }
+            : { kind: 'unavailable', label: ['未获得可核对的对白', ...issues].join(' · ') }
+      evidence = { cues, source, audio: local.audio }
+    }
+    value.dialogueEvidence = evidence
+    checkpoint()
+  }
+  const key = 'script-speech:' + (value.pipelineVersions?.script ?? 0)
+  if (!evidence.audio || !value.transcribe || evidence.cues.length || pausing()) return evidence
+  let assets: Parameters<typeof createMaterialQuote>[3] = []
+  if (!value.cloud[key]) {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'workbench-script-upload-'))
+    try {
+      const audio = path.join(directory, 'speech.mp3')
+      await extractSpeechTrack(file, audio)
+      assets = [{ bytes: await readMaterialFile(audio, 50 * 1024 * 1024), mime: 'audio/mpeg', purpose: 'source_audio' }]
+    } finally {
+      await rm(directory, { recursive: true, force: true }).catch(() => undefined)
+    }
+  }
+  if (pausing()) return
+  const artifact = await cloud(value, key, 'speech_to_text', value.duration!, assets, { workflow: 'script_reverse' }, checkpoint)
+  if (!artifact) return
+  const cues = parseScriptSubtitles(artifact).filter(({ startMs }) => startMs < durationMs)
+    .map((cue) => ({ ...cue, kind: 'cloud_speech' as const }))
+  return { cues, audio: true, source: { kind: 'cloud_speech', label: cues.length ? '云端音频识别' : '云端音频识别未检出台词' } }
 }
 
 async function verifyShot(value: StoredWorkflow, shot: WorkflowShot, root: string, checkpoint: () => void) {
@@ -191,13 +246,14 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
   if (stage === 'source') {
     const info = await probeVideo(file)
     value.duration = info.seconds
+    value.sourceHash = (await fileDigest(file)).sha256
     const ratio = info.width / info.height
     value.aspectRatio = ratio > 1.15 ? '16:9' : ratio < 0.85 ? '9:16' : '1:1'
     checkpoint()
   } else if (stage === 'cuts') {
     if (!value.intervals) {
-      const { stderr } = await mediaTool('ffmpeg', ['-nostdin', '-v', 'info', '-threads', '2', '-i', file, '-an',
-        '-vf', "fps=6,scale=320:-2,select='gt(scene,0.32)',showinfo", '-f', 'null', '-'], 300000)
+      const { stderr } = await mediaTool('ffmpeg', ['-nostdin', '-nostats', '-v', 'info', '-threads', '2', '-i', file, '-map', '0:V:0', '-an',
+        '-vf', "setpts=PTS-STARTPTS,scale=320:-2,select='gt(scene,0.32)',showinfo", '-f', 'null', '-'], 300000)
       value.intervals = shotIntervals(value.duration!, Array.from(stderr.toString().matchAll(/pts_time:([0-9.]+)/g), (match) => Number(match[1])))
       checkpoint()
     }
@@ -205,14 +261,24 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
       if (value.state === 'pausing') return
       const id = hash(value.id + ':' + index).slice(0, 24)
       if (value.shots.some((shot) => shot.id === id)) continue
-      const grid = [0.08, 0.35, 0.65, 0.92].map((ratio) => ({ atSeconds: begin + (end - begin) * ratio }))
-      const atSeconds = (begin + end) / 2
+      async function sample(ratio: number, bound: number) {
+        const at = begin + (end - begin) * ratio
+        try { return { atSeconds: at, bytes: await frameAt(file, at, bound) } }
+        catch (error) {
+          if (!(error instanceof Error) || error.message !== '无法在所选时间点抽取视频帧') throw error
+          return { atSeconds: begin, bytes: await frameAt(file, begin, bound) }
+        }
+      }
       const main = `${id}-main.png`
-      await atomic(path.join(root, main), await frameAt(file, atSeconds, 960))
+      const { atSeconds, bytes } = await sample(0.5, 960)
+      await atomic(path.join(root, main), bytes)
       const images: string[] = []
-      for (const [position, frame] of grid.entries()) {
+      const grid: { atSeconds: number }[] = []
+      for (const [position, ratio] of [0.12, 0.35, 0.65, 0.82].entries()) {
         const name = `${id}-${position}.png`
-        await atomic(path.join(root, name), await frameAt(file, frame.atSeconds, 480))
+        const frame = await sample(ratio, 480)
+        await atomic(path.join(root, name), frame.bytes)
+        grid.push({ atSeconds: frame.atSeconds })
         images.push(name)
       }
       value.images[id] = { main, grid: images }
@@ -221,18 +287,23 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
     }
   } else if (stage === 'analysis') {
     const classify = value.outputId === storyboardOriginal && !readPipelineProject(value.dramaId).detectedGenre
-    for (const shot of value.shots) {
+    for (const [index, shot] of value.shots.entries()) {
       if (value.state === 'pausing') return
       if (value.analyzed.includes(shot.id)) continue
       const images = value.images[shot.id]!
+      const previous = value.shots[index - 1]
       const cloudKey = 'analysis:' + (value.pipelineVersions?.script ?? 0) + ':' + shot.id
       const jobKey = value.pipelineVersions?.script ? cloudKey : 'analysis:' + shot.id
       const artifact = await cloud(value, jobKey, 'storyboard', shot.endSeconds! - shot.beginSeconds!,
         await Promise.all([images.main, ...images.grid].map(async (name) => ({ bytes: await readFile(path.join(root, name)), purpose: 'storyboard_frame' as const, mime: 'image/png' }))),
         { title: getLibraryDrama(value.dramaId)?.drama.name, episode: value.episode, timestamps: [shot.atSeconds, ...shot.grid.map((frame) => frame.atSeconds)],
           instruction: [
-            '这五张图属于同一镜头：主画面、起幅、动作A、动作B、落幅。结合时序分析，返回 JSON {shots:[{description,scene,roles,prompt,scale,angle,camera,views,characters}]}，shots 仅一项。',
-            'description 描述动作与背景；views 按时序记录景别、机位、运镜、动作、背景；characters 为 {id,name,appearance,wardrobe} 数组，已知人物沿用目录 id，陌生人物用新的短代号，未知姓名使用外观代称。',
+            '这五张图属于同一镜头：主画面、起幅、动作A、动作B、落幅。结合时序分析，返回 JSON {shots:[{description,location,startsScene,scene,roles,prompt,scale,angle,camera,views,characters}]}，shots 仅一项。',
+            'location 是简短场地名。仍在同一物理场地时沿用上一镜的名称，光线、景别或角度变化不等于换场。证据不足时留空。',
+            '只有存在明确换场或明显的时间跳跃，startsScene 才为 true。存疑时为 false。',
+            ...(previous ? [`上一镜场地和动作：${previous.location ?? ''} · ${previous.description.slice(0, 240)}`] : []),
+            'description 概括动作与背景。views 是四项字符串，分别对应起幅、动作A、动作B、落幅。每项只记录该参考图能支持的景别、机位、动作和背景，信息不足填空字符串。',
+            'characters 为 {id,name,appearance,wardrobe} 数组，已知人物沿用目录 id，陌生人物用新的短代号，未知姓名使用外观代称。',
             'roles 分述主要人物和配角的外观和衣装。scale 景别、angle 角度、camera 运镜。prompt 描述该镜头的主体、动作与镜头语言，共用的重制风格会在生成时添加。不得根据静帧编造台词、配乐、原著或质量评分。',
             ...(classify ? [`在 shots[0] 中附加 genre。结合原剧名和镜头内容，从${pipelineGenres.join('、')}中选出最符合原剧的一项，证据不足时留空。`] : []),
             '根据原片记录剧情、角色身份、服装和动作。重制的视觉要求仅用于提示词中的画面表现。',
@@ -244,7 +315,7 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
         }, checkpoint)
       if (!artifact) return
       let parsed
-      try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(artifact)) }
+      try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(artifact).trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi, '')) }
       catch {
         value.cloud[jobKey]!.failed = true
         checkpoint()
@@ -257,9 +328,12 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
         throw new Error('云端画面分析没有返回该镜头的结构化描述')
       }
       const genreHint = pipelineGenres.find((genre) => genre === text(result.genre, 30))
-      Object.assign(shot, { description: text(result.description), scene: text(result.scene), roles: text(result.roles), prompt: text(result.prompt), analysisPrompt: text(result.prompt), genreHint,
+      const rawViews: unknown[] = Array.isArray(result.views) ? result.views : []
+      const viewsMatchFrames = rawViews.length === shot.grid.length && rawViews.every((item) => typeof item === 'string')
+      Object.assign(shot, { description: text(result.description), location: text(result.location, 100), scene: text(result.scene), roles: text(result.roles), prompt: text(result.prompt), analysisPrompt: text(result.prompt), genreHint,
+        startsScene: result.startsScene === true, viewsMatchFrames,
         scale: text(result.scale, 40), angle: text(result.angle, 40), camera: text(result.camera, 80),
-        views: Array.isArray(result.views) ? result.views.slice(0, 12).map((item: unknown) => text(item, 1600)).filter(Boolean) : [] })
+        views: rawViews.slice(0, 12).map((item) => text(item, 1600)) })
       for (const item of Array.isArray(result.characters) ? result.characters.slice(0, 20) : []) {
         if (!text(item?.name, 100) || !text(item?.id, 60)) continue
         const rawId = text(item.id, 60)
@@ -271,24 +345,21 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
       checkpoint()
     }
   } else if (stage === 'script') {
-    const subtitle = await readMaterialFile(path.join(path.dirname(file), path.parse(file).name + '.srt'), 2_000_000)
-      .catch(() => undefined) ?? (await mediaTool('ffmpeg', ['-nostdin', '-v', 'error', '-i', file,
-      '-map', '0:s:0', '-c:s', 'srt', '-f', 'srt', '-']).catch(() => undefined))?.stdout
-    let subtitleText = ''
-    if (subtitle) {
-      try { subtitleText = new TextDecoder('utf-8', { fatal: true }).decode(subtitle) }
-      catch { subtitleText = new TextDecoder('gb18030').decode(subtitle) }
+    const pauseRequested = () => value.state === 'pausing'
+    const evidence = await episodeDialogue(file, value, checkpoint)
+    if (!evidence || pauseRequested()) return
+    const reverseScript = buildReverseScript(value.shots, evidence.cues, evidence.source)
+    reverseScript.sourceHash = value.sourceHash ??= (await fileDigest(file)).sha256
+    if (pauseRequested()) return
+    const lines = new Map<string, string[]>()
+    for (const cue of reverseScript.cues) {
+      const dialogue = lines.get(cue.primaryShotId) ?? []
+      dialogue.push(cue.text)
+      lines.set(cue.primaryShotId, dialogue)
     }
-    const cues = [...subtitleText.matchAll(/(\d{2}:\d{2}:\d{2}[,.]\d{3})\s+-->\s+\d{2}:\d{2}:\d{2}[,.]\d{3}[^\n]*\n([^\n]+(?:\r?\n(?!\s*\r?\n)[^\n]+)*)/g)].map((match) => {
-      const [hours, minutes, seconds, millis] = match[1]!.split(/[:,.]/).map(Number)
-      return { at: hours! * 3600 + minutes! * 60 + seconds! + millis! / 1000, text: match[2]!.replace(/<[^>]*>/g, '').trim() }
-    })
-    const script = value.shots.map((shot, index) => {
-      shot.dialogue = cues.filter(({ at }) => at >= shot.beginSeconds! && at < shot.endSeconds!).map((cue) => cue.text).join('\n')
-      const views = shot.views.length ? shot.views.map((view, i) => `${i + 1}. ${view}`).join('\n') : shot.description
-      return `镜头 ${index + 1}\n出场人物：${shot.roles || '未识别'}\n场景氛围：${shot.scene || ''}\n画面：\n${views}\n台词：${shot.dialogue || (cues.length ? '该镜无字幕' : '未检测到字幕轨或同名字幕')}`
-    })
-    value.script = script.join('\n\n')
+    for (const shot of value.shots) shot.dialogue = lines.get(shot.id)?.join('\n') ?? ''
+    value.reverseScript = reverseScript
+    value.script = renderReverseScript(reverseScript, value.shots)
     if (value.outputId === storyboardOriginal) {
       const hints = value.shots.flatMap(({ genreHint }) => genreHint ? [genreHint] : [])
       const genre = pipelineGenres.find((candidate) => {
@@ -413,19 +484,29 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
     await atomic(path.join(root, 'manifest.json'), JSON.stringify({ episode: value.episode, style: value.style, stylePreset: value.stylePreset, shots: value.shots }, null, 2))
   } else {
     const project = value.pipelineProject ?? readPipelineProject(value.dramaId)
-    const projectRow = database().prepare('SELECT value FROM storyboard_project WHERE drama_id = ?').get(value.dramaId)
-    const saved = projectRow ? JSON.parse(String(projectRow.value)) as { scripts?: Record<string, string> } : undefined
+    if (stage === 'adaptation' && !value.adaptationInput) {
+      const projectRow = database().prepare('SELECT value FROM storyboard_project WHERE drama_id = ?').get(value.dramaId)
+      const saved = projectRow ? JSON.parse(String(projectRow.value)) as { scripts?: Record<string, string> } : undefined
+      const edited = saved?.scripts?.[JSON.stringify([value.outputId, value.episode])]?.trim()
+      value.adaptationInput = { text: edited || value.script, edited: !!edited, assetDirections: projectAssetDirections(value.license, value.dramaId).slice(0, 2400) }
+      checkpoint()
+    }
+    const version = value.pipelineVersions?.[stage] ?? 0
+    const legacyJob = stage === 'adaptation' && !!value.cloud['pipeline:' + version + ':adaptation']
     let key: string | undefined
     try {
       return await executePipelineStage(stage, value, root, project,
         (id) => readFile(path.join(root, value.images[id]!.main)),
         (name, kind, duration, assets, input) => {
-          key = 'pipeline:' + (value.pipelineVersions?.[stage] ?? 0) + ':' + name
+          key = 'pipeline:' + version + ':' + name
           return cloud(value, key, kind, duration, assets, input, checkpoint)
-        }, checkpoint, saved?.scripts?.[JSON.stringify([value.outputId, value.episode])]?.trim() || value.script)
+        }, checkpoint, { ...(value.adaptationInput ?? { text: value.script, edited: false, assetDirections: '' }), legacyJob })
     } catch (error) {
       const work = key ? value.cloud[key] : undefined
       if ((error instanceof SyntaxError || error instanceof PipelineArtifactError) && work) work.failed = true
+      if (stage === 'adaptation' && !Object.keys(value.cloud).some((name) => name.startsWith('pipeline:' + version + ':adaptation'))) {
+        value.adaptationInput = undefined
+      }
       throw error
     }
   }
@@ -436,7 +517,7 @@ function publicValue(value: StoredWorkflow, preview: (file: string) => string): 
   const { images } = value
   const result: StoryboardWorkflow = { id: value.id, dramaId: value.dramaId, outputId: value.outputId, episode: value.episode, revision: value.revision,
     state: value.state, through: value.through, style: value.style, stylePreset: value.stylePreset, budget: value.budget, reserved: value.reserved, createdAt: value.createdAt, updatedAt: value.updatedAt,
-    stages: value.stages, characters: value.characters, shots: [], script: value.script, error: value.error }
+    stages: value.stages, characters: value.characters, shots: [], script: value.script, reverseScript: value.reverseScript, error: value.error }
   const root = rootFor(value)
   const pipeline = value.pipeline
   const media = (file?: string) => file ? preview(path.join(root, file)) : undefined
@@ -461,6 +542,7 @@ const scriptReady = (value: StoredWorkflow) => value.stages.some(({ key, state }
 export async function startStoryboardWorkflow(input: StoryboardWorkflowOperations['controller/materials/startWorkflow'][0], preview: (file: string) => string) {
   await resolveStoryboardEpisode(input)
   if (!Number.isSafeInteger(input.budget) || input.budget <= 0 || input.budget > 10_000_000_000) throw new Error('自动生成预算无效')
+  if (input.transcribe !== undefined && (typeof input.transcribe !== 'boolean' || input.through !== 'script')) throw new Error('云端对白识别选项无效')
   if (input.through && input.through !== 'script' && (input.outputId !== storyboardOriginal || !pipelineStages.some(([key]) => key === input.through))) {
     throw new Error('流水线阶段无效')
   }
@@ -478,6 +560,8 @@ export async function startStoryboardWorkflow(input: StoryboardWorkflowOperation
       restartPipeline(existing, input.through!)
     }
     if (input.through === 'script' && scriptReady(existing)) return publicValue(existing, preview)
+    if (input.transcribe === true) existing.transcribe = true
+    else if (input.transcribe === false && !existing.cloud['script-speech:' + (existing.pipelineVersions?.script ?? 0)]) existing.transcribe = false
     if (input.through && input.through !== 'script' && (existing.through !== input.through || input.restart || !existing.pipelineProject)) {
       existing.pipelineProject = readPipelineProject(input.dramaId)
     }
@@ -487,7 +571,7 @@ export async function startStoryboardWorkflow(input: StoryboardWorkflowOperation
     return publicValue(runner.start(existing), preview)
   }
   const value: StoredWorkflow = { ...newStoryboardWorkflow({ dramaId: input.dramaId, outputId: input.outputId, episode: input.episode }, keyFor(input, license), input.style, input.budget),
-    through: input.through, license, stylePreset: resolveStylePreset(license, input.style), cloud: {}, analyzed: [], images: {},
+    through: input.through, license, stylePreset: resolveStylePreset(license, input.style), cloud: {}, analyzed: [], images: {}, transcribe: input.transcribe,
     pipelineProject: input.through && input.through !== 'script' ? readPipelineProject(input.dramaId) : undefined }
   return publicValue(runner.start(value), preview)
 }
@@ -527,14 +611,25 @@ function restartPipeline(value: StoredWorkflow, target: NonNullable<StoryboardWo
   if (target === 'script') {
     value.analyzed = []
     value.script = ''
+    value.reverseScript = undefined
+    value.dialogueEvidence = undefined
+    value.transcribe = undefined
     value.characters = []
     for (const shot of value.shots) {
       shot.characters = []
       shot.genreHint = undefined
+      shot.location = undefined
+      shot.startsScene = undefined
+      shot.viewsMatchFrames = undefined
+      shot.dialogue = undefined
     }
   }
+  if (affected.includes('adaptation')) value.adaptationInput = undefined
   if (!value.pipeline) return
-  if (affected.includes('adaptation')) value.pipeline.adaptation = undefined
+  if (affected.includes('adaptation')) {
+    value.pipeline.adaptation = undefined
+    value.pipeline.adaptationSource = undefined
+  }
   if (affected.includes('boards')) {
     value.pipeline.boards = []
     value.pipeline.assets = []

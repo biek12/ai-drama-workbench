@@ -3,8 +3,8 @@ import type { MaterialRunKind } from '../../shared/materials'
 import { licensing } from './license-session'
 import { productionRequest } from './production-cloud'
 
-type CloudMaterialKind = Exclude<MaterialRunKind, 'cost' | 'shot_video'> | 'video_generation' | 'image_generation' | 'asset_polish'
-export type MaterialAsset = { bytes: Buffer; purpose: 'source_text' | 'reference_image' | 'storyboard_frame'; mime: string }
+type CloudMaterialKind = Exclude<MaterialRunKind, 'cost' | 'shot_video'> | 'video_generation' | 'image_generation' | 'asset_polish' | 'speech_to_text'
+export type MaterialAsset = { bytes: Buffer; purpose: 'source_text' | 'reference_image' | 'storyboard_frame' | 'source_audio'; mime: string }
 export interface MaterialQuote {
   taskId: string
   quoteId: string

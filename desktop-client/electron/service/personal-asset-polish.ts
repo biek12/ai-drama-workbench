@@ -1,11 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { AssetPolishQuote, AssetPolishResult } from '../../shared/personal-assets'
+import { assetKinds, type AssetDraft, type AssetPolishQuote, type AssetPolishResult } from '../../shared/personal-assets'
 import { validateStyleDraft, visualStyleDirection, type StyleDraft } from '../../shared/style-presets'
 import { CloudError } from './cloud'
 import { createMaterialQuote, discardMaterialQuote, readMaterialJob, submitMaterialQuote } from './material-cloud'
 import { assetLicense, assetText } from './personal-asset-store'
 import { cloudId } from './production-cloud'
+
+export function quoteAssetPolish(license: string, input: AssetDraft): Promise<AssetPolishQuote> {
+  if (!input || typeof input.kind !== 'string' || !Object.hasOwn(assetKinds, input.kind)) throw new Error('请选择有效的资产类别')
+  const name = assetText(input.name, '资产名称', 80, true)
+  const description = assetText(input.description, '外观与设定', 2000, true)
+  if (!name && !description) throw new Error('请先填写资产名称或外观与设定')
+  return createMaterialQuote('asset_polish', '资产设定润色 · ' + assetKinds[input.kind].label, 1, [], { kind: input.kind, name, description }, license)
+}
 
 export function quoteStylePolish(license: string, input: StyleDraft): Promise<AssetPolishQuote> {
   const draft = validateStyleDraft(input, false)

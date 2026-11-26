@@ -140,7 +140,7 @@ async function save(): Promise<void> {
   </a-modal>
 </template>
 
-<style scoped>
+<style scoped lang="scss">
 .signature-canvas {
   display: block;
   width: 100%;

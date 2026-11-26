@@ -190,25 +190,106 @@ defineExpose({ openPicker })
   </a-modal>
 </template>
 
-<style scoped>
-.project-assets { display: grid; gap: var(--sp-3); padding: var(--sp-4); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-alt); }
-.project-assets h3, .project-assets p { margin: 0; }
-.project-assets p { color: var(--ink-500); font-size: 13px; overflow-wrap: anywhere; }
-.project-assets-line, .project-assets-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-3); }
-.project-assets-row { padding: var(--sp-2) 0; }
-.project-assets-row + .project-assets-row { border-top: 1px solid var(--line); }
-.project-assets-subject { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; }
-.project-assets-subject strong { overflow-wrap: anywhere; }
-.project-assets-subject img, .project-assets-subject .project-assets-placeholder { width: 48px; height: 54px; border-radius: var(--radius-sm); flex: none; }
-.project-assets-subject img, .asset-picker-option img { object-fit: contain; background: var(--surface-alt); }
-.project-assets-placeholder { display: grid; place-items: center; color: var(--ink-500); background: var(--surface); border: 1px solid var(--line); }
-.asset-picker { display: grid; gap: var(--sp-3); }
-.asset-picker-search { width: min(100%, 250px); }
-.asset-picker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 135px), 1fr)); gap: var(--sp-2); max-height: min(380px, 45vh); overflow: auto; padding: 2px; }
-.asset-picker-option { display: grid; gap: var(--sp-1); text-align: left; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: inherit; padding: var(--sp-2); cursor: pointer; }
-.asset-picker-option[aria-pressed='true'], .asset-picker-option:focus-visible { outline: 2px solid var(--signal); outline-offset: -2px; }
-.asset-picker-option img, .asset-picker-option .project-assets-placeholder { width: 100%; height: 105px; border-radius: var(--radius-sm); }
-.asset-picker-option strong { overflow-wrap: anywhere; }
-.asset-picker-version { color: var(--ink-500); font-size: 12px; }
-.asset-picker :deep(.ant-form-item) { margin-bottom: 0; }
+<style scoped lang="scss">
+.project-assets {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-alt);
+}
+.project-assets h3, .project-assets p {
+  margin: 0;
+}
+.project-assets p {
+  color: var(--ink-500);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.project-assets-line, .project-assets-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+.project-assets-row {
+  padding: var(--sp-2) 0;
+}
+.project-assets-row + .project-assets-row {
+  border-top: 1px solid var(--line);
+}
+.project-assets-subject {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+.project-assets-subject strong {
+  overflow-wrap: anywhere;
+}
+.project-assets-subject img, .project-assets-subject .project-assets-placeholder {
+  width: 48px;
+  height: 54px;
+  border-radius: var(--radius-sm);
+  flex: none;
+}
+.project-assets-subject img, .asset-picker-option img {
+  object-fit: contain;
+  background: var(--surface-alt);
+}
+.project-assets-placeholder {
+  display: grid;
+  place-items: center;
+  color: var(--ink-500);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.asset-picker {
+  display: grid;
+  gap: var(--sp-3);
+}
+.asset-picker-search {
+  width: min(100%, 250px);
+}
+.asset-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 135px), 1fr));
+  gap: var(--sp-2);
+  max-height: min(380px, 45vh);
+  overflow: auto;
+  padding: 2px;
+}
+.asset-picker-option {
+  display: grid;
+  gap: var(--sp-1);
+  text-align: left;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: inherit;
+  padding: var(--sp-2);
+  cursor: pointer;
+}
+.asset-picker-option[aria-pressed='true'], .asset-picker-option:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: -2px;
+}
+.asset-picker-option img, .asset-picker-option .project-assets-placeholder {
+  width: 100%;
+  height: 105px;
+  border-radius: var(--radius-sm);
+}
+.asset-picker-option strong {
+  overflow-wrap: anywhere;
+}
+.asset-picker-version {
+  color: var(--ink-500);
+  font-size: 12px;
+}
+.asset-picker :deep(.ant-form-item) {
+  margin-bottom: 0;
+}
 </style>

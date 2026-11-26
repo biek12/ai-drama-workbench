@@ -1,7 +1,5 @@
 import { app } from 'electron'
 import { createHash, webcrypto } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
 import { Aes256Gcm, CipherSuite, DhkemP256HkdfSha256, HkdfSha256 } from '@hpke/core'
 
 const suite = new CipherSuite({ kem: new DhkemP256HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes256Gcm() })
@@ -42,22 +40,8 @@ export class CloudError extends Error {
   }
 }
 
-function localServiceOrigin(): string {
-  try {
-    const value = readFileSync(path.join(app.getAppPath(), 'run', 'desktop-api.local'), 'utf8').trim()
-    if (!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(value)) {
-      throw new CloudError('本地工作台服务地址格式无效', 'API_UNCONFIGURED')
-    }
-    return value
-  } catch (error) {
-    if (error instanceof CloudError) throw error
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'http://127.0.0.1:8040'
-    throw new CloudError('无法读取本地工作台服务地址', 'API_UNCONFIGURED')
-  }
-}
-
 export function desktopApiBase(): URL {
-  const value = process.env.DRAMA_DESKTOP_API_URL || (app.isPackaged ? '' : localServiceOrigin())
+  const value = process.env.DRAMA_DESKTOP_API_URL?.trim() || (app.isPackaged ? '' : 'http://127.0.0.1:8040')
   let url: URL
   try {
     url = new URL(value)
@@ -129,6 +113,9 @@ export async function cloudRequest<T>(base: URL, resource: string, options: Clou
     status = inner.status
   } catch (error) {
     if (error instanceof CloudError) throw error
+    if (base.protocol === 'http:') {
+      throw new CloudError(`无法连接本地工作台服务（${base.origin}），请确认管理服务已在该地址启动`, 'NETWORK_ERROR')
+    }
     throw new CloudError('无法连接工作台云服务，请检查网络后重试', 'NETWORK_ERROR')
   }
   if (status < 200 || status >= 300) {

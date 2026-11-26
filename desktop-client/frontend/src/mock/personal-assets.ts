@@ -1,5 +1,5 @@
 import { assetBindingKey, assetSummary } from '../../../shared/personal-assets'
-import type { AssetBindingChange, AssetDetail, AssetDraft, AssetImageSlot, AssetVersion, ProjectAssetBinding } from '../../../shared/personal-assets'
+import type { AssetBindingChange, AssetDetail, AssetDraft, AssetImageSlot, AssetKind, AssetPolishQuote, AssetPolishResult, AssetVersion, ProjectAssetBinding } from '../../../shared/personal-assets'
 
 const key = 'preview-personal-assets'
 const list = (): AssetDetail[] => JSON.parse(sessionStorage.getItem(key) ?? '[]') as AssetDetail[]
@@ -8,6 +8,31 @@ const bindingsKey = key + '-bindings'
 const bindings = (): ProjectAssetBinding[] => JSON.parse(sessionStorage.getItem(bindingsKey) ?? '[]') as ProjectAssetBinding[]
 const saveBindings = (items: ProjectAssetBinding[]) => sessionStorage.setItem(bindingsKey, JSON.stringify(items))
 const sameVersion = (a: AssetVersion, b?: AssetVersion) => a.id === b?.id && a.version === b.version
+const polishDrafts = new Map<string, AssetDraft>()
+const sampleDescriptions: Record<AssetKind, string> = {
+  person: '及肩黑发自然垂落，身穿灰色羊毛大衣，右手戴一枚银戒。',
+  scene: '窄长街巷两侧是红砖墙，路面铺着湿润的灰色石板，暖色壁灯照亮入口。',
+  costume: '深灰色粗呢外套采用直筒剪裁，翻领宽阔，前襟缀有同色纽扣。',
+  face: '脸型偏圆，眉形平直，眼尾微扬，发际线自然。',
+}
+
+export function quotePreviewPolish(draft: AssetDraft): AssetPolishQuote {
+  const id = crypto.randomUUID()
+  polishDrafts.set(id, draft)
+  return { taskId: id, quoteId: id, amount: 0, expiresAt: new Date(Date.now() + 60_000).toISOString() }
+}
+
+export function polishPreviewAsset({ quoteId }: AssetPolishQuote): AssetPolishResult {
+  const draft = polishDrafts.get(quoteId)
+  if (!draft) return { state: 'failed' }
+  polishDrafts.delete(quoteId)
+  return { state: 'succeeded', description: sampleDescriptions[draft.kind] }
+}
+
+export function discardPreviewPolish({ quoteId }: AssetPolishQuote): true {
+  polishDrafts.delete(quoteId)
+  return true
+}
 
 export function previewAssets() {
   const latest = new Map<string, AssetDetail>()

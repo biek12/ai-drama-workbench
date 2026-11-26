@@ -62,10 +62,25 @@ onMounted(loadVersion)
   </a-card>
 </template>
 
-<style scoped>
-.product { display: flex; gap: var(--sp-4); align-items: center; }
-.product > .anticon { font-size: 30px; color: var(--signal); }
-.product h2 { margin: 0; font-size: 20px; }
-.product span { color: var(--ink-500); }
-.release-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
+<style scoped lang="scss">
+.product {
+  display: flex;
+  gap: var(--sp-4);
+  align-items: center;
+}
+.product > .anticon {
+  font-size: 30px;
+  color: var(--signal);
+}
+.product h2 {
+  margin: 0;
+  font-size: 20px;
+}
+.product span {
+  color: var(--ink-500);
+}
+.release-notes {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 </style>

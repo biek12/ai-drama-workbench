@@ -10,6 +10,7 @@ import { storyboardOriginal } from '../../shared/storyboard-workflow'
 import { getPreferences, isAbsoluteDirectoryInput, savePreferences, selectableDirectory } from './settings-store'
 import { getLibrary, getLibraryDrama, saveLibraryTitle, syncLibrary } from './drama-library-store'
 import { licensing } from './license-session'
+import { scriptSubtitleExtensions } from './storyboard-script'
 
 const videoExtensions = ['mp4', 'mov', 'mkv', 'avi', 'm4v', 'webm', 'wmv', 'flv', 'ts']
 const isVideo = (name: string) => videoExtensions.includes(path.extname(name).slice(1).toLowerCase())
@@ -124,11 +125,13 @@ async function copyRemakeEpisodes(license: string, episodes: ImportEpisode[], di
       const file = path.join(staging, item.name)
       await copyFile(item.source, file, constants.COPYFILE_EXCL)
       if ((await lstat(file)).size !== item.bytes || !await unchanged()) throw new Error('原片复制期间发生变化：' + item.name)
-      const subtitle = path.parse(item.name).name + '.srt'
-      const sourceSubtitle = path.join(path.dirname(item.source), subtitle)
-      if (!copiedNames.has(subtitle.toLowerCase()) && (await lstat(sourceSubtitle).catch(() => undefined))?.isFile()) {
-        await copyFile(sourceSubtitle, path.join(staging, subtitle), constants.COPYFILE_EXCL)
-        copiedNames.add(subtitle.toLowerCase())
+      for (const extension of scriptSubtitleExtensions) {
+        const subtitle = path.parse(item.name).name + extension
+        const sourceSubtitle = path.join(path.dirname(item.source), subtitle)
+        if (!copiedNames.has(subtitle.toLowerCase()) && (await lstat(sourceSubtitle).catch(() => undefined))?.isFile()) {
+          await copyFile(sourceSubtitle, path.join(staging, subtitle), constants.COPYFILE_EXCL)
+          copiedNames.add(subtitle.toLowerCase())
+        }
       }
     }
     if (remakeLicense() !== license) throw new Error('激活账号已切换，请重新导入')

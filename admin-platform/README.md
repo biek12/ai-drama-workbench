@@ -4,6 +4,10 @@
 
 ## Windows 本地运行
 
+平时与桌面客户端联调时，使用[远端 PostgreSQL 和 Redis 的本机启动入口](#使用远端-postgresql-和-redis-在本机运行)。该入口在本机监听 `127.0.0.1:8040`，读取项目原有卡密、设备绑定和授权会话。
+
+### 隔离的 SQLite 实例
+
 需要 Go 1.26 或以上，以及 Node.js 22 或 24。处理云端去字幕、语音识别等媒体作业时，后端的 PATH 还需包含 FFmpeg 套件中的 `ffprobe`，用于在派单前验证私有素材的时长。以下命令在 `admin-platform` 目录执行。
 
 在第一个 PowerShell 窗口启动后端。首次生成的密钥需妥善保存，后续启动继续使用同一个值。
@@ -171,6 +175,8 @@ $env:GINADMIN_ORIGIN = 'http://127.0.0.1:8040'
 ```powershell
 .\Start-RemoteLocal.ps1
 ```
+
+后端源码有更新时，先在 `server` 目录运行 `go build -o ginadmin.exe .`，再回到 `admin-platform` 执行脚本。脚本会显示所用的 PostgreSQL 数据库、schema 和 Redis 库号。桌面客户端在 `desktop-client` 目录运行 `npm run dev`，默认连接同一个 `8040` 端口。
 
 此启动脚本默认启用本地文件存储。需要使用 OSS 时，可传入 `-AssetStorage oss` 或设置 `GINADMIN_ASSET_STORAGE=oss`。
 

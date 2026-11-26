@@ -83,6 +83,7 @@ export interface PipelineBoard {
 }
 export interface PipelineOutput {
   adaptation?: string
+  adaptationSource?: { scriptHash: string; edited: boolean; changes: string[] }
   boards: PipelineBoard[]
   assets: PipelineAsset[]
   videoOptions?: PipelineVideoOptions
@@ -101,6 +102,9 @@ export const qualityLabels = ['角色一致', '服装统一', '手部正常', '�
 export interface WorkflowShot extends StoryboardShot {
   id: string
   analysisPrompt?: string
+  location?: string
+  startsScene?: boolean
+  viewsMatchFrames?: boolean
   genreHint?: PipelineGenre
   scale?: string
   angle?: string
@@ -115,6 +119,16 @@ export interface WorkflowShot extends StoryboardShot {
   generatedGrid?: StoryboardStill[]
   quality?: { technical: boolean; screened?: boolean; message: string; checks: Partial<Record<typeof qualityLabels[number], boolean>>; consistency?: number }
 }
+
+export type DialogueKind = 'sidecar' | 'embedded' | 'ocr' | 'local_speech' | 'cloud_speech'
+export interface TimedDialogue { startMs: number; endMs: number; text: string; kind?: DialogueKind }
+export interface ReverseScript {
+  sourceHash?: string
+  dialogueSource: { kind: DialogueKind | 'mixed' | 'unavailable'; label: string; speechDevice?: 'cuda' | 'cpu' }
+  scenes: { id: string; location: string; shotIds: string[] }[]
+  cues: (TimedDialogue & { shotIds: string[]; primaryShotId: string })[]
+}
+
 export interface StoryboardWorkflow extends OutputEpisodeSelection {
   id: string
   revision: number
@@ -131,6 +145,7 @@ export interface StoryboardWorkflow extends OutputEpisodeSelection {
   shots: WorkflowShot[]
   characters: StoryboardCharacter[]
   script: string
+  reverseScript?: ReverseScript
   preview?: string
   pipeline?: PipelineOutput
   error?: string
@@ -138,7 +153,7 @@ export interface StoryboardWorkflow extends OutputEpisodeSelection {
 export interface StoryboardWorkflowOperations {
   'controller/materials/listWorkflows': [{ dramaId: string }, WorkflowSummary[]]
   'controller/materials/readWorkflow': [OutputEpisodeSelection, StoryboardWorkflow | null]
-  'controller/materials/startWorkflow': [OutputEpisodeSelection & { style: StoryboardStyle; budget: number; through?: WorkflowLimit; restart?: boolean }, StoryboardWorkflow]
+  'controller/materials/startWorkflow': [OutputEpisodeSelection & { style: StoryboardStyle; budget: number; through?: WorkflowLimit; restart?: boolean; transcribe?: boolean }, StoryboardWorkflow]
   'controller/materials/controlWorkflow': [OutputEpisodeSelection & { action: 'pause' | 'resume' | 'retry'; through?: WorkflowLimit }, StoryboardWorkflow]
   'controller/materials/readPipelineProject': [{ dramaId: string }, PipelineProject]
   'controller/materials/listPipelineTitles': [undefined, Record<string, string>]

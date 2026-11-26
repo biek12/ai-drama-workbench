@@ -1,13 +1,18 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { createReadStream, existsSync } from 'node:fs'
 import { lstat } from 'node:fs/promises'
+import path from 'node:path'
 import { promisify } from 'node:util'
+import { scriptRuntimeDirectory } from './script-runtime'
 
 const run = promisify(execFile)
 
 export async function mediaTool(name: 'ffmpeg' | 'ffprobe', args: string[], timeout = 30_000, options?: { cwd?: string; signal?: AbortSignal }) {
-  const executable = (name === 'ffmpeg' ? process.env.DRAMA_FFMPEG_PATH : process.env.DRAMA_FFPROBE_PATH) || name
+  const runtime = scriptRuntimeDirectory()
+  const bundled = runtime && path.join(runtime, 'media', name + '.exe')
+  const configured = name === 'ffmpeg' ? process.env.DRAMA_FFMPEG_PATH : process.env.DRAMA_FFPROBE_PATH
+  const executable = configured?.trim() || (bundled && existsSync(bundled) ? bundled : name)
   try {
     return await run(executable, args, { ...options, windowsHide: true, timeout, maxBuffer: 8 * 1024 * 1024, encoding: 'buffer' })
   } catch (cause) {
@@ -55,6 +60,11 @@ export async function fileDigest(file: string, signal?: AbortSignal) {
     throw new Error('处理期间文件已变化，请重新扫描')
   }
   return { bytes: after.size, sha256: hash.digest('hex'), mtimeMs: after.mtimeMs, ino: after.ino }
+}
+
+export async function extractSpeechTrack(file: string, destination: string, signal?: AbortSignal) {
+  await mediaTool('ffmpeg', ['-v', 'error', '-xerror', '-nostdin', '-i', file, '-map', '0:a:0', '-ac', '1', '-ar', '16000',
+    '-c:a', 'libmp3lame', '-b:a', '48k', destination], 300_000, { signal })
 }
 
 export async function decodeVideo(file: string, complete = false, signal?: AbortSignal) {

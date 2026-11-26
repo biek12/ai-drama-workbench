@@ -175,17 +175,66 @@ async function confirmImport() {
   </a-modal>
 </template>
 
-<style scoped>
-.import-sources { display: grid; gap: var(--sp-2); }
-.import-sources :deep(.ant-btn) { display: flex; align-items: center; gap: var(--sp-2); height: auto; min-height: 66px; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-sm); text-align: start; }
-.import-sources :deep(.ant-btn > .anticon), .import-summary-icon { color: var(--signal); font-size: 18px; }
-.import-sources strong, small { display: block; }
-small { color: var(--ink-500); font-size: 12px; line-height: 1.55; }
-.import-error { margin-block-end: var(--sp-3); }
-.import-summary { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); margin-block-end: var(--sp-3); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-alt); }
-.import-summary-body { flex: 1; min-width: 0; }
-.import-summary-body small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.import-form :deep(.ant-form-item) { margin-block-end: var(--sp-3); }
-.import-ai { display: grid; justify-items: start; gap: var(--sp-2); }
-.import-choices { display: grid; gap: var(--sp-2); overflow-wrap: anywhere; }
+<style scoped lang="scss">
+.import-sources {
+  display: grid;
+  gap: var(--sp-2);
+}
+.import-sources :deep(.ant-btn) {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: auto;
+  min-height: 66px;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-sm);
+  text-align: start;
+}
+.import-sources :deep(.ant-btn > .anticon), .import-summary-icon {
+  color: var(--signal);
+  font-size: 18px;
+}
+.import-sources strong, small {
+  display: block;
+}
+small {
+  color: var(--ink-500);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.import-error {
+  margin-block-end: var(--sp-3);
+}
+.import-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  margin-block-end: var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+}
+.import-summary-body {
+  flex: 1;
+  min-width: 0;
+}
+.import-summary-body small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.import-form :deep(.ant-form-item) {
+  margin-block-end: var(--sp-3);
+}
+.import-ai {
+  display: grid;
+  justify-items: start;
+  gap: var(--sp-2);
+}
+.import-choices {
+  display: grid;
+  gap: var(--sp-2);
+  overflow-wrap: anywhere;
+}
 </style>

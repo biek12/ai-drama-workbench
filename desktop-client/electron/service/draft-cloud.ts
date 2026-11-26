@@ -9,7 +9,7 @@ import type { DraftCloudCapability, DraftCloudQuote, DraftCloudSelection } from 
 import { grantUrl } from './material-cloud'
 import { cloudId, productionRequest } from './production-cloud'
 import type { CloudTask } from './production-cloud'
-import { decodeVideo, fileDigest, mediaTool, probeVideo } from './production-media'
+import { decodeVideo, extractSpeechTrack, fileDigest, probeVideo } from './production-media'
 import type { SourceVideo } from './transcode'
 
 type JobQuote = {
@@ -64,8 +64,7 @@ export async function prepareDraftAssets(licenseId: string, task: CloudTask, ind
     const temp = await mkdtemp(path.join(os.tmpdir(), 'workbench-draft-audio-'))
     try {
       const audio = path.join(temp, 'speech.mp3')
-      await mediaTool('ffmpeg', ['-v', 'error', '-xerror', '-nostdin', '-i', source.file, '-map', '0:a:0', '-ac', '1', '-ar', '16000',
-        '-c:a', 'libmp3lame', '-b:a', '48k', audio], 300_000, { signal })
+      await extractSpeechTrack(source.file, audio, signal)
       add('speech_to_text', await upload(licenseId, task.task_id, audio, await fileDigest(audio, signal), 'source_audio', 'audio/mpeg', signal))
     } finally {
       await rm(temp, { recursive: true, force: true }).catch(() => undefined)

@@ -1,0 +1,152 @@
+/* 本组件局部样式。:deep 只覆盖组件内部的 Ant Design Vue 控件，不改全局主题。 */
+
+.canvas-studio {
+  --canvas-serif: 'Songti SC', 'Noto Serif CJK SC', SimSun, Georgia, serif;
+  container-type: inline-size;
+}
+.studio-heading, .projects-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+}
+.studio-heading {
+  margin: var(--sp-3) 0 var(--sp-6);
+}
+.studio-heading h1, .projects-heading h2 {
+  margin: 0;
+  font-family: var(--canvas-serif);
+  font-weight: 700;
+  color: var(--ink-900);
+}
+.studio-heading h1 {
+  font-size: clamp(28px, 4cqi, 39px);
+  line-height: 1.2;
+}
+.studio-heading p {
+  margin: var(--sp-3) 0 0;
+  color: var(--ink-500);
+  line-height: 1.7;
+}
+.template-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 134px), 1fr));
+  gap: var(--sp-3);
+}
+.template-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  min-height: 168px;
+  padding: var(--sp-4) var(--sp-3) var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: radial-gradient(ellipse at 14% 0%, color-mix(in srgb, var(--template-accent) 22%, transparent), transparent 72%), var(--surface);
+  color: var(--ink-900);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.template-card:hover, .template-card:focus-visible {
+  border-color: color-mix(in srgb, var(--template-accent) 68%, var(--ink-900));
+  box-shadow: var(--card-shadow);
+}
+.template-glyph {
+  margin-bottom: var(--sp-2);
+  font: 700 41px/1 var(--canvas-serif);
+  color: color-mix(in srgb, var(--template-accent) 62%, var(--ink-900));
+}
+.template-card strong {
+  font-size: 14px;
+}
+.template-description {
+  margin: var(--sp-1) 0 var(--sp-2);
+  color: var(--ink-500);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.template-action {
+  margin-top: auto;
+  color: var(--ink-700);
+  font-size: 12px;
+}
+.template-action :deep(svg) {
+  margin-left: 2px;
+}
+.canvas-projects {
+  margin-top: var(--sp-10);
+}
+.projects-heading {
+  margin-bottom: var(--sp-4);
+}
+.projects-heading h2 {
+  font-size: 26px;
+}
+.projects-alert {
+  margin-bottom: var(--sp-3);
+}
+.projects-empty {
+  display: grid;
+  min-height: 226px;
+  padding: var(--sp-6) var(--sp-3);
+  place-content: center;
+  justify-items: center;
+  text-align: center;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-lg);
+  color: var(--ink-500);
+}
+.projects-empty h3 {
+  margin: var(--sp-2) 0 0;
+  font-size: 17px;
+  color: var(--ink-800);
+}
+.projects-empty p {
+  margin: var(--sp-1) 0 var(--sp-4);
+}
+.empty-icon {
+  font-size: 24px;
+  color: var(--ink-400);
+}
+.project-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: var(--sp-3);
+}
+.project-card {
+  padding: var(--sp-3);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+.project-link {
+  display: grid;
+  gap: var(--sp-1);
+  color: var(--ink-500);
+  font-size: 12px;
+}
+.project-link strong {
+  color: var(--ink-900);
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.project-link:hover strong {
+  color: var(--signal);
+}
+.project-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: var(--sp-3);
+}
+.create-form {
+  margin-top: var(--sp-5);
+}
+@media (prefers-reduced-motion: reduce) {
+  .template-card {
+    transition: none;
+  }
+}

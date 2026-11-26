@@ -48,6 +48,21 @@ try {
         [Environment]::SetEnvironmentVariable($entry.Key, [string]$value, 'Process')
     }
 
+    $postgresUri = $null
+    if (![Uri]::TryCreate($env:GINADMIN_POSTGRES_DSN, [UriKind]::Absolute, [ref]$postgresUri) -or
+        $postgresUri.Scheme -notin @('postgres', 'postgresql') -or
+        !$postgresUri.Host -or $postgresUri.AbsolutePath.Trim('/') -eq '') {
+        throw '远端配置缺少有效的 PostgreSQL 数据库地址，请检查 remote-runtime.local。'
+    }
+    $schemaMatch = [regex]::Match($postgresUri.Query, '(?:^\?|&)search_path=([^&]+)')
+    $schema = [Uri]::UnescapeDataString($schemaMatch.Groups[1].Value)
+    if ([string]::IsNullOrWhiteSpace($schema) -or [string]::IsNullOrWhiteSpace($env:GINADMIN_REDIS_ADDR) -or
+        [string]::IsNullOrWhiteSpace($env:GINADMIN_REDIS_DB)) {
+        throw '远端配置缺少 PostgreSQL schema 或 Redis 地址及库号，请检查 remote-runtime.local。'
+    }
+
+    $database = [Uri]::UnescapeDataString($postgresUri.AbsolutePath.Trim('/'))
+    Write-Host "启动本机服务 127.0.0.1:$Port · PostgreSQL $database / $schema · Redis DB $env:GINADMIN_REDIS_DB"
     & $binary start -c $configs -s $frontend
     if ($LASTEXITCODE -ne 0) {
         throw "管理端退出，状态码 $LASTEXITCODE"

@@ -12,10 +12,11 @@
     "package.json",
     "node_modules/**/*"
   ],
-  "extraResources": {
-    "from": "build/extraResources/",
-    "to": "extraResources"
-  },
+  "beforePack": "./cmd/prepare-script-runtime.mjs",
+  "extraResources": [
+    { "from": "build/extraResources/", "to": "extraResources" },
+    { "from": "build/script-runtime/${arch}", "to": "extraResources/script-runtime" }
+  ],
   "nsis": {
     "oneClick": false,
     "allowElevation": true,

@@ -180,7 +180,7 @@ func (s *Service) quoteCapability(tx *gorm.DB, p principal, taskID string, input
 	}
 	if task.Kind == "materials" && input.Capability != "title" && input.Capability != "synopsis" && input.Capability != assetPolish &&
 		input.Capability != "poster" && input.Capability != "storyboard" && input.Capability != "image_effects" &&
-		input.Capability != "image_generation" && input.Capability != "video_generation" {
+		input.Capability != "image_generation" && input.Capability != "video_generation" && input.Capability != "speech_to_text" {
 		return quote, bad("该材料任务不支持此 AI 用途")
 	}
 	if task.Kind == "draft" {

@@ -193,8 +193,18 @@ onBeforeRouteLeave(() => {
   </div>
 </template>
 
-<style scoped>
-.subject-field { display: flex; max-width: 520px; }
-.subject-input { flex: 1 1 auto; width: 0; }
-.seal-preview { display: block; width: min(100%, 360px); margin: var(--sp-4) auto; }
+<style scoped lang="scss">
+.subject-field {
+  display: flex;
+  max-width: 520px;
+}
+.subject-input {
+  flex: 1 1 auto;
+  width: 0;
+}
+.seal-preview {
+  display: block;
+  width: min(100%, 360px);
+  margin: var(--sp-4) auto;
+}
 </style>

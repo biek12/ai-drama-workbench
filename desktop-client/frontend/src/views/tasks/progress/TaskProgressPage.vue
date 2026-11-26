@@ -48,7 +48,7 @@ const resolved = computed(() => props.task.kind === 'transcode')
   </div>
 </template>
 
-<style scoped>
+<style scoped lang="scss">
 .detail-progress strong {
   font-size: 20px;
 }

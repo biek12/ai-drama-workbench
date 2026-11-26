@@ -6,7 +6,7 @@
 
 ## 本地启动
 
-在本目录执行。使用 Node.js 20.19+、22.13+ 或 24+ 及 npm。
+先按[管理端本地运行说明](../admin-platform/README.md#使用远端-postgresql-和-redis-在本机运行)在另一个 PowerShell 窗口启动项目原有的管理服务。然后在本目录执行。使用 Node.js 20.19+、22.13+ 或 24+ 及 npm。
 
 ```powershell
 npm ci
@@ -35,15 +35,17 @@ npm start
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `DRAMA_DESKTOP_API_URL` | 桌面服务的 HTTPS 基地址，客户端追加 `/api/v1/desktop`。开发运行默认使用 `http://127.0.0.1:8040`。 |
+| `DRAMA_DESKTOP_API_URL` | 桌面服务基地址，客户端追加 `/api/v1/desktop`。`npm run dev` 和 `npm start` 默认连接 `http://127.0.0.1:8040`。安装包要求显式配置 HTTPS 地址。 |
 | `DRAMA_DESKTOP_HPKE_PUBLIC_KEY` | 可选的服务端 HPKE 公钥固定值，使用 `GET /api/v1/secure-key` 返回的 `key`，发布时与目标后端配套配置。 |
 | `DRAMA_AI_RECHARGE_URL` | 自有 HTTPS 充值页面，由系统浏览器打开。 |
 
 ### 激活与额度联调
 
+如果启动管理端时显式指定了 `-Port`，请在启动客户端的 PowerShell 窗口用 `DRAMA_DESKTOP_API_URL` 指定同一端口。例如管理端使用 `-Port 8042` 时，先执行 `$env:DRAMA_DESKTOP_API_URL = 'http://127.0.0.1:8042'`，再运行 `npm run dev`。
+
 先启动管理服务，在「授权套餐」发布一版套餐，再创建卡密批次并下载 CSV。在 Electron 的「激活工作台」输入一张卡密。首次成功激活时绑定本机，首页、「授权与额度」和「AI 设置」读取同一份卡密余额。「授权与设备」可验证授权、切换卡密和提交解绑申请。「额度与账单」可查看去字幕时长、AI 点数及流水详情。
 
-刷新凭证和设备私钥通过 Electron 的系统凭证加密功能保存。重启后桌面端会尝试恢复授权。生产构建需为启动环境配置 `DRAMA_DESKTOP_API_URL` 的 HTTPS 地址。
+刷新凭证和设备私钥通过 Electron 的系统凭证加密功能保存。重启后桌面端会尝试恢复授权。已有设备可在激活页选择「恢复已有授权」。
 
 Windows 使用 [SMBIOS 主板信息](https://learn.microsoft.com/zh-cn/windows/win32/cimwin32prov/win32-baseboard) 和本机加密保存的随机盐生成设备码。主板序列号缺失时使用系统硬件 UUID 或主板型号，硬件信息全不可用时显示设备公钥标识。设备码随本地配置保留，清除本地凭证或更换主板可能生成新码。服务端接收设备码、来源及主板型号摘要，设备绑定继续使用签名证明。
 
@@ -78,7 +80,7 @@ Windows 使用 [SMBIOS 主板信息](https://learn.microsoft.com/zh-cn/windows/w
 | 激活工作台 | `/activation` | [激活](frontend/src/views/activation/README.md) |
 | 首页 | `/` | [首页](frontend/src/views/home/README.md) |
 | 剧本逆向工厂 | `/script-factory` | 剧目导入与素材列表 |
-| 逆向流水线 | `/script-factory/:dramaId` | 分集分析、剧本改编、分镜与成片 |
+| 逆向流水线 | `/script-factory/:dramaId` | [剧本反推、逐场改编与本地识别配置](../delivery/docs/24-剧本反推与逐场改编.md) |
 | 分镜画布创作台 | `/storyboards` | 新建和管理画布项目 |
 | 画布编辑 | `/storyboards/:canvasId` | 编辑镜头、台词、字幕和时间轴 |
 | 任务中心 | `/tasks` | [任务列表](frontend/src/views/tasks/list/README.md) |

@@ -1,0 +1,389 @@
+/* 剧本工厂详情页局部样式。:deep 只覆盖本页内的 Ant Design Vue 按钮、标签、复选框、数字输入、标签页和警告。 */
+
+.pipeline-page {
+  display: grid;
+  gap: var(--sp-4);
+  min-width: 0;
+  container-type: inline-size;
+}
+.pipeline-loading {
+  padding: var(--sp-6);
+}
+.pipeline-header {
+  --header-height: 68px;
+  --compact-height: 52px;
+  position: sticky;
+  top: calc(-1 * var(--page-content-top-padding, 0px));
+  z-index: 3;
+  display: grid;
+  grid-template: 'back heading actions' / auto minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--sp-3);
+  min-height: var(--header-height);
+  margin-block: var(--sp-2) var(--sp-1);
+}
+.pipeline-header--compact {
+  top: calc(var(--sp-2) - var(--page-content-top-padding, 0px));
+  align-items: center;
+  min-height: var(--compact-height);
+  margin-block-end: calc(var(--sp-1) + var(--header-height) - var(--compact-height));
+  padding: 0 var(--sp-3);
+  border-radius: var(--radius-lg);
+}
+.pipeline-header--compact::before, .pipeline-header--compact::after {
+  position: absolute;
+  pointer-events: none;
+  content: '';
+}
+.pipeline-header--compact::before {
+  z-index: -2;
+  inset: calc(-1 * var(--sp-2)) calc(-1 * var(--sp-3));
+  backdrop-filter: blur(20px) saturate(135%);
+  mask-image: linear-gradient(#000 calc(100% - var(--sp-2)), transparent), linear-gradient(90deg, transparent, #000 var(--sp-3), #000 calc(100% - var(--sp-3)), transparent);
+  mask-composite: intersect;
+}
+.pipeline-header--compact::after {
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(110deg, color-mix(in srgb, var(--surface) 72%, transparent), color-mix(in srgb, var(--surface-alt) 58%, transparent));
+  box-shadow: 0 6px 24px color-mix(in srgb, var(--ink-900) 9%, transparent);
+}
+.pipeline-header.pipeline-header--compact :deep(.ant-btn) {
+  border-radius: var(--radius-md);
+  transition-property: background-color, border-color, box-shadow, color;
+}
+.pipeline-header.pipeline-header--compact :deep(.ant-btn-default), .pipeline-header.pipeline-header--compact :deep(.ant-btn-primary:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--surface-alt) 75%, transparent);
+  box-shadow: none;
+}
+.pipeline-header--compact :deep(.ant-btn-default:not(:disabled):hover) {
+  background: var(--surface-alt);
+}
+.pipeline-back {
+  grid-area: back;
+  margin-block-end: 2px;
+  padding-inline: 9px;
+}
+.pipeline-header--compact .pipeline-back {
+  margin-block-end: 0;
+}
+.pipeline-heading {
+  grid-area: heading;
+  min-width: 0;
+}
+.pipeline-kicker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--ink-500);
+  font: 600 10px/1.5 monospace;
+  letter-spacing: .14em;
+}
+.pipeline-kicker :deep(.ant-tag) {
+  margin: 0;
+  font: 11px/18px var(--font-sans, sans-serif);
+  letter-spacing: normal;
+}
+.pipeline-genre {
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--ink-900);
+  background: var(--surface-alt);
+  cursor: pointer;
+  font: 11px/18px var(--font-sans, sans-serif);
+  letter-spacing: normal;
+}
+.pipeline-genre:hover, .pipeline-genre:focus-visible {
+  border-color: var(--signal);
+}
+.pipeline-heading h1 {
+  margin: 3px 0 0;
+  font-size: clamp(23px, 3vw, 32px);
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.pipeline-header--compact h1 {
+  margin: 0;
+  overflow: hidden;
+  font-size: 19px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pipeline-actions {
+  grid-area: actions;
+  justify-self: end;
+}
+.pipeline-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.pipeline-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 150px;
+  padding: 13px 15px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--card-shadow);
+}
+.pipeline-card-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--ink-500);
+  font: 10px/1.4 monospace;
+}
+.pipeline-card-meta b {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--surface-alt);
+  color: var(--ink-500);
+  font-family: inherit;
+}
+.pipeline-card-meta [data-status='done'] {
+  color: var(--monitor);
+}
+.pipeline-card-meta [data-status='running'] {
+  color: var(--signal);
+}
+.pipeline-card-meta [data-status='pending'] {
+  color: var(--warn, var(--ink-500));
+}
+.pipeline-card-meta [data-status='failed'] {
+  color: var(--danger);
+}
+.pipeline-card h2 {
+  margin: 7px 0 3px;
+  font-size: 16px;
+  font-weight: 650;
+}
+.pipeline-card p, .pipeline-muted, .pipeline-row small {
+  margin: 0;
+  color: var(--ink-500);
+  font-size: 12px;
+}
+.pipeline-style-button {
+  max-width: 100%;
+  align-self: flex-start;
+  padding-inline: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pipeline-prompt {
+  margin-block: var(--sp-2);
+}
+.pipeline-prompt summary {
+  cursor: pointer;
+  color: var(--signal);
+}
+.pipeline-prompt pre {
+  margin-block: var(--sp-2);
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+.pipeline-card-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 12px;
+}
+.pipeline-render-options {
+  display: grid;
+  row-gap: var(--sp-3);
+  margin-top: 10px;
+}
+.pipeline-inline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pipeline-duration {
+  --stepper-size: 26px;
+}
+.pipeline-duration :deep(.ant-btn), .pipeline-duration :deep(.ant-input-number) {
+  block-size: var(--stepper-size);
+}
+.pipeline-duration :deep(.ant-btn) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--stepper-size);
+  padding: 0;
+}
+.pipeline-duration :deep(.ant-input-number) {
+  inline-size: 30px;
+}
+.pipeline-duration :deep(.ant-input-number-input) {
+  block-size: calc(var(--stepper-size) - 2px);
+  padding: 0;
+  text-align: center;
+}
+.pipeline-inline :deep(.ant-checkbox-wrapper) {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pipeline-output {
+  scroll-margin-top: 74px;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-width: 0;
+  min-height: 600px;
+  padding: 16px 20px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.pipeline-output > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pipeline-output > header h2 {
+  font-size: 20px;
+  margin: 1px 0 0;
+}
+.pipeline-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.pipeline-totals :deep(.ant-tag) {
+  margin: 0;
+  border-radius: 999px;
+}
+.pipeline-output :deep(.ant-tabs-nav) {
+  margin-bottom: 0;
+}
+.pipeline-output :deep(.ant-tabs-content-holder) {
+  display: flex;
+}
+.pipeline-output :deep(.ant-tabs-tabpane-active:has(> .ant-empty:only-child)) {
+  display: grid;
+  align-items: center;
+}
+.pipeline-output :deep(.ant-empty) {
+  padding-block: var(--sp-3);
+}
+.pipeline-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 62px;
+  padding-block: 9px;
+  border-bottom: 1px solid var(--line);
+}
+.pipeline-row:last-child {
+  border-bottom: 0;
+}
+.pipeline-row :deep(.ant-tag) {
+  margin: 0;
+  border-radius: 999px;
+}
+.pipeline-row strong, .pipeline-row small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.pipeline-log-row {
+  padding: var(--sp-3) 0;
+  border-bottom: 1px solid var(--line);
+}
+.pipeline-log-row p {
+  margin: 4px 0;
+}
+.pipeline-log-row small {
+  color: var(--ink-500);
+}
+.pipeline-log-row :deep(.ant-space), .pipeline-log-row :deep(.ant-alert) {
+  margin-top: 7px;
+}
+.dialog-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.dialog-alert {
+  margin-top: var(--sp-3);
+}
+.dialog-select {
+  width: 100%;
+}
+.pipeline-script {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 58vh;
+  overflow: auto;
+  color: var(--ink-900);
+}
+.pipeline-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+.pipeline-gallery article {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+.pipeline-gallery p, .pipeline-gallery small {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pipeline-thumb {
+  cursor: zoom-in;
+  border: 0;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface-alt);
+}
+.pipeline-thumb img {
+  display: block;
+  width: 100%;
+  height: 150px;
+  object-fit: contain;
+}
+.pipeline-player {
+  display: block;
+  width: 100%;
+  max-height: 66vh;
+  object-fit: contain;
+  margin: 0 auto;
+}
+@container (max-width: 740px) {
+  .pipeline-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pipeline-header {
+    --header-height: 106px;
+    --compact-height: 84px;
+    grid-template: 'back heading' 'actions actions' / auto minmax(0, 1fr);
+    row-gap: var(--sp-1);
+  }
+}
+@container (max-width: 480px) {
+  .pipeline-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

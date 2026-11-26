@@ -2,6 +2,7 @@ import { lstat, open, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { nativeImage } from 'electron'
 import { mediaTool } from './production-media'
+import { parseScriptSubtitles, scriptSubtitleExtensions } from './storyboard-script'
 
 export async function readMaterialFile(file: string, limit: number): Promise<Buffer> {
   const stat = await lstat(file)
@@ -15,6 +16,40 @@ export async function readMaterialFile(file: string, limit: number): Promise<Buf
   } finally {
     await handle.close()
   }
+}
+
+const scriptSubtitleLimit = 2_000_000
+
+export async function readEpisodeDialogue(file: string, durationMs: number) {
+  const usable = (bytes?: Buffer) => bytes && bytes.length <= scriptSubtitleLimit
+    ? parseScriptSubtitles(bytes).filter(({ startMs }) => startMs < durationMs) : []
+  const parsed = path.parse(file)
+  for (const extension of scriptSubtitleExtensions) {
+    const sidecar = path.join(parsed.dir, parsed.name + extension)
+    const bytes = await readMaterialFile(sidecar, scriptSubtitleLimit).catch(() => undefined)
+    if (!bytes) continue
+    const srt = extension === '.srt' ? bytes : (await mediaTool('ffmpeg', [
+      '-nostdin', '-v', 'error', '-i', sidecar, '-map', '0:s:0', '-c:s', 'srt', '-f', 'srt', '-',
+    ]).catch(() => undefined))?.stdout
+    const cues = usable(srt)
+    if (cues.length) return { cues, source: { kind: 'sidecar' as const, label: path.basename(sidecar) }, audio: false }
+  }
+  const { stdout } = await mediaTool('ffprobe', ['-v', 'error', '-show_entries',
+    'stream=index,codec_type,codec_name:stream_tags=language', '-of', 'json', file])
+  const { streams = [] } = JSON.parse(stdout.toString()) as {
+    streams?: { index: number; codec_type: string; codec_name: string; tags?: { language?: string } }[]
+  }
+  const textCodecs = new Set(['subrip', 'mov_text', 'ass', 'ssa', 'webvtt', 'text'])
+  const chinese = (language?: string) => /^(?:zh|chi|zho|cmn)/i.test(language ?? '')
+  const tracks = streams.filter(({ codec_type, codec_name }) => codec_type === 'subtitle' && textCodecs.has(codec_name))
+    .sort((a, b) => Number(chinese(b.tags?.language)) - Number(chinese(a.tags?.language)))
+  for (const track of tracks) {
+    const result = await mediaTool('ffmpeg', ['-nostdin', '-v', 'error', '-i', file,
+      '-map', '0:' + track.index, '-c:s', 'srt', '-f', 'srt', '-']).catch(() => undefined)
+    const cues = usable(result?.stdout)
+    if (cues.length) return { cues, source: { kind: 'embedded' as const, label: '内嵌字幕轨 ' + track.index }, audio: false }
+  }
+  return { cues: [], audio: streams.some(({ codec_type }) => codec_type === 'audio') }
 }
 
 export async function findSynopsis(directory: string, originalTitle: string): Promise<{ text: string; source: string } | null> {

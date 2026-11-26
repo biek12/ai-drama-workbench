@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { AimOutlined, FolderOpenOutlined, PictureOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { AimOutlined, FolderOpenOutlined, PictureOutlined, PlusOutlined, ReloadOutlined, StarOutlined } from '@ant-design/icons-vue'
 import { App, Drawer as ADrawer, Image as AImage } from 'ant-design-vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { assetBindingKey, assetKinds, assetSummary } from '../../../../shared/personal-assets'
-import type { AssetAngle, AssetDetail, AssetDraft, AssetGeneration, AssetGenerationMode, AssetImageSlot, AssetKind, AssetOperations, AssetVersion, PersonalAsset, ProjectAssetBinding } from '../../../../shared/personal-assets'
+import type { AssetAngle, AssetDetail, AssetDraft, AssetGeneration, AssetGenerationMode, AssetImageSlot, AssetKind, AssetOperations, AssetPolishQuote, AssetVersion, PersonalAsset, ProjectAssetBinding } from '../../../../shared/personal-assets'
 import PageHeading from '../../components/PageHeading.vue'
 import RouteButton from '../../components/RouteButton.vue'
 import { assetRequest } from '../../api/personal-assets'
@@ -41,6 +41,10 @@ let pendingImport: { asset: AssetVersion; angle: AssetImageSlot | 'sheet' } | un
 const editing = ref<AssetDetail>()
 const editOpen = ref(false)
 const draft = reactive<AssetDraft>({ kind: 'person', name: '', description: '' })
+const polishQuote = ref<{ quote: AssetPolishQuote; source: AssetDraft; submitted: boolean }>()
+const polishOpen = ref(false)
+const polishing = ref(false)
+let editorVersion = 0
 const bindOpen = ref(false)
 const bindTarget = reactive({ dramaId: '', roleName: '' })
 const composeOpen = ref(false)
@@ -156,6 +160,73 @@ function editAsset() {
   const { kind, name, description } = selected.value
   Object.assign(draft, { kind, name, description })
   editOpen.value = true
+}
+
+function sameDraft(source: AssetDraft) {
+  return source.kind === draft.kind && source.name === draft.name && source.description === draft.description
+}
+
+function clearPolishQuote() {
+  const pending = polishQuote.value
+  polishOpen.value = false
+  polishQuote.value = undefined
+  if (pending && !pending.submitted) void assetRequest('controller/assets/discardPolish', pending.quote).catch(() => undefined)
+}
+
+async function preparePolish() {
+  if (busy.value || polishing.value || !editOpen.value || !(draft.name.trim() || draft.description.trim())) return
+  if (polishQuote.value && sameDraft(polishQuote.value.source)) {
+    polishOpen.value = true
+    return
+  }
+  clearPolishQuote()
+  const version = editorVersion
+  const source = { ...draft }
+  polishing.value = true
+  try {
+    const quote = await assetRequest('controller/assets/quotePolish', source)
+    if (!mounted || editorVersion !== version || !sameDraft(source)) {
+      void assetRequest('controller/assets/discardPolish', quote).catch(() => undefined)
+      return
+    }
+    polishQuote.value = { quote, source, submitted: false }
+    polishOpen.value = true
+  } catch (cause) {
+    if (mounted && editorVersion === version) void message.error(errorMessage(cause))
+  } finally {
+    if (editorVersion === version) polishing.value = false
+  }
+}
+
+async function submitPolish() {
+  const pending = polishQuote.value
+  if (!pending || polishing.value || !editOpen.value || !sameDraft(pending.source)) return
+  pending.submitted = true
+  polishing.value = true
+  try {
+    const result = await assetRequest('controller/assets/polish', pending.quote)
+    if (!mounted || polishQuote.value !== pending) return
+    if (result.state === 'working') {
+      void message.info('AI 仍在润色，可继续查看这次结果')
+      return
+    }
+    clearPolishQuote()
+    if (result.state === 'failed') {
+      void message.error(result.message || 'AI 润色失败，请重试')
+    } else if (sameDraft(pending.source)) {
+      draft.description = result.description
+    }
+  } catch (cause) {
+    if (mounted && polishQuote.value === pending) void message.error(errorMessage(cause))
+  } finally {
+    if (mounted) polishing.value = false
+  }
+}
+
+function closePolish() {
+  if (polishing.value) return
+  if (polishQuote.value?.submitted) polishOpen.value = false
+  else clearPolishQuote()
 }
 
 function saveAsset() {
@@ -304,6 +375,13 @@ function cancelQuote(id: string) {
 }
 
 watch(() => selected.value?.id, (id) => { uses.value = []; void readUsage(id) })
+watch(editOpen, (open) => {
+  editorVersion++
+  if (!open) {
+    clearPolishQuote()
+    polishing.value = false
+  }
+}, { flush: 'sync' })
 
 onMounted(() => {
   void refresh()
@@ -319,6 +397,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   mounted = false
+  clearPolishQuote()
   window.clearInterval(timer)
 })
 </script>
@@ -486,8 +565,25 @@ onUnmounted(() => {
     <a-form layout="vertical">
       <a-form-item label="资产类别"><a-select v-model:value="draft.kind" :options="types" :disabled="!!editing" /></a-form-item>
       <a-form-item label="资产名称" required><a-input v-model:value="draft.name" :maxlength="80" /></a-form-item>
-      <a-form-item label="外观与设定"><a-textarea v-model:value="draft.description" :placeholder="draft.kind === 'person' ? '例如：28 岁，及肩黑发，灰色羊毛大衣，右手戴银戒' : '填写外观、材质、颜色或空间布局'" :rows="4" :maxlength="2000" /></a-form-item>
+      <div class="asset-description-header">
+        <label for="asset-description">外观与设定</label>
+        <a-button type="link" size="small" :loading="polishing" :disabled="busy || !(draft.name.trim() || draft.description.trim())" @click="preparePolish">
+          <template #icon><StarOutlined aria-hidden="true" /></template>AI润色
+        </a-button>
+      </div>
+      <a-form-item><a-textarea id="asset-description" v-model:value="draft.description" :placeholder="draft.kind === 'person' ? '例如：28 岁，及肩黑发，灰色羊毛大衣，右手戴银戒' : '填写外观、材质、颜色或空间布局'" :rows="4" :maxlength="2000" /></a-form-item>
     </a-form>
+  </a-modal>
+
+  <a-modal :open="polishOpen" title="AI润色外观与设定" :ok-text="polishQuote?.submitted ? '继续查看' : '确认润色'"
+    :cancel-text="polishQuote?.submitted ? '稍后查看' : '取消'" :confirm-loading="polishing" :cancel-button-props="{ disabled: polishing }"
+    :closable="!polishing" :keyboard="!polishing" :mask-closable="!polishing" @ok="submitPolish" @cancel="closePolish">
+    <p v-if="isPreview">浏览器预览会回填示例文本。</p>
+    <template v-else-if="polishQuote">
+      <p v-if="polishQuote.submitted">正在等待本次润色结果。</p>
+      <p v-else>将名称和外观设定发送给 AI 服务，润色结果会填回表单。</p>
+      <p><strong>报价 ¥ {{ price(polishQuote.quote.amount) }}</strong></p>
+    </template>
   </a-modal>
 
   <a-modal v-model:open="bindOpen" title="关联剧本" ok-text="确认关联" cancel-text="取消" :confirm-loading="busy"
@@ -534,6 +630,8 @@ onUnmounted(() => {
 
 <style scoped lang="scss">
 .asset-toolbar, .asset-line { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
+.asset-description-header { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+.asset-description-header :deep(.ant-btn) { padding-inline: 0; }
 .asset-toolbar { margin-bottom: var(--sp-4); }
 .asset-search { width: min(100%, 240px); }
 .asset-status-filter { min-width: 118px; }

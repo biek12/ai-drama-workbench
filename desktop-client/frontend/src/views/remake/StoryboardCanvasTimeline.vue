@@ -87,11 +87,28 @@ onUnmounted(pause)
   </section>
 </template>
 
-<style scoped>
-.canvas-timeline { padding: var(--sp-4); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
-header, .timeline-controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-3); }
-h2 { margin: 0; font-size: 16px; }
-.timeline-controls span { font: 12px var(--font-mono); color: var(--ink-500); }
+<style scoped lang="scss">
+.canvas-timeline {
+  padding: var(--sp-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+header, .timeline-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+}
+h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.timeline-controls span {
+  font: 12px var(--font-mono);
+  color: var(--ink-500);
+}
 .timeline-preview {
   min-height: 120px;
   margin-top: var(--sp-3);
@@ -103,12 +120,33 @@ h2 { margin: 0; font-size: 16px; }
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-.timeline-preview span { font-size: 12px; opacity: .82; }
-.timeline-preview p { margin: var(--sp-2) 0; }
-.timeline-preview strong { display: block; margin-top: var(--sp-3); }
-.timeline-empty { margin: var(--sp-3) 0 0; color: var(--ink-500); }
-.timeline-seek { display: block; width: 100%; margin: var(--sp-3) 0 var(--sp-2); accent-color: var(--primary-fill); }
-.timeline-track { display: flex; gap: var(--sp-1); overflow-x: auto; padding: 2px; }
+.timeline-preview span {
+  font-size: 12px;
+  opacity: .82;
+}
+.timeline-preview p {
+  margin: var(--sp-2) 0;
+}
+.timeline-preview strong {
+  display: block;
+  margin-top: var(--sp-3);
+}
+.timeline-empty {
+  margin: var(--sp-3) 0 0;
+  color: var(--ink-500);
+}
+.timeline-seek {
+  display: block;
+  width: 100%;
+  margin: var(--sp-3) 0 var(--sp-2);
+  accent-color: var(--primary-fill);
+}
+.timeline-track {
+  display: flex;
+  gap: var(--sp-1);
+  overflow-x: auto;
+  padding: 2px;
+}
 .timeline-track button {
   flex: 1 0 88px;
   min-width: 0;
@@ -124,5 +162,9 @@ h2 { margin: 0; font-size: 16px; }
   white-space: nowrap;
   cursor: pointer;
 }
-.timeline-track button[aria-current] { background: var(--signal-soft); border-color: var(--signal); color: var(--ink-900); }
+.timeline-track button[aria-current] {
+  background: var(--signal-soft);
+  border-color: var(--signal);
+  color: var(--ink-900);
+}
 </style>

@@ -6,6 +6,8 @@
 /desktop-client/public/dist/
 /desktop-client/public/ssl/
 /desktop-client/build/extraResources/dll/myDllDemo.dll
+/desktop-client/build/.script-runtime-cache/
+/desktop-client/build/script-runtime/
 *.log
 *.sqlite
 *.sqlite3

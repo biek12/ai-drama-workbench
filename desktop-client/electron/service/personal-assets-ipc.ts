@@ -9,6 +9,7 @@ import {
   assetUsage, listPersonalAssets, readPersonalAsset, requireCurrentAsset, saveAssetViews, splitAssetViews, unbindPersonalAsset, validAssetProject,
 } from './personal-asset-store'
 import { cancelAssetQuote, listAssetJobs, quoteAssetGeneration, updateAssetGeneration } from './personal-asset-jobs'
+import { discardAssetPolish, polishAsset, quoteAssetPolish } from './personal-asset-polish'
 
 export function registerPersonalAssetsIpc(window: BrowserWindow) {
   const channels: (keyof AssetOperations)[] = []
@@ -27,6 +28,9 @@ export function registerPersonalAssetsIpc(window: BrowserWindow) {
   handle('controller/assets/read', (license, input) => assetDetails(license, readPersonalAsset(license, input)))
   handle('controller/assets/create', (license, input) => assetDetails(license, createPersonalAsset(license, input)))
   handle('controller/assets/edit', (license, input) => assetDetails(license, editPersonalAsset(license, input)))
+  handle('controller/assets/quotePolish', quoteAssetPolish)
+  handle('controller/assets/polish', polishAsset)
+  handle('controller/assets/discardPolish', discardAssetPolish)
   handle('controller/assets/review', (license, input) => assetDetails(license, approveAssetViews(license, input)))
   handle('controller/assets/importView', async (license, input) => {
     const asset = requireCurrentAsset(license, input)
