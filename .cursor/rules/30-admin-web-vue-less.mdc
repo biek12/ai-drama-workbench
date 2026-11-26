@@ -1,0 +1,14 @@
+---
+description: 管理网页 Vue 3、JavaScript、Less、Ant Design Vue、Prettier 和页面文件拆分规范。
+globs: "admin-platform/web/**"
+alwaysApply: false
+---
+
+# 管理网页 Vue、JavaScript 与 Less
+
+- 按现行 Vue 3、JavaScript、Vite、Pinia 和 Ant Design Vue 工程编写。新增页面使用 `<script setup>` 和 `.js` 模块，公共数据结构使用 JSDoc。TypeScript 迁移作为独立改造处理。
+- 有实质逻辑和样式的页面使用同目录 `index.vue`、职责明确的 `useFooPage.js` 或业务模块、`index.less`。Vue 负责模板和组装，JS 负责请求编排、业务状态与可复用表单或表格配置，Less 负责页面样式。可独立维护的弹窗、表单和视图区域放入同目录 `components/`。
+- 局部样式用 `<style scoped lang="less" src="./index.less"></style>` 引入。小页面可以内联少量 JS 和 `<style scoped lang="less">`。新增页面和组件样式统一使用 Less，复用 `src/styles/variables.less`、`src/styles/mixins/` 和项目的 Ant Design Vue 主题。第三方样式按现有入口引入。
+- 选择器以页面容器或组件为作用域，保持浅层。使用现成变量和 mixin 表达主题、间距及重复布局。只给动态计算的样式值使用绑定。
+- 请求走现有 HTTP 封装。沿用权限、路由、表单、分页和错误反馈机制。为业务 props、字段、关键状态和请求结果写 JSDoc，说明状态更新、重置和离页清理。
+- 以 `.prettierrc` 和 `.eslintrc.js` 为准，使用 4 空格、单引号、无分号和 120 列打印宽度。默认用 `npx --no-install eslint --ignore-path .eslintignore <变更的JS或Vue文件>` 检查。单独的 Less 文件用 `npx --no-install prettier --check --config .prettierrc <变更的Less文件>` 校验格式。需要自动格式化时将 ESLint 的 `--fix` 或 Prettier 的 `--write` 限定在明确的变更文件。`npm run lint` 会改写整个 `src` 范围。涉及构建或样式接线时执行 `npm run build`。

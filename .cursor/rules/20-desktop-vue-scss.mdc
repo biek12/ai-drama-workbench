@@ -1,0 +1,26 @@
+---
+description: 桌面 Vue 3、严格 TypeScript、SCSS、组件组织、主题和页面文件拆分规范。
+globs: "desktop-client/frontend/**"
+alwaysApply: false
+---
+
+# 桌面前端 Vue、TypeScript 与 SCSS
+
+## 页面组织
+
+- 新页面使用 Vue 3 的 `<script setup lang="ts">`。遵循 2 空格、LF、单引号和无分号，组件文件沿用同目录命名。保持现有具名路由、Pinia、API 和组件入口。
+- 有实质逻辑和样式的页面拆成同目录的 `FooPage.vue`、`useFooPage.ts`、`FooPage.scss`。Vue 文件负责模板、组件装配和简短事件绑定。TypeScript 文件负责页面业务状态、请求编排、数据转换、事件实现及清理。SCSS 文件负责页面样式。
+- 在 `<script setup lang="ts">` 中导入页面 composable。页面局部样式用 `<style scoped lang="scss" src="./FooPage.scss"></style>` 接入。独立区域可进一步拆为子组件，按职责使用现有 API 或领域模块。
+- 简单页面可内联少量逻辑和声明，内联样式仍使用 `<style scoped lang="scss">`。页面有多步状态流、复杂表单、长表格列定义、大块 SCSS 或多组事件时按职责拆分。
+
+## SCSS 与主题
+
+- 新增或重写的手写样式必须使用 SCSS，包括页面、组件和全局业务样式。禁止新增普通 `.css` 文件、裸 `<style>` 样式块或用内联静态 style 代替样式文件。SCSS 使用 2 空格、每行一条声明，声明以分号结束。运行时确需计算的值可通过绑定和 CSS 自定义属性传入。
+- 复用项目主题变量、CSS 自定义属性、现有 Ant Design Vue 主题和公用样式。SCSS 的新依赖使用 `@use`，可复用 token 由现有主题入口维护。保持选择器浅层、局部并有明确归属。主题可切换的颜色不写成固定值。
+- Tailwind 和 UnoCSS 沿现有插件入口使用，框架要求的 CSS 入口、构建指令和已有全局基础 CSS 可为兼容保留。新增手写业务样式写在 SCSS 文件。只在特定组件中使用深度选择器，并说明覆盖的组件或状态。
+
+## 状态、注释与检查
+
+- 组件生命周期内的状态留在页面或 composable。跨页面且确需共享的状态进入现有 Pinia store。IPC 走前端 API，浏览器预览使用已有 Mock，沿用相同请求响应和错误含义。
+- 为业务 props、emits、公开类型和关键状态补充 JSDoc。响应式数据写明初始化、更新、重置和资源清理时机。
+- 在 `desktop-client` 执行 `npm run check`，或在前端工作区执行 `npm run typecheck` 与 `npm run lint`。调整 UI 时查看实际页面，主题或窗口交互改动按 `desktop-client/README.md` 的入口验证。

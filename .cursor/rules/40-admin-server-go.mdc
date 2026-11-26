@@ -1,0 +1,13 @@
+---
+description: 管理服务 Go 与 Gin-Admin 模块分层、格式化、生命周期和测试规范。
+globs: "admin-platform/server/**"
+alwaysApply: false
+---
+
+# 管理后端 Go 与 Gin
+
+- Go 版本以 `go.mod` 为准。修改的 `.go` 文件用 `gofmt -w <文件>` 格式化，核对时用 `gofmt -l <文件>`。沿用 Go 命名习惯、同包文件的 import 分组及 Go 文档注释。
+- 遵循当前模块的组织和注册方式。路由及 handler 负责绑定、校验、鉴权和响应转换，业务规则进入相应 service 或领域文件，持久化和外部调用沿用所在模块的边界。新增独立能力时按职责拆分文件。RBAC 沿用 Wire、GORM 和 Casbin，业务模块沿用已有路由注册方式。
+- 保持 API、权限和数据范围一致。跨层传递请求 `context.Context`，沿调用链处理取消、超时和错误。错误携带具体业务上下文并保留已有错误映射，生命周期长的任务说明终止和清理条件。
+- 资金、时长、配额、状态和 ID 等业务取值标明单位、适用范围和来源。事务、幂等键、共享状态、后台任务和资源关闭逻辑需附注释，说明所有者和退出条件。
+- 从 `admin-platform/server` 运行相关包的 `go test`，涉及跨包契约时运行 `go test ./...`。Redis 集成用 README 指定的隔离实例。按改动范围运行 `go vet`，需要更新 Wire 或 Swagger 时使用项目 Makefile 的生成入口。

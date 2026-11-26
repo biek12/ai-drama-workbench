@@ -1,0 +1,13 @@
+---
+description: ElectronEgg 主进程、preload、共享 TypeScript 契约及桌面开发脚本规范。
+globs: "desktop-client/electron/**, desktop-client/shared/**, desktop-client/cmd/**, desktop-client/scripts/**, desktop-client/build/**, desktop-client/package*.json, desktop-client/tsconfig.json, desktop-client/eslint.config.mjs, desktop-client/.editorconfig"
+alwaysApply: false
+---
+
+# 桌面主进程与共享代码
+
+- 读取 `desktop-client/llms.txt`、`desktop-client/README.md` 和同类入口，沿用 ElectronEgg 的 controller、service、preload 和生命周期钩子。新增业务模块使用严格 TypeScript，按现有文件格式使用 2 空格、LF、单引号和无分号。
+- controller 负责参数、上下文和调用入口，service 负责业务、文件访问、持久化和系统能力，preload 负责受限桥接。任务执行、状态持久化、外部调用与错误归一化有独立职责时，按业务能力拆分文件。
+- 新增或修改 IPC 时同步核对前端 API、共享请求响应、preload 白名单、主进程注册和适用的浏览器 Mock。跨进程数据先验证再使用，沿用现有错误结构。共享契约放在 `shared/`，保持对进程、DOM 和本机实现的独立性。
+- 明确资源生命周期。窗口和应用关闭、任务结束或取消时，释放对应订阅、定时器、子进程和句柄。说明每个资源由哪个模块创建和回收，跨进程任务说明状态何时更新或失效。
+- 在 `desktop-client` 执行 `npm run check`。`npm run lint` 的显式范围没有 `shared`，改到共享文件时额外执行 `npx --no-install eslint shared`。打包或 IPC 入口变化时验证对应构建和实际调用链。
