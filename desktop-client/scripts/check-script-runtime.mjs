@@ -33,7 +33,8 @@ process.env.HF_HOME = sourceFile('empty-model-cache')
 
 const rows = new Map()
 const quotes = new Map()
-let returnReversedScenes = false
+let returnReversedShots = false
+let directorIssue = ''
 const electron = { app: { isPackaged: true, getPath: () => fixture } }
 const stubs = {
   electron,
@@ -42,11 +43,17 @@ const stubs = {
   './license-session': { licensing: { currentLicenseID: () => 'script-runtime-test' } },
   './personal-asset-store': { projectAssetDirections: () => '' },
   './settings-store': {
+    getStoryboardConcurrency: () => 1,
     database: () => ({
       exec() {},
       prepare(sql) {
         return {
           get(id) { return sql.startsWith('SELECT value FROM storyboard_workflow') && rows.has(id) ? { value: rows.get(id) } : undefined },
+          all(scope) {
+            return [...rows.values()].map((value) => ({ value, workflow: JSON.parse(value) }))
+              .filter(({ workflow }) => sql.includes("'$.license'")
+                ? workflow.license === scope && ['queued', 'running', 'pausing'].includes(workflow.state) : workflow.dramaId === scope)
+          },
           run(id, _drama, value) { if (sql.startsWith('INSERT INTO storyboard_workflow')) rows.set(id, value) },
         }
       },
@@ -66,12 +73,19 @@ const stubs = {
       if (input.timestamps) {
         assert.equal(assets.length, 5)
         const location = input.timestamps[0] < 4 ? '家中' : '排练室'
-        return artifact({ shots: [{ location, description: '可见动作', views: ['起幅', '', '', '落幅'] }] })
+        const characters = input.timestamps[0] < 4
+          ? [{ id: 'person-a', name: '来客', appearance: '短发', wardrobe: '蓝色外套', frame: 1 }]
+          : [{ id: 'person-b', name: '导演', appearance: '戴眼镜', wardrobe: '黑色外套', frame: 0 }]
+        return artifact({ shots: [{ location, description: '可见动作', camera: '固定', views: ['起幅', '', '', '落幅'], characters }] })
       }
-      const original = JSON.parse(input.instruction.split('原剧场次：').at(-1))
-      assert.ok(original.every(({ text }) => text.includes('镜头')))
-      const scenes = original.map(({ scene }) => ({ scene, script: '改编场次 ' + scene, changes: '调整表达' }))
-      return artifact({ scenes: returnReversedScenes ? scenes.reverse() : scenes, continuity: '保持人物关系' })
+      const original = JSON.parse(input.instruction.match(/^(?:逐镜原片证据|原片证据)：(\[.*\])$/m)[1])
+      const writing = input.instruction.startsWith('你是编剧')
+      if (writing) return artifact({ rows: original.map(({ shotId }) => ({ shotId, beat: '保留动作' })), continuity: '保持人物关系' })
+      const directed = original.map(({ shotId, startMs, endMs }, index) => ({
+        shotId, description: '改写原片动作', camera: '固定', dialogue: '改编对白', prompt: '保留原构图和人物', actionIndex: 1,
+        issue: index === 0 ? directorIssue : '', durationMs: endMs - startMs,
+      }))
+      return artifact({ rows: returnReversedShots ? directed.reverse() : directed })
     },
   },
 }
@@ -141,14 +155,16 @@ video.release()
 try {
   const { mediaTool } = require(path.join(project, 'electron/service/production-media.ts'))
   const { recognizeLocalDialogue } = require(path.join(project, 'electron/service/script-recognition.ts'))
-  const { startStoryboardWorkflow, readStoryboardWorkflow, controlStoryboardWorkflow } =
+  const { StoryboardRunner } = require(path.join(project, 'electron/service/storyboard-runner.ts'))
+  const { newStoryboardWorkflow, workflowInProgress } = require(path.join(project, 'shared/storyboard-workflow.ts'))
+  const { startStoryboardWorkflow, readStoryboardWorkflow, controlStoryboardWorkflow, savePhysicalCuts, saveAdaptationReview, restoreStoryboardQueue } =
     require(path.join(project, 'electron/service/storyboard-workflow.ts'))
   const selection = (episode) => ({ dramaId: 'package-verification', outputId: 'original', episode })
   const preview = (file) => file
   async function settled(input, state) {
     for (let attempt = 0; attempt < 300; attempt++) {
       const value = await readStoryboardWorkflow(input, preview)
-      if (value && !['running', 'pausing'].includes(value.state)) {
+      if (value && !workflowInProgress(value.state)) {
         assert.equal(value.state, state, value.error)
         return value
       }
@@ -157,8 +173,16 @@ try {
     throw new Error('Workflow timed out: ' + input.episode)
   }
   async function start(input, through = 'script') {
+    if (through === 'script' && !(await readStoryboardWorkflow(input, preview))?.physicalCuts?.confirmed) {
+      const priorQuotes = quotes.size
+      await startStoryboardWorkflow({ ...input, style: 'source', budget: 0, through: 'cuts' }, preview)
+      const result = await settled(input, 'done')
+      assert.equal(quotes.size, priorQuotes)
+      assert.ok(result.shots.every(({ sourceClip }) => !!sourceClip))
+      savePhysicalCuts({ ...input, revision: result.revision }, preview)
+    }
     await startStoryboardWorkflow({ ...input, style: 'source', budget: 10_000, through }, preview)
-    return settled(input, through === 'script' ? 'paused' : returnReversedScenes ? 'failed' : 'done')
+    return settled(input, through === 'script' ? 'paused' : returnReversedShots ? 'failed' : 'done')
   }
 
   const ffprobe = await mediaTool('ffprobe', ['-version'])
@@ -182,6 +206,70 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
   await exec(python, ['-X', 'utf8', '-c', libraries], { windowsHide: true })
   console.log('Bundled Visual C++ DLLs loaded from the application directory: passed')
   await createFixtures()
+
+  const scheduled = new Map()
+  const starts = []
+  const tick = () => new Promise(setImmediate)
+  const queue = new StoryboardRunner(() => undefined, (_stage, value) => new Promise((resolve, reject) => {
+    starts.push(value.id)
+    scheduled.set(value.id, { resolve, reject })
+  }))
+  const localJob = (episode, dramaId) => {
+    const value = newStoryboardWorkflow({ ...selection(episode), dramaId }, episode, 'source', 0)
+    value.through = 'cuts'
+    value.stages[0].state = 'done'
+    return value
+  }
+  const [first, second, third] = [localJob('first', 'drama-1'), localJob('second', 'drama-2'), localJob('third', 'drama-1')]
+  queue.start(first)
+  queue.start(second)
+  queue.start(third)
+  assert.equal(queue.start({ ...second }), second)
+  await tick()
+  assert.deepEqual(starts, ['first'])
+  assert.deepEqual([queue.position(second.id), queue.position(third.id)], [1, 2])
+  queue.pause(second)
+  assert.equal(second.state, 'paused')
+  queue.start(second)
+  assert.deepEqual([queue.position(third.id), queue.position(second.id)], [1, 2])
+  queue.setConcurrency(2)
+  await tick()
+  assert.deepEqual(starts, ['first', 'third'])
+  queue.setConcurrency(1)
+  scheduled.get(first.id).reject(new Error('simulated failure'))
+  await tick()
+  assert.equal(first.state, 'failed')
+  assert.equal(second.state, 'queued')
+  scheduled.get(third.id).resolve()
+  await tick()
+  assert.deepEqual(starts, ['first', 'third', 'second'])
+  scheduled.get(second.id).resolve()
+  await tick()
+  assert.equal(second.state, 'done')
+  console.log('Global FIFO, queue pause and rejoin, duplicate submission, live concurrency and failed-slot release: passed')
+
+  const recovered = [
+    { state: 'queued', order: 30, dramaId: 'recovery-2' },
+    { state: 'pausing', order: 15, dramaId: 'recovery-2' },
+    { state: 'queued', order: 20, dramaId: 'recovery-3' },
+    { state: 'running', order: 10, dramaId: 'recovery-1' },
+  ].map(({ state, order, dramaId }) => ({ ...selection(`recovery-${order}.mp4`), state, order, dramaId }))
+  for (const { state, order, dramaId, outputId, episode } of recovered) {
+    await copyFile(sourceFile('sidecar.mp4'), sourceFile(episode))
+    const license = 'script-runtime-test'
+    const id = createHash('sha256').update(JSON.stringify([license, dramaId, outputId, episode])).digest('hex')
+    rows.set(id, JSON.stringify({ ...newStoryboardWorkflow({ dramaId, outputId, episode }, id, 'source', 0),
+      through: 'cuts', state, queueOrder: order, license, analyzed: [], cloud: {}, images: {} }))
+  }
+  restoreStoryboardQueue()
+  assert.equal((await readStoryboardWorkflow(recovered[3], preview)).state, 'running')
+  assert.equal((await readStoryboardWorkflow(recovered[2], preview)).queuePosition, 1)
+  assert.equal((await readStoryboardWorkflow(recovered[0], preview)).queuePosition, 2)
+  assert.equal((await readStoryboardWorkflow(recovered[1], preview)).state, 'paused')
+  await settled(recovered[0], 'done')
+  assert.equal((await readStoryboardWorkflow(recovered[2], preview)).state, 'done')
+  console.log('Persisted queue recovery across projects, using bundled FFmpeg: passed')
+
   const audioInput = selection('audio.mp4')
   const audioTime = performance.now()
   const audio = await start(audioInput)
@@ -191,6 +279,15 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
   assert.match(audio.script, /蓝色的门打开/)
   assert.equal(audio.reverseScript.sourceHash, createHash('sha256').update(await readFile(sourceFile(audioInput.episode))).digest('hex'))
   assert.deepEqual(audio.shots.map(({ beginSeconds }) => Math.round(beginSeconds * 1000)), [0, 2000, 4000])
+  assert.equal(audio.characters.length, 2)
+  assert.deepEqual(audio.shots[0].characters, audio.shots[1].characters)
+  assert.deepEqual(audio.shots.map(({ characterEvidence }) => characterEvidence[0].frame), [1, 1, 0])
+  const { probeVideo } = require(path.join(project, 'electron/service/production-media.ts'))
+  for (const shot of audio.shots) {
+    const info = await probeVideo(shot.sourceClip)
+    assert.ok(info.audio)
+    assert.ok(Math.abs(info.seconds - (shot.endSeconds - shot.beginSeconds)) <= .04)
+  }
   console.log('GPU + source cuts + reverse script:', ((performance.now() - audioTime) / 1000).toFixed(1) + ' s')
 
   process.env.CUDA_VISIBLE_DEVICES = '-1'
@@ -224,20 +321,46 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
   assert.equal(sidecar.reverseScript.dialogueSource.kind, 'sidecar')
   assert.equal(sidecar.reverseScript.cues[0].shotIds.length, 2)
   assert.equal(sidecar.reverseScript.cues[0].primaryShotId, sidecar.shots[1].id)
+  assert.equal(sidecar.physicalCuts.subtitles[0].text, '跨镜台词')
   const embedded = await start(selection('embedded.mp4'))
   assert.equal(embedded.reverseScript.dialogueSource.kind, 'embedded')
   assert.match(embedded.script, /跨镜台词/)
   console.log('Sidecar and embedded subtitles + cross-cut evidence: passed')
 
-  returnReversedScenes = true
+  returnReversedShots = true
+  directorIssue = '草稿动作需要审核'
   const failure = await start(audioInput, 'adaptation')
-  assert.match(failure.error, /场次不对应/)
-  returnReversedScenes = false
+  assert.match(failure.error, /未关联、乱序或超出原片/)
+  returnReversedShots = false
   await controlStoryboardWorkflow({ ...audioInput, through: 'adaptation', action: 'retry' }, preview)
   const adapted = await settled(audioInput, 'done')
-  assert.equal(adapted.pipeline.adaptation, '第 1 场\n改编场次 1\n\n第 2 场\n改编场次 2')
-  assert.equal(adapted.pipeline.adaptationSource.changes.length, 2)
-  console.log('Scene adaptation order validation and retry, using mock cloud: passed')
+  assert.equal(adapted.pipeline.boards.length, audio.shots.length)
+  assert.deepEqual(adapted.pipeline.boards.map(({ source }) => source.shotId), audio.shots.map(({ id }) => id))
+  assert.equal(adapted.pipeline.boards[0].source.actions[1], '[00:00:00.240] 起幅')
+  const edits = adapted.pipeline.boards.map(({ edit }) => ({ ...edit }))
+  assert.throws(() => saveAdaptationReview({ ...audioInput, revision: adapted.revision, rows: edits, confirm: true }, preview), /画面支撑缺口/)
+  await assert.rejects(startStoryboardWorkflow({ ...audioInput, style: 'source', budget: 10_000, through: 'artwork' }, preview), /审核并确认/)
+  directorIssue = ''
+  edits[0].description = '人工修改稿'
+  saveAdaptationReview({ ...audioInput, revision: adapted.revision, rows: edits, confirm: false, feedback: '保持原动作' }, preview)
+  const refined = await settled(audioInput, 'done')
+  assert.equal(refined.pipeline.adaptationReview.round, 2)
+  const reviewedEdits = refined.pipeline.boards.map(({ edit }) => ({ ...edit }))
+  assert.throws(() => saveAdaptationReview({ ...audioInput, revision: refined.revision, rows: reviewedEdits, confirm: false, feedback: '再次改写' }, preview), /一次/)
+  reviewedEdits[0].dialogue = '人工审核台词'
+  const approved = saveAdaptationReview({ ...audioInput, revision: refined.revision, rows: reviewedEdits, confirm: true }, preview)
+  assert.ok(approved.pipeline.adaptationReview.confirmed)
+  assert.match(approved.pipeline.adaptation, /人工审核台词/)
+  assert.equal(approved.stages.find(({ key }) => key === 'boards').state, 'done')
+  console.log('Shot-anchored adaptation, rejection, feedback limit and human confirmation, using mock cloud: passed')
+
+  assert.throws(() => savePhysicalCuts({ ...audioInput, revision: refined.revision, cuts: [4000] }, preview), /结果已更新/)
+  savePhysicalCuts({ ...audioInput, revision: approved.revision, cuts: [2100, 4000] }, preview)
+  const recut = await settled(audioInput, 'done')
+  assert.deepEqual(recut.shots.map(({ beginSeconds }) => beginSeconds), [0, 2.1, 4])
+  assert.equal(recut.shots.at(-1).id, audio.shots.at(-1).id)
+  assert.ok(!recut.physicalCuts.confirmed && !recut.pipeline.adaptation && !recut.script)
+  console.log('Physical recut and downstream invalidation: passed')
 } finally {
   Module._load = originalLoad
   if (originalTS) Module._extensions['.ts'] = originalTS

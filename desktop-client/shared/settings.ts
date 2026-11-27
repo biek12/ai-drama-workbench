@@ -17,6 +17,7 @@ export const directoryLabels = {
 } as const
 
 export type DirectoryField = keyof typeof directoryLabels
+export const maxStoryboardConcurrency = 4
 
 export interface Preferences {
   workDir: string
@@ -26,6 +27,7 @@ export interface Preferences {
   videoDecoding: VideoProcessingMode
   videoEncoding: VideoProcessingMode
   concurrency: number
+  storyboardConcurrency: number
   episodeSeconds: number
   ultra: boolean
   deepProcessing: boolean
@@ -45,6 +47,7 @@ export const defaultPreferences: Preferences = {
   videoDecoding: 'software',
   videoEncoding: 'software',
   concurrency: 1,
+  storyboardConcurrency: 1,
   episodeSeconds: 55,
   ultra: false,
   deepProcessing: false,

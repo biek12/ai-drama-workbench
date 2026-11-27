@@ -18,7 +18,7 @@ import {
   findPosterReference, findSynopsis, frameAt, mediaDuration, normalizeImage, readMaterialFile, storyboardFrames,
 } from './material-media'
 import { costFiles, storyboardFiles, type MaterialFile, type ShotAnalysis } from './material-render'
-import { controlStoryboardWorkflow, exportPipelineVideo, listStoryboardWorkflows, readStoryboardWorkflow, startStoryboardWorkflow } from './storyboard-workflow'
+import { controlStoryboardWorkflow, exportPipelineVideo, listStoryboardWorkflows, readStoryboardWorkflow, saveAdaptationReview, savePhysicalCuts, startStoryboardWorkflow } from './storyboard-workflow'
 import { listPipelineTitles, readPipelineProject, savePipelineProject } from './script-pipeline'
 import { createMaterialQuote, discardMaterialQuote, readMaterialJob, submitMaterialQuote, type MaterialAsset, type MaterialQuote } from './material-cloud'
 import {
@@ -743,6 +743,8 @@ export function registerMaterialsIpc(window: BrowserWindow, preview: (file: stri
   handle('controller/materials/listWorkflows', ({ dramaId }) => listStoryboardWorkflows(dramaId))
   handle('controller/materials/startWorkflow', (input) => startStoryboardWorkflow(input, preview))
   handle('controller/materials/controlWorkflow', (input) => controlStoryboardWorkflow(input, preview))
+  handle('controller/materials/savePhysicalCuts', (input) => savePhysicalCuts(input, preview))
+  handle('controller/materials/saveAdaptationReview', (input) => saveAdaptationReview(input, preview))
   handle('controller/materials/readPipelineProject', ({ dramaId }) => readPipelineProject(dramaId))
   handle('controller/materials/listPipelineTitles', listPipelineTitles)
   handle('controller/materials/savePipelineProject', ({ dramaId, project, styleSelection }) => savePipelineProject(dramaId, project, styleSelection))

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { ArrowLeftOutlined, ArrowRightOutlined, DownloadOutlined, FileTextOutlined, MinusOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { Drawer as ADrawer } from 'ant-design-vue'
-import { workflowLabels, type PipelineProject } from '../../../../shared/storyboard-workflow'
+import { computed } from 'vue'
+import { workflowLabels, type PipelineProject, type WorkflowShot } from '../../../../shared/storyboard-workflow'
 import RouteButton from '../../components/RouteButton.vue'
 import { RouteName } from '../../router/names'
 import { formatMediaSize } from '../../stores/production'
 import ProjectAssetPanel from './ProjectAssetPanel.vue'
+import EpisodeStoryboardReview from './EpisodeStoryboardReview.vue'
 import { useScriptFactoryDetailPage } from './useScriptFactoryDetailPage'
 
 const {
@@ -100,11 +102,25 @@ const {
   title,
   totals,
   transcribe,
+  updateProduct,
   updateVideo,
   video,
   videoPresets,
   working,
 } = useScriptFactoryDetailPage()
+
+const queueRuns = computed(() => [...runs.value].sort((a, b) => {
+  const rank = (run: typeof a) => run.queuePosition ?? (working(run) ? 0 : Number.MAX_SAFE_INTEGER)
+  return rank(a) - rank(b)
+}))
+
+function playSourceShot(shot: WorkflowShot) {
+  if (!product.value) return
+  if (shot.sourceClip) {
+    const index = product.value.shots.findIndex(({ id }) => id === shot.id)
+    video.value = { title: episodeLabel(product.value.episode) + ' · 原片第 ' + (index + 1) + ' 镜', url: shot.sourceClip }
+  } else void previewSource(product.value.episode, shot.beginSeconds)
+}
 </script>
 
 <template>
@@ -127,7 +143,7 @@ const {
         <a-space class="pipeline-actions" wrap>
           <a-button type="text" @click="openInfo">项目信息</a-button>
           <a-button type="text" @click="showProjectAssets">剧本素材</a-button>
-          <a-button type="text" @click="logOpen = true"><FileTextOutlined /> 处理记录</a-button>
+          <a-button type="text" @click="logOpen = true"><FileTextOutlined /> 任务队列</a-button>
           <a-button type="text" @click="shareOpen = true">分享</a-button>
           <a-button :loading="refreshing || reading" @click="refresh(true)"><ReloadOutlined /> 刷新</a-button>
           <a-button type="primary" :disabled="!canExport" @click="openExport">导出成片</a-button>
@@ -210,10 +226,16 @@ const {
             </template>
           </a-tab-pane>
           <a-tab-pane key="shots" tab="分镜">
-            <a-empty v-if="!totals.boards" description="拆解完成后可查看分镜和视频" />
+            <a-empty v-if="!totals.boards && !runs.some((run) => run.physicalCuts)" description="本地切镜完成后可回看片段并确认切点" />
+            <div v-for="run in runs.filter((item) => item.physicalCuts)" :key="'source-' + run.episode" class="pipeline-row">
+              <a-tag>原片分镜</a-tag>
+              <div><strong>{{ episodeLabel(run.episode) }}</strong><small>{{ run.shotCount }} 镜 · {{ run.stageStates?.cuts === 'failed' ? '切割失败' : run.physicalCuts?.confirmed ? '已确认切点' : '待确认切点' }}<template v-if="run.characterCount"> · {{ run.characterCount }} 个角色</template></small></div>
+              <a-button type="link" size="small" @click="readProduct('source', run.episode)">查看片段与角色 <ArrowRightOutlined /></a-button>
+            </div>
             <div v-for="run in runs.filter((item) => item.pipeline?.boards)" :key="run.episode" class="pipeline-row">
-              <a-tag>改编分镜</a-tag><div><strong>{{ episodeLabel(run.episode) }}</strong><small>{{ run.pipeline?.boards }} 镜 · {{ run.pipeline?.videos }} 条视频</small></div>
-              <a-button type="link" size="small" @click="readProduct('shots', run.episode)">查看 <ArrowRightOutlined /></a-button>
+              <a-tag>改编分镜</a-tag>
+              <div><strong>{{ episodeLabel(run.episode) }}</strong><small>{{ run.pipeline?.boards }} 镜<template v-if="run.pipeline?.adaptationReview"> · {{ run.pipeline.adaptationReview.confirmed ? '已确认' : '待审核' }}</template><template v-if="run.pipeline?.videos"> · {{ run.pipeline.videos }} 条视频</template></small></div>
+              <a-button type="link" size="small" @click="readProduct('shots', run.episode)">{{ run.pipeline?.adaptationReview ? '查看分镜表' : '查看' }} <ArrowRightOutlined /></a-button>
             </div>
           </a-tab-pane>
           <a-tab-pane key="assets" tab="素材">
@@ -281,18 +303,19 @@ const {
   <a-modal :open="!!target" :title="target ? labels[target] : ''" ok-text="开始处理" cancel-text="取消"
     :confirm-loading="running" :closable="!running" :mask-closable="!running" :keyboard="!running"
     :cancel-button-props="{ disabled: running }"
-    :ok-button-props="{ disabled: !selectedEpisodes.length || !budget || budget < minBudget || budget > 10000 }"
+    :ok-button-props="{ disabled: !selectedEpisodes.length || target !== 'cuts' && (!budget || budget < minBudget || budget > 10000) }"
     @update:open="closesTarget" @ok="runStage">
     <a-form layout="vertical">
       <a-form-item label="处理分集"><a-select v-model:value="selectedEpisodes" aria-label="处理分集" mode="multiple" :max-tag-count="4" :options="targetOptions" /></a-form-item>
-      <a-form-item v-if="target !== 'pipelineExport'" label="每集累计报价预算（元）">
+      <a-form-item v-if="target !== 'pipelineExport' && target !== 'cuts'" label="每集累计报价预算（元）">
         <a-input-number v-model:value="budget" aria-label="每集累计报价预算（元）" :min="minBudget" :max="10000" :precision="2" />
       </a-form-item>
       <a-form-item v-if="target === 'script' && !demo">
         <a-checkbox v-model:checked="transcribe">本地未取得对白时，允许上传音轨进行云端转写</a-checkbox>
       </a-form-item>
-      <a-checkbox v-if="target && target !== 'pipelineExport'" v-model:checked="repeat">重新处理已完成分集</a-checkbox>
+      <a-checkbox v-if="target && !['cuts', 'adaptation', 'pipelineExport'].includes(target)" v-model:checked="repeat">重新处理已完成分集</a-checkbox>
     </a-form>
+    <p v-if="target === 'cuts'" class="pipeline-muted">在本机生成 MP4 片段。已有反推结果的分集切割后需要重新反推。</p>
     <a-alert v-if="repeat && ['script', 'adaptation', 'boards', 'pipelineVideo'].includes(target ?? '')" class="dialog-alert" type="warning" show-icon
       message="重新处理会更新当前结果，依赖这些结果的下游阶段需要重新生成。" />
     <p v-if="stageStyles.length" class="pipeline-muted">本次使用风格 · {{ stageStyles.join('、') }}</p>
@@ -324,14 +347,17 @@ const {
     </template>
   </a-modal>
 
-  <a-modal v-model:open="productOpen" :title="(product ? episodeLabel(product.episode) + ' · ' : '') + ({ shots: '分镜', assets: '素材', final: '成片' }[productTab])"
-    width="880px" :footer="null">
+  <a-modal v-model:open="productOpen" :title="(product ? episodeLabel(product.episode) + ' · ' : '') + ({ source: '原片分镜', shots: '改编分镜', assets: '素材', final: '成片' }[productTab])"
+    :width="productTab === 'shots' ? 'min(1120px, 94vw)' : '880px'" :footer="null">
     <a-spin :spinning="productPending">
       <p v-if="product?.pipeline?.stylePreset && productTab !== 'final'" class="pipeline-muted">
         分集风格 · {{ product.pipeline.stylePreset.name }} · v{{ product.pipeline.stylePreset.version }}
       </p>
-      <div v-if="productTab === 'shots'" class="pipeline-gallery">
-        <article v-for="(board, index) in product?.pipeline?.boards" :key="board.id">
+      <EpisodeStoryboardReview v-if="product && (productTab === 'source' || productTab === 'shots' && product.pipeline?.adaptationReview)"
+        :key="product.id + ':' + product.revision + ':' + productTab" :workflow="product" :mode="productTab === 'source' ? 'source' : 'adaptation'"
+        @updated="updateProduct" @play="playSourceShot" @image="(url, title) => image = { url, title }" />
+      <div v-if="productTab === 'shots' && (!product?.pipeline?.adaptationReview || product.pipeline.boards.some(({ image, video }) => image || video))" class="pipeline-gallery">
+        <article v-for="(board, index) in product?.pipeline?.boards" v-show="!product?.pipeline?.adaptationReview || board.image || board.video" :key="board.id">
           <button v-if="board.image" class="pipeline-thumb" type="button" @click="image = { title: '分镜 ' + (index + 1), url: board.image }">
             <img :src="board.image" :alt="'分镜 ' + (index + 1)" />
           </button>
@@ -354,7 +380,7 @@ const {
         </article>
       </div>
       <video v-else-if="product?.pipeline?.preview" controls playsinline :src="product.pipeline.preview" class="pipeline-player" />
-      <a-empty v-else-if="!productPending" description="暂无产物" />
+      <a-empty v-else-if="!productPending && !product" description="暂无产物" />
     </a-spin>
   </a-modal>
 
@@ -365,15 +391,17 @@ const {
     <img v-if="image" :src="image.url" :alt="image.title" class="pipeline-player" />
   </a-modal>
 
-  <a-drawer v-model:open="logOpen" title="处理记录" width="min(540px, 100%)">
-    <a-empty v-if="!runs.length" description="还没有处理记录" />
-    <div v-for="run in runs" :key="run.episode" class="pipeline-log-row">
+  <a-drawer v-model:open="logOpen" title="任务队列" width="min(540px, 100%)">
+    <a-empty v-if="!runs.length" description="还没有分镜任务" />
+    <div v-for="run in queueRuns" :key="run.episode" class="pipeline-log-row">
       <strong>{{ episodeLabel(run.episode) }}</strong>
-      <p>{{ run.stage || (run.through && labels[run.through]) || '逆向流水线' }} · {{ run.state === 'paused' && run.scriptReady && run.through === 'script' ? '已完成' : workflowLabels[run.state] }}</p>
+      <p>{{ run.stage || (run.through && labels[run.through]) || '逆向流水线' }} · {{ run.state === 'paused' && run.scriptReady && run.through === 'script' ? '已完成' : workflowLabels[run.state] }}
+        <template v-if="run.queuePosition"> · 总队列第 {{ run.queuePosition }} 位</template>
+      </p>
       <small>{{ new Date(run.updatedAt).toLocaleString('zh-CN') }}</small>
       <a-alert v-if="run.error" type="error" show-icon :message="run.error" />
       <a-space v-if="run.through" wrap>
-        <a-button v-if="working(run)" size="small" :disabled="run.state === 'pausing' || running" @click="control(run, 'pause')">暂停</a-button>
+        <a-button v-if="working(run)" size="small" :disabled="run.state === 'pausing' || running" @click="control(run, 'pause')">{{ run.state === 'queued' ? '暂停排队' : '暂停' }}</a-button>
         <a-button v-if="run.state === 'paused' && !(run.scriptReady && run.through === 'script')" size="small" :disabled="running" @click="control(run, 'resume')">继续</a-button>
         <a-button v-if="run.state === 'failed'" size="small" :disabled="running" @click="control(run, 'retry')">重试当前步骤</a-button>
       </a-space>

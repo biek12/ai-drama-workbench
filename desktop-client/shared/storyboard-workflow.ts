@@ -16,10 +16,11 @@ export const pipelineStages = [
 ] as const
 export type PipelineStage = typeof pipelineStages[number][0]
 export type WorkflowStage = StoryboardStage | PipelineStage
-export type WorkflowLimit = 'script' | PipelineStage
+export type WorkflowLimit = 'cuts' | 'script' | PipelineStage
 export function stagesThrough(through?: WorkflowLimit): WorkflowStage[] {
   const base = storyboardStages.map(([key]) => key)
   if (!through) return base
+  if (through === 'cuts') return ['source', 'cuts']
   const source = base.slice(0, base.indexOf('script') + 1)
   if (through === 'script') return source
   if (through === 'adaptation') return [...source, through]
@@ -80,10 +81,29 @@ export interface PipelineBoard {
   image?: string
   video?: string
   videoPrompt?: string
+  source?: { sceneId: string; shotId: string; startMs: number; endMs: number; actions: string[]; characterIds: string[] }
+  edit?: AdaptationRowEdit
 }
+export interface AdaptationRowEdit {
+  durationMs: number
+  actionIndex: number
+  description: string
+  dialogue: string
+  camera: string
+  prompt: string
+  issue: string
+}
+export interface PhysicalCuts {
+  durationMs: number
+  cuts: number[]
+  confirmed: boolean
+  subtitles: TimedDialogue[]
+}
+export const minimumShotMs = 100
 export interface PipelineOutput {
   adaptation?: string
   adaptationSource?: { scriptHash: string; edited: boolean; changes: string[] }
+  adaptationReview?: { round: 1 | 2; confirmed: boolean }
   boards: PipelineBoard[]
   assets: PipelineAsset[]
   videoOptions?: PipelineVideoOptions
@@ -92,9 +112,12 @@ export interface PipelineOutput {
   stylePreset?: StylePreset
 }
 export type StageState = 'pending' | 'running' | 'done' | 'unavailable' | 'failed'
-export type WorkflowState = 'idle' | 'running' | 'pausing' | 'paused' | 'failed' | 'done' | 'partial'
+export type WorkflowState = 'idle' | 'queued' | 'running' | 'pausing' | 'paused' | 'failed' | 'done' | 'partial'
+export function workflowInProgress(state?: WorkflowState): boolean {
+  return state === 'queued' || state === 'running' || state === 'pausing'
+}
 export const workflowLabels: Record<WorkflowState, string> = {
-  idle: '尚未开始', running: '自动生成中', pausing: '正在保存进度', paused: '已暂停',
+  idle: '尚未开始', queued: '排队中', running: '自动生成中', pausing: '正在保存进度', paused: '已暂停',
   failed: '处理失败', done: '已完成', partial: '已生成预览 · 有待处理项',
 }
 export type StoryboardStyle = string
@@ -113,6 +136,8 @@ export interface WorkflowShot extends StoryboardShot {
   ambience?: string
   bgm?: string
   characters: string[]
+  characterEvidence?: { characterId: string; frame?: number; wardrobe: string }[]
+  sourceClip?: string
   views: string[]
   novel?: { text: string; source: string; similarity: number }
   video?: { id: string; url?: string; duration: number; width: number; height: number; fps: number; frames?: number }
@@ -133,6 +158,7 @@ export interface StoryboardWorkflow extends OutputEpisodeSelection {
   id: string
   revision: number
   state: WorkflowState
+  queuePosition?: number
   through?: WorkflowLimit
   style: StoryboardStyle
   stylePreset?: StylePreset
@@ -146,6 +172,7 @@ export interface StoryboardWorkflow extends OutputEpisodeSelection {
   characters: StoryboardCharacter[]
   script: string
   reverseScript?: ReverseScript
+  physicalCuts?: PhysicalCuts
   preview?: string
   pipeline?: PipelineOutput
   error?: string
@@ -155,14 +182,19 @@ export interface StoryboardWorkflowOperations {
   'controller/materials/readWorkflow': [OutputEpisodeSelection, StoryboardWorkflow | null]
   'controller/materials/startWorkflow': [OutputEpisodeSelection & { style: StoryboardStyle; budget: number; through?: WorkflowLimit; restart?: boolean; transcribe?: boolean }, StoryboardWorkflow]
   'controller/materials/controlWorkflow': [OutputEpisodeSelection & { action: 'pause' | 'resume' | 'retry'; through?: WorkflowLimit }, StoryboardWorkflow]
+  'controller/materials/savePhysicalCuts': [OutputEpisodeSelection & { revision: number; cuts?: number[] }, StoryboardWorkflow]
+  'controller/materials/saveAdaptationReview': [OutputEpisodeSelection & { revision: number; rows: AdaptationRowEdit[]; confirm: boolean; feedback?: string }, StoryboardWorkflow]
   'controller/materials/readPipelineProject': [{ dramaId: string }, PipelineProject]
   'controller/materials/listPipelineTitles': [undefined, Record<string, string>]
   'controller/materials/savePipelineProject': [{ dramaId: string; project: PipelineProject; styleSelection?: StyleVersion }, PipelineProject]
   'controller/materials/exportPipelineVideo': [OutputEpisodeSelection, number | null]
 }
 export type WorkflowSummary = OutputEpisodeSelection & Pick<StoryboardWorkflow, 'state' | 'updatedAt'> & {
+  queuePosition?: number
   stage?: string
   shotCount: number
+  physicalCuts?: { confirmed: boolean }
+  characterCount?: number
   generated: number
   scriptReady?: boolean
   scriptLength?: number
@@ -171,13 +203,14 @@ export type WorkflowSummary = OutputEpisodeSelection & Pick<StoryboardWorkflow, 
   budget?: number
   error?: string
   stageStates?: Partial<Record<WorkflowStage, StageState>>
-  pipeline?: { adapted: boolean; scriptLength?: number; boards: number; assets: number; images: number; artwork: number; videos: number; preview: boolean; exports: number; style?: StyleVersion & { name: string } }
+  pipeline?: { adapted: boolean; scriptLength?: number; boards: number; assets: number; images: number; artwork: number; videos: number; preview: boolean; exports: number; style?: StyleVersion & { name: string }; adaptationReview?: PipelineOutput['adaptationReview'] }
 }
 
 export function summarizeWorkflow(value: StoryboardWorkflow): WorkflowSummary {
   const { dramaId, outputId, episode, state, updatedAt, stages, shots, pipeline, through, budget, style, error } = value
-  return { dramaId, outputId, episode, state, updatedAt, through, budget, style, error,
+  return { dramaId, outputId, episode, state, queuePosition: value.queuePosition, updatedAt, through, budget, style, error,
     shotCount: shots.length, generated: shots.filter((shot) => shot.video).length,
+    physicalCuts: value.physicalCuts && { confirmed: value.physicalCuts.confirmed }, characterCount: value.characters.length,
     scriptReady: stages.some(({ key, state }) => key === 'script' && state === 'done'),
     scriptLength: value.script.length,
     stage: stages.find((stage) => stage.state === 'running' || stage.state === 'failed')?.label,
@@ -185,6 +218,7 @@ export function summarizeWorkflow(value: StoryboardWorkflow): WorkflowSummary {
     pipeline: pipeline && { adapted: !!pipeline.adaptation, scriptLength: pipeline.adaptation?.length, boards: pipeline.boards.length, assets: pipeline.assets.length,
       images: pipeline.boards.filter((board) => board.image).length, artwork: pipeline.assets.filter((asset) => asset.image).length,
       videos: pipeline.boards.filter((board) => board.video).length, preview: !!pipeline.preview, exports: pipeline.exports,
+      adaptationReview: pipeline.adaptationReview,
       style: pipeline.stylePreset && { id: pipeline.stylePreset.id, name: pipeline.stylePreset.name, version: pipeline.stylePreset.version } },
   }
 }

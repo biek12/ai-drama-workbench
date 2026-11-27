@@ -1,4 +1,4 @@
-import type { DialogueKind, ReverseScript, TimedDialogue, WorkflowShot } from '../../shared/storyboard-workflow'
+import { minimumShotMs, type AdaptationRowEdit, type DialogueKind, type PipelineBoard, type ReverseScript, type StoryboardWorkflow, type TimedDialogue, type WorkflowShot } from '../../shared/storyboard-workflow'
 
 export const scriptSubtitleExtensions = ['.srt', '.ass', '.ssa', '.vtt']
 
@@ -164,13 +164,17 @@ function splitScriptForAdaptation(script: string, maxBytes: number): string[] {
 
 export interface AdaptationUnit { scene: number; text: string }
 
-export function adaptationBatches(script: string, expectedScenes?: number): AdaptationUnit[][] {
+export function scriptScenes(script: string, expectedScenes?: number): string[] {
   const headings = [...script.matchAll(/^第[ \t]*(\d+)[ \t]*场(?=$|[ \t·：:、，。\r])/gm)]
   if (expectedScenes && (headings.length !== expectedScenes || headings.some((heading, index) => Number(heading[1]) !== index + 1))) {
     throw new Error('请保留原剧本按顺序排列的场次标题，再生成改编剧本')
   }
-  const scenes = headings.length ? headings.map((_, index) => script.slice(index ? headings[index]!.index : 0, headings[index + 1]?.index))
+  return headings.length ? headings.map((_, index) => script.slice(index ? headings[index]!.index : 0, headings[index + 1]?.index))
     : [script]
+}
+
+export function adaptationBatches(script: string, expectedScenes?: number): AdaptationUnit[][] {
+  const scenes = scriptScenes(script, expectedScenes)
   const maxBytes = 18_000
   const batches: AdaptationUnit[][] = []
   let used = maxBytes
@@ -201,4 +205,71 @@ export function readAdaptationBatch(result: unknown, batch: AdaptationUnit[]) {
     scenes.push({ scene: expected.scene, script: item.script.trim(), changes: item.changes.trim().slice(0, 1200) })
   }
   return { scenes, continuity: record.continuity.trim().slice(0, 1800) }
+}
+
+export function sourceBoards(value: StoryboardWorkflow): PipelineBoard[] {
+  const reverse = value.reverseScript
+  if (!value.physicalCuts?.confirmed || !reverse) throw new Error('请先确认原片切镜并完成剧本反推')
+  const sceneIds = new Map(reverse.scenes.flatMap(({ id, shotIds }) => shotIds.map((shotId) => [shotId, id])))
+  return value.shots.map((shot) => {
+    const sceneId = sceneIds.get(shot.id)
+    const startMs = Math.round((shot.beginSeconds ?? NaN) * 1000)
+    const endMs = Math.round((shot.endSeconds ?? NaN) * 1000)
+    if (!sceneId || !shot.sourceClip || !Number.isSafeInteger(endMs - startMs) || startMs >= endMs || !shot.description.trim()) {
+      throw new Error('原片分镜缺少片段、场次、时间码或动作记录')
+    }
+    const actions = [shot.description.slice(0, 320)]
+    for (const [index, view] of shot.views.entries()) {
+      if (!view || view === shot.description || !shot.viewsMatchFrames || !shot.grid[index]) continue
+      actions.push(`[${scriptTimecode(Math.round(shot.grid[index]!.atSeconds * 1000))}] ${view.slice(0, 240)}`)
+    }
+    const characters = value.characters.filter(({ id }) => shot.characters.includes(id))
+    const assets = characters.map(({ id, name }) => value.characters.some((item) => item.id !== id && item.name === name) ? `${name} · ${id.slice(0, 6)}` : name)
+    return { id: shot.id, description: '', dialogue: '', prompt: '', assets,
+      source: { sceneId, shotId: shot.id, startMs, endMs, actions, characterIds: characters.map(({ id }) => id) } }
+  })
+}
+
+const rowTextLimits = { description: 500, dialogue: 350, camera: 120, prompt: 650, issue: 350 } as const
+
+export function readAdaptationRow(input: unknown, source: NonNullable<PipelineBoard['source']>): AdaptationRowEdit | undefined {
+  if (!input || typeof input !== 'object') return
+  const row = input as Partial<AdaptationRowEdit>
+  const maxDuration = source.endMs - source.startMs
+  if (typeof row.durationMs !== 'number' || !Number.isSafeInteger(row.durationMs) ||
+    row.durationMs < Math.min(minimumShotMs, maxDuration) || row.durationMs > maxDuration ||
+    typeof row.actionIndex !== 'number' || !Number.isSafeInteger(row.actionIndex) || !source.actions[row.actionIndex]) return
+  for (const [key, limit] of Object.entries(rowTextLimits)) {
+    const value = row[key as keyof typeof rowTextLimits]
+    if (typeof value !== 'string' || value.length > limit) return
+  }
+  if (!row.description?.trim() || !row.camera?.trim() || !row.prompt?.trim()) return
+  return { durationMs: row.durationMs, actionIndex: row.actionIndex, description: row.description.trim(), dialogue: row.dialogue!.trim(),
+    camera: row.camera.trim(), prompt: row.prompt.trim(), issue: row.issue!.trim() }
+}
+
+export function readDirectedRows(input: unknown, boards: PipelineBoard[]): AdaptationRowEdit[] | undefined {
+  const rows = (input as { rows?: unknown } | null)?.rows
+  if (!Array.isArray(rows) || rows.length !== boards.length) return
+  const result: AdaptationRowEdit[] = []
+  for (const [index, board] of boards.entries()) {
+    const raw = rows[index]
+    const row = raw?.shotId === board.source!.shotId ? readAdaptationRow(raw, board.source!) : undefined
+    if (!row) return
+    result.push(row)
+  }
+  return result
+}
+
+export function renderAdaptation(value: StoryboardWorkflow, boards: PipelineBoard[]): string {
+  return value.reverseScript!.scenes.map((scene, index) => {
+    const rows = boards.flatMap((board, shotIndex) => {
+      if (board.source?.sceneId !== scene.id || !board.edit) return []
+      const { startMs, endMs, actions } = board.source
+      const { description, dialogue, durationMs, actionIndex, camera } = board.edit
+      return [`第 ${shotIndex + 1} 镜 [${scriptTimecode(startMs)}–${scriptTimecode(endMs)}] · ${durationMs / 1000} 秒\n` +
+        [description, dialogue && '对白：' + dialogue, '原片动作：' + actions[actionIndex], '运镜：' + camera].filter(Boolean).join('\n')]
+    })
+    return [`第 ${index + 1} 场${scene.location ? ' · ' + scene.location : ''}`, ...rows].join('\n\n')
+  }).join('\n\n')
 }

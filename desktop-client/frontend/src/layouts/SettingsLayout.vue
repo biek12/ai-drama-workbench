@@ -7,13 +7,13 @@ import { ipcMode, isEE } from '../utils/ipcRenderer'
 
 const route = useRoute()
 const canDisplaySettings = computed(() => isEE || (ipcMode === 'mock' &&
-  (route.name === RouteName.settingsPaths || route.name === RouteName.settingsMaterials)))
+  (route.name === RouteName.settingsPaths || route.name === RouteName.settingsMaterials || route.name === RouteName.settingsSystem)))
 
 const tabs = [
   { name: RouteName.settingsPaths, label: '转码' },
   { name: RouteName.settingsAi, label: 'AI' },
   { name: RouteName.settingsMaterials, label: '成本报表' },
-  { name: RouteName.settingsSystem, label: '清理' },
+  { name: RouteName.settingsSystem, label: '系统' },
   { name: RouteName.settingsAbout, label: '关于' },
 ]
 </script>

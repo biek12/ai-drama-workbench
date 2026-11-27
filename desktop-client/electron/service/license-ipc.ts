@@ -1,10 +1,20 @@
 import { app, ipcMain } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
-import type { LicenseOperations } from '../../shared/licensing'
+import type { Authorization, LicenseOperations } from '../../shared/licensing'
 import type { IPCResult } from '../../shared/settings'
 import { CloudError } from './cloud'
 import { licensing } from './license-session'
+import { restoreStoryboardQueue } from './storyboard-workflow'
+
+async function restoreAfterAuthorization<T extends Authorization | null>(request: Promise<T>): Promise<T> {
+  const result = await request
+  if (!result || result.license.state === 'active' && result.device.state === 'bound') {
+    try { restoreStoryboardQueue() }
+    catch (error) { console.error('Failed to restore storyboard queue', error) }
+  }
+  return result
+}
 
 export function registerLicenseIpc(window: BrowserWindow): void {
   const channels: string[] = []
@@ -34,11 +44,11 @@ export function registerLicenseIpc(window: BrowserWindow): void {
   }
 
   handle('controller/auth/deviceInfo', () => licensing.deviceInfo())
-  handle('controller/auth/status', () => licensing.status())
-  handle('controller/auth/recover', () => licensing.recover())
-  handle('controller/auth/activate', (input) => licensing.activate(input?.license_key, false))
-  handle('controller/auth/switchLicense', (input) => licensing.activate(input?.new_license_key, true))
-  handle('controller/auth/logout', () => licensing.logout())
+  handle('controller/auth/status', () => restoreAfterAuthorization(licensing.status()))
+  handle('controller/auth/recover', () => restoreAfterAuthorization(licensing.recover()))
+  handle('controller/auth/activate', (input) => restoreAfterAuthorization(licensing.activate(input?.license_key, false)))
+  handle('controller/auth/switchLicense', (input) => restoreAfterAuthorization(licensing.activate(input?.new_license_key, true)))
+  handle('controller/auth/logout', () => restoreAfterAuthorization(licensing.logout()))
   handle('controller/auth/resetUnreadableCredentials', () => licensing.resetUnreadableCredentials())
   handle('controller/auth/devices', () => licensing.devices())
   handle('controller/auth/unbindEligibility', (input) => licensing.eligibility(input?.device_id))

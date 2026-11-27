@@ -117,7 +117,7 @@ const routerMap = [
             path: 'system',
             name: RouteName.settingsSystem,
             component: () => import('../views/settings/system/SystemPage.vue'),
-            meta: { title: '存储清理' },
+            meta: { title: '系统设置' },
           },
           {
             path: 'about',

@@ -7,7 +7,7 @@ import type { StyleOperations } from '../../../shared/style-presets'
 import { discardPreviewStyle, listPreviewStyles, polishPreviewStyle, quotePreviewStyle, removePreviewStyle, savePreviewStyle } from './style-presets'
 import { createPreviewCanvas, listPreviewCanvases, readPreviewCanvas, updatePreviewCanvas } from './storyboard-canvas'
 import { bindPreviewAsset, createPreviewAsset, discardPreviewPolish, editPreviewAsset, polishPreviewAsset, previewAsset, previewAssets, previewBindings, previewUsage, quotePreviewPolish, reviewPreviewAsset, unbindPreviewAsset } from './personal-assets'
-import { controlDemoWorkflow, listDemoWorkflows, readDemoPipelineProject, readDemoWorkflow, saveDemoPipelineProject, startDemoWorkflow } from './storyboard-workflow'
+import { controlDemoWorkflow, listDemoWorkflows, readDemoPipelineProject, readDemoWorkflow, saveDemoAdaptation, saveDemoCuts, saveDemoPipelineProject, startDemoWorkflow } from './storyboard-workflow'
 import { ipcApiRoute } from '../api/index.js'
 import {
   previewDefaultDirectories, previewDrama, previewLibrary, previewPreferences, previewProductionRuns, previewReportProfile,
@@ -99,6 +99,8 @@ const handlers = new Map<string, (input: unknown) => unknown>([
   ['controller/materials/readWorkflow', (input) => wrap(readDemoWorkflow(input as MaterialOperations['controller/materials/readWorkflow'][0]))],
   ['controller/materials/startWorkflow', (input) => wrap(startDemoWorkflow(input as MaterialOperations['controller/materials/startWorkflow'][0]))],
   ['controller/materials/controlWorkflow', (input) => wrap(controlDemoWorkflow(input as MaterialOperations['controller/materials/controlWorkflow'][0]))],
+  ['controller/materials/savePhysicalCuts', (input) => wrap(saveDemoCuts(input as MaterialOperations['controller/materials/savePhysicalCuts'][0]))],
+  ['controller/materials/saveAdaptationReview', (input) => wrap(saveDemoAdaptation(input as MaterialOperations['controller/materials/saveAdaptationReview'][0]))],
   ['controller/materials/readPipelineProject', (input) => {
     const { dramaId } = input as MaterialOperations['controller/materials/readPipelineProject'][0]
     const drama = previewDrama({ id: dramaId })?.drama

@@ -5,28 +5,29 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { app, dialog, type BrowserWindow } from 'electron'
 import type { OutputEpisodeSelection } from '../../shared/production'
-import { newStoryboardWorkflow, pipelineGenres, pipelineStages, qualityLabels, stagesThrough, storyboardOriginal, summarizeWorkflow, type PipelineProject, type ReverseScript, type StoryboardWorkflow, type StoryboardWorkflowOperations, type TimedDialogue, type WorkflowShot, type WorkflowStage, type WorkflowSummary } from '../../shared/storyboard-workflow'
+import { newStoryboardWorkflow, pipelineGenres, pipelineStages, qualityLabels, stagesThrough, storyboardOriginal, summarizeWorkflow, workflowInProgress, type PipelineProject, type ReverseScript, type StoryboardWorkflow, type StoryboardWorkflowOperations, type TimedDialogue, type WorkflowShot, type WorkflowStage, type WorkflowSummary } from '../../shared/storyboard-workflow'
 import { composeVisualPrompt, systemStyles, sourceStyle, visualStyleDirection } from '../../shared/style-presets'
 import { CloudError } from './cloud'
 import { createMaterialQuote, discardMaterialQuote, readMaterialJob, submitMaterialQuote, type MaterialQuote } from './material-cloud'
 import { frameAt, readEpisodeDialogue, readMaterialFile } from './material-media'
 import { resolveStoryboardEpisode } from './media-ipc'
 import { decodeVideo, extractSpeechTrack, fileDigest, mediaTool, probeVideo } from './production-media'
-import { database } from './settings-store'
+import { database, getStoryboardConcurrency } from './settings-store'
 import { getLibraryDrama } from './drama-library-store'
 import { licensing } from './license-session'
 import { StoryboardRunner } from './storyboard-runner'
-import { indexNovel, shotIntervals } from './storyboard-local'
+import { detectShotCuts, indexNovel, physicalCutIntervals, shotIntervals, writeSourceClip } from './storyboard-local'
 import { projectAssetDirections } from './personal-asset-store'
-import { executePipelineStage, PipelineArtifactError, readPipelineProject, recordPipelineGenre } from './script-pipeline'
+import { applyAdaptationRow, executePipelineStage, PipelineArtifactError, readPipelineProject, recordPipelineGenre } from './script-pipeline'
 import { resolveStylePreset } from './style-presets'
-import { buildReverseScript, mergeRecognizedDialogue, parseScriptSubtitles, renderReverseScript } from './storyboard-script'
+import { buildReverseScript, mergeRecognizedDialogue, parseScriptSubtitles, readAdaptationRow, renderAdaptation, renderReverseScript } from './storyboard-script'
 import { recognizeLocalDialogue } from './script-recognition'
 
 interface CloudWork { key: string; requestId: string; quote: MaterialQuote; jobId?: string; failed?: boolean }
 interface DialogueEvidence { cues: TimedDialogue[]; source: ReverseScript['dialogueSource']; audio: boolean }
 interface StoredWorkflow extends StoryboardWorkflow {
   license: string
+  queueOrder?: number
   fingerprint?: string
   sourceHash?: string
   duration?: number
@@ -39,7 +40,7 @@ interface StoredWorkflow extends StoryboardWorkflow {
   pipelineVersions?: Partial<Record<WorkflowStage, number>>
   transcribe?: boolean
   dialogueEvidence?: DialogueEvidence
-  adaptationInput?: { text: string; edited: boolean; assetDirections: string }
+  adaptationInput?: { text: string; edited: boolean; assetDirections: string; feedback?: string }
 }
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const keyFor = (input: OutputEpisodeSelection, license?: string) => hash(JSON.stringify(license
@@ -56,21 +57,24 @@ function persist(value: StoredWorkflow) {
   storage().prepare('INSERT INTO storyboard_workflow (id, drama_id, value) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value')
     .run(value.id, value.dramaId, JSON.stringify(value))
 }
+function prepareStoredWorkflow(saved: StoredWorkflow) {
+  saved.stylePreset ??= systemStyles.find(({ id }) => id === saved.style) ?? sourceStyle
+  for (const [key, label] of pipelineStages) {
+    if (!saved.stages.some((stage) => stage.key === key)) saved.stages.push({ key, label, state: 'pending' })
+  }
+  return saved
+}
+
 function load(input: OutputEpisodeSelection): StoredWorkflow | undefined {
   const license = licensing.currentLicenseID()
   if (!license) return
+  restoreStoryboardQueue()
   for (const id of [keyFor(input, license), keyFor(input)]) {
     const current = runner.current(id)
     if (current?.license === license) return current
     const row = storage().prepare('SELECT value FROM storyboard_workflow WHERE id = ?').get(id)
     const saved = typeof row?.value === 'string' ? JSON.parse(row.value) as StoredWorkflow : undefined
-    if (saved?.license === license) {
-      saved.stylePreset ??= systemStyles.find(({ id }) => id === saved.style) ?? sourceStyle
-      for (const [key, label] of pipelineStages) {
-        if (!saved.stages.some((stage) => stage.key === key)) saved.stages.push({ key, label, state: 'pending' })
-      }
-      return saved
-    }
+    if (saved?.license === license) return prepareStoredWorkflow(saved)
   }
 }
 async function atomic(file: string, bytes: string | Buffer) {
@@ -251,15 +255,21 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
     value.aspectRatio = ratio > 1.15 ? '16:9' : ratio < 0.85 ? '9:16' : '1:1'
     checkpoint()
   } else if (stage === 'cuts') {
+    if (value.through === 'cuts' && !value.physicalCuts) {
+      const durationMs = Math.round(value.duration! * 1000)
+      const dialogue = await readEpisodeDialogue(file, durationMs)
+      value.intervals = physicalCutIntervals(durationMs, await detectShotCuts(file))
+      value.physicalCuts = { durationMs, cuts: value.intervals.slice(1).map(([begin]) => Math.round(begin * 1000)),
+        confirmed: false, subtitles: dialogue.cues }
+      checkpoint()
+    }
     if (!value.intervals) {
-      const { stderr } = await mediaTool('ffmpeg', ['-nostdin', '-nostats', '-v', 'info', '-threads', '2', '-i', file, '-map', '0:V:0', '-an',
-        '-vf', "setpts=PTS-STARTPTS,scale=320:-2,select='gt(scene,0.32)',showinfo", '-f', 'null', '-'], 300000)
-      value.intervals = shotIntervals(value.duration!, Array.from(stderr.toString().matchAll(/pts_time:([0-9.]+)/g), (match) => Number(match[1])))
+      value.intervals = shotIntervals(value.duration!, (await detectShotCuts(file)).map((at) => at / 1000))
       checkpoint()
     }
     for (const [index, [begin, end]] of value.intervals.entries()) {
       if (value.state === 'pausing') return
-      const id = hash(value.id + ':' + index).slice(0, 24)
+      const id = hash(value.id + ':' + (value.physicalCuts ? `${begin}:${end}` : index)).slice(0, 24)
       if (value.shots.some((shot) => shot.id === id)) continue
       async function sample(ratio: number, bound: number) {
         const at = begin + (end - begin) * ratio
@@ -281,8 +291,11 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
         grid.push({ atSeconds: frame.atSeconds })
         images.push(name)
       }
+      const sourceClip = value.physicalCuts ? `${id}-source.mp4` : undefined
+      if (sourceClip) await writeSourceClip(file, path.join(root, sourceClip), begin, end)
       value.images[id] = { main, grid: images }
-      value.shots.push({ id, atSeconds, beginSeconds: begin, endSeconds: end, grid, description: '', characters: [], views: [] })
+      value.shots.push({ id, atSeconds, beginSeconds: begin, endSeconds: end, grid, description: '', characters: [], views: [], sourceClip })
+      value.shots.sort((a, b) => a.beginSeconds! - b.beginSeconds!)
       checkpoint()
     }
   } else if (stage === 'analysis') {
@@ -303,7 +316,7 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
             '只有存在明确换场或明显的时间跳跃，startsScene 才为 true。存疑时为 false。',
             ...(previous ? [`上一镜场地和动作：${previous.location ?? ''} · ${previous.description.slice(0, 240)}`] : []),
             'description 概括动作与背景。views 是四项字符串，分别对应起幅、动作A、动作B、落幅。每项只记录该参考图能支持的景别、机位、动作和背景，信息不足填空字符串。',
-            'characters 为 {id,name,appearance,wardrobe} 数组，已知人物沿用目录 id，陌生人物用新的短代号，未知姓名使用外观代称。',
+            'characters 必须是 {id,name,appearance,wardrobe,frame} 数组。只记录在画面中可辨认的出场人物，画外说话者不算，无人物填 []。已知人物沿用目录 id，新人物使用包含其区别特征的短代号，姓名未知用外观代称。wardrobe 记录该镜服装，frame 为代表图编号 0–4，0 对应主画面，其余按附图顺序。',
             'roles 分述主要人物和配角的外观和衣装。scale 景别、angle 角度、camera 运镜。prompt 描述该镜头的主体、动作与镜头语言，共用的重制风格会在生成时添加。不得根据静帧编造台词、配乐、原著或质量评分。',
             ...(classify ? [`在 shots[0] 中附加 genre。结合原剧名和镜头内容，从${pipelineGenres.join('、')}中选出最符合原剧的一项，证据不足时留空。`] : []),
             '根据原片记录剧情、角色身份、服装和动作。重制的视觉要求仅用于提示词中的画面表现。',
@@ -322,10 +335,13 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
         throw new Error('画面分析返回的 JSON 无法读取，可重试该镜头')
       }
       const result = parsed?.shots?.[0]
-      if (parsed?.shots?.length !== 1 || !text(result?.description)) {
+      const characterItems: unknown[] | undefined = Array.isArray(result?.characters) ? result.characters : undefined
+      if (parsed?.shots?.length !== 1 || !text(result?.description) || (value.physicalCuts && (!characterItems ||
+        characterItems.length > 40 || characterItems.some((item) => !item || typeof item !== 'object' ||
+          !('id' in item && text(item.id, 60)) || !('name' in item && text(item.name, 100)))))) {
         value.cloud[jobKey]!.failed = true
         checkpoint()
-        throw new Error('云端画面分析没有返回该镜头的结构化描述')
+        throw new Error('云端画面分析没有返回该镜头的结构化描述或角色清单')
       }
       const genreHint = pipelineGenres.find((genre) => genre === text(result.genre, 30))
       const rawViews: unknown[] = Array.isArray(result.views) ? result.views : []
@@ -334,12 +350,17 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
         startsScene: result.startsScene === true, viewsMatchFrames,
         scale: text(result.scale, 40), angle: text(result.angle, 40), camera: text(result.camera, 80),
         views: rawViews.slice(0, 12).map((item) => text(item, 1600)) })
-      for (const item of Array.isArray(result.characters) ? result.characters.slice(0, 20) : []) {
+      shot.characterEvidence = []
+      for (const item of Array.isArray(result.characters) ? result.characters.slice(0, 40) : []) {
         if (!text(item?.name, 100) || !text(item?.id, 60)) continue
         const rawId = text(item.id, 60)
         const id = value.characters.some((character) => character.id === rawId) ? rawId : hash(value.dramaId + ':' + rawId).slice(0, 24)
         if (!value.characters.some((character) => character.id === id)) value.characters.push({ id, name: text(item.name, 100), appearance: text(item.appearance, 2000), wardrobe: text(item.wardrobe, 2000) })
-        if (!shot.characters.includes(id)) shot.characters.push(id)
+        if (!shot.characters.includes(id)) {
+          shot.characters.push(id)
+          shot.characterEvidence.push({ characterId: id, wardrobe: text(item.wardrobe, 2000),
+            frame: Number.isInteger(item.frame) && item.frame >= 0 && item.frame <= shot.grid.length ? Number(item.frame) : undefined })
+        }
       }
       value.analyzed.push(shot.id)
       checkpoint()
@@ -488,7 +509,9 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
       const projectRow = database().prepare('SELECT value FROM storyboard_project WHERE drama_id = ?').get(value.dramaId)
       const saved = projectRow ? JSON.parse(String(projectRow.value)) as { scripts?: Record<string, string> } : undefined
       const edited = saved?.scripts?.[JSON.stringify([value.outputId, value.episode])]?.trim()
-      value.adaptationInput = { text: edited || value.script, edited: !!edited, assetDirections: projectAssetDirections(value.license, value.dramaId).slice(0, 2400) }
+      value.adaptationInput = {
+        text: edited || value.script, edited: !!edited, assetDirections: projectAssetDirections(value.license, value.dramaId).slice(0, 2400),
+      }
       checkpoint()
     }
     const version = value.pipelineVersions?.[stage] ?? 0
@@ -511,13 +534,43 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
     }
   }
 }
-const runner = new StoryboardRunner<StoredWorkflow>(persist, execute)
+const runner = new StoryboardRunner<StoredWorkflow>(persist, execute, (value) => value.license === licensing.currentLicenseID())
+let restoredLicense: string | undefined
+
+export function setStoryboardConcurrency(concurrency: number) {
+  runner.setConcurrency(concurrency)
+}
+
+export function restoreStoryboardQueue() {
+  const license = licensing.currentLicenseID()
+  if (!license) {
+    restoredLicense = undefined
+    return
+  }
+  if (license === restoredLicense) {
+    runner.drain()
+    return
+  }
+  const rows = storage().prepare(`SELECT value FROM storyboard_workflow
+    WHERE json_extract(value, '$.license') = ? AND json_extract(value, '$.state') IN ('queued', 'running', 'pausing')`).all(license)
+  const pending = rows.map(({ value }) => prepareStoredWorkflow(JSON.parse(String(value)) as StoredWorkflow))
+    .sort((a, b) => Number(a.state === 'queued') - Number(b.state === 'queued') ||
+      (a.queueOrder ?? Date.parse(a.updatedAt)) - (b.queueOrder ?? Date.parse(b.updatedAt)))
+  runner.setConcurrency(getStoryboardConcurrency())
+  for (const value of pending) {
+    if (runner.current(value.id)) continue
+    if (value.state === 'pausing') runner.pause(value)
+    else runner.start(value)
+  }
+  restoredLicense = license
+}
 
 function publicValue(value: StoredWorkflow, preview: (file: string) => string): StoryboardWorkflow {
   const { images } = value
   const result: StoryboardWorkflow = { id: value.id, dramaId: value.dramaId, outputId: value.outputId, episode: value.episode, revision: value.revision,
-    state: value.state, through: value.through, style: value.style, stylePreset: value.stylePreset, budget: value.budget, reserved: value.reserved, createdAt: value.createdAt, updatedAt: value.updatedAt,
-    stages: value.stages, characters: value.characters, shots: [], script: value.script, reverseScript: value.reverseScript, error: value.error }
+    state: value.state, queuePosition: runner.position(value.id), through: value.through, style: value.style, stylePreset: value.stylePreset, budget: value.budget, reserved: value.reserved, createdAt: value.createdAt, updatedAt: value.updatedAt,
+    stages: value.stages, characters: value.characters, shots: [], script: value.script, reverseScript: value.reverseScript,
+    physicalCuts: value.physicalCuts, error: value.error }
   const root = rootFor(value)
   const pipeline = value.pipeline
   const media = (file?: string) => file ? preview(path.join(root, file)) : undefined
@@ -525,34 +578,47 @@ function publicValue(value: StoredWorkflow, preview: (file: string) => string): 
     pipeline: pipeline && { ...structuredClone(pipeline), preview: media(pipeline.preview),
       assets: pipeline.assets.map((asset) => ({ ...asset, image: media(asset.image) })),
       boards: pipeline.boards.map((board) => ({ ...board, image: media(board.image), video: media(board.video) })) },
-    shots: value.shots.map((shot) => ({ ...structuredClone(shot), image: images[shot.id] ? preview(path.join(root, images[shot.id]!.main)) : undefined,
+    shots: value.shots.map((shot) => ({ ...structuredClone(shot), sourceClip: media(shot.sourceClip), image: images[shot.id] ? preview(path.join(root, images[shot.id]!.main)) : undefined,
       grid: shot.grid.map((frame, index) => ({ ...frame, image: images[shot.id]?.grid[index] ? preview(path.join(root, images[shot.id]!.grid[index]!)) : undefined })),
       generatedGrid: shot.generatedGrid?.map((frame, index) => ({ ...frame, image: preview(path.join(root, `${shot.id}-result-${index}.png`)) })),
       video: shot.video ? { ...shot.video, url: preview(path.join(root, `${shot.id}.mp4`)) } : undefined })) }
 }
 export async function readStoryboardWorkflow(input: OutputEpisodeSelection, preview: (file: string) => string) {
   const value = load(input)
-  if (!value) return null
-  if (value.state === 'running' && !runner.current(value.id)) runner.start(value)
-  if (value.state === 'pausing' && !runner.current(value.id)) { value.state = 'paused'; runner.checkpoint(value) }
-  return publicValue(value, preview)
+  return value ? publicValue(value, preview) : null
 }
 const scriptReady = (value: StoredWorkflow) => value.stages.some(({ key, state }) => key === 'script' && state === 'done')
 
 export async function startStoryboardWorkflow(input: StoryboardWorkflowOperations['controller/materials/startWorkflow'][0], preview: (file: string) => string) {
   await resolveStoryboardEpisode(input)
-  if (!Number.isSafeInteger(input.budget) || input.budget <= 0 || input.budget > 10_000_000_000) throw new Error('自动生成预算无效')
+  if (!Number.isSafeInteger(input.budget) || input.budget < (input.through === 'cuts' ? 0 : 1) || input.budget > 10_000_000_000) throw new Error('自动生成预算无效')
   if (input.transcribe !== undefined && (typeof input.transcribe !== 'boolean' || input.through !== 'script')) throw new Error('云端对白识别选项无效')
-  if (input.through && input.through !== 'script' && (input.outputId !== storyboardOriginal || !pipelineStages.some(([key]) => key === input.through))) {
+  if (input.through && (input.outputId !== storyboardOriginal || !['script', 'cuts', ...pipelineStages.map(([key]) => key)].includes(input.through))) {
     throw new Error('流水线阶段无效')
   }
   const license = licensing.currentLicenseID()
   if (!license) throw new Error('请先激活工作台')
   const existing = load(input)
+  if (existing && runner.current(existing.id)) return publicValue(existing, preview)
+  const review = existing?.pipeline?.adaptationReview
+  if (input.through === 'script' && !existing?.physicalCuts?.confirmed) throw new Error('请先完成并确认原片分镜切割')
+  if (input.through === 'adaptation') {
+    if (review && !(existing?.state === 'failed' && existing.through === 'adaptation' && existing.adaptationInput?.feedback)) {
+      if (!input.restart) return publicValue(existing!, preview)
+      throw new Error('请在改编分镜表中提交一次人工反馈')
+    }
+    if (!existing?.physicalCuts?.confirmed || !scriptReady(existing)) throw new Error('请先完成并确认原片分镜切割，再反推剧本')
+  }
+  if (review && !review.confirmed && input.through && !['cuts', 'script', 'adaptation'].includes(input.through)) {
+    throw new Error('请先审核并确认改编分镜表')
+  }
   if (existing && existing.state !== 'idle') {
-    if (runner.current(existing.id)) return publicValue(existing, preview)
     if (existing.style !== input.style) throw new Error('当前任务已开始，请继续使用本任务的风格')
-    if (existing.state === 'failed' && existing.through !== input.through &&
+    if (input.through === 'cuts') {
+      if (!existing.physicalCuts) resetPhysicalCuts(existing)
+      else if (existing.stages.some(({ key, state }) => key === 'cuts' && state === 'done')) return publicValue(existing, preview)
+    }
+    if (existing.state === 'failed' && input.through !== 'cuts' && existing.through !== input.through &&
       existing.stages.some(({ key, state }) => state === 'failed' && stagesThrough(existing.through).includes(key))) {
       throw new Error('请先重试本集失败的步骤')
     }
@@ -562,7 +628,7 @@ export async function startStoryboardWorkflow(input: StoryboardWorkflowOperation
     if (input.through === 'script' && scriptReady(existing)) return publicValue(existing, preview)
     if (input.transcribe === true) existing.transcribe = true
     else if (input.transcribe === false && !existing.cloud['script-speech:' + (existing.pipelineVersions?.script ?? 0)]) existing.transcribe = false
-    if (input.through && input.through !== 'script' && (existing.through !== input.through || input.restart || !existing.pipelineProject)) {
+    if (input.through && !['script', 'cuts'].includes(input.through) && (existing.through !== input.through || input.restart || !existing.pipelineProject)) {
       existing.pipelineProject = readPipelineProject(input.dramaId)
     }
     existing.through = input.through
@@ -572,7 +638,7 @@ export async function startStoryboardWorkflow(input: StoryboardWorkflowOperation
   }
   const value: StoredWorkflow = { ...newStoryboardWorkflow({ dramaId: input.dramaId, outputId: input.outputId, episode: input.episode }, keyFor(input, license), input.style, input.budget),
     through: input.through, license, stylePreset: resolveStylePreset(license, input.style), cloud: {}, analyzed: [], images: {}, transcribe: input.transcribe,
-    pipelineProject: input.through && input.through !== 'script' ? readPipelineProject(input.dramaId) : undefined }
+    pipelineProject: input.through && !['script', 'cuts'].includes(input.through) ? readPipelineProject(input.dramaId) : undefined }
   return publicValue(runner.start(value), preview)
 }
 export async function controlStoryboardWorkflow(input: StoryboardWorkflowOperations['controller/materials/controlWorkflow'][0], preview: (file: string) => string) {
@@ -586,13 +652,113 @@ export async function controlStoryboardWorkflow(input: StoryboardWorkflowOperati
     value.through = undefined
   }
   if (input.action === 'pause') return publicValue(runner.pause(value), preview)
-  if (value.state === 'running' || value.state === 'pausing') return publicValue(value, preview)
+  if (workflowInProgress(value.state)) return publicValue(value, preview)
   if (input.action === 'retry') {
     // 仅明确失败的云端作业重新报价；网络超时、下载失败沿用原作业。
     clearFailedJobs(value)
     for (const stage of value.stages) if (stage.state === 'unavailable') stage.state = 'pending'
   }
   return publicValue(runner.start(value), preview)
+}
+
+function resetPhysicalCuts(value: StoredWorkflow) {
+  restartPipeline(value, 'script')
+  for (const stage of value.stages) {
+    if (stage.key === 'source' || pipelineStages.some(([key]) => key === stage.key)) continue
+    stage.state = 'pending'
+    stage.message = undefined
+  }
+  value.intervals = undefined
+  value.shots = []
+  value.images = {}
+  value.preview = undefined
+  value.pipelineProject = undefined
+}
+
+function editableWorkflow(input: OutputEpisodeSelection & { revision: number }) {
+  const value = load(input)
+  if (input.outputId !== storyboardOriginal || !value) throw new Error('未找到原片分集')
+  if (runner.current(value.id) || workflowInProgress(value.state)) throw new Error('等待当前处理完成后再编辑')
+  if (value.revision !== input.revision) throw new Error('分集结果已更新，请重新打开后再编辑')
+  return value
+}
+
+export function savePhysicalCuts(input: StoryboardWorkflowOperations['controller/materials/savePhysicalCuts'][0], preview: (file: string) => string) {
+  const value = editableWorkflow(input)
+  const physical = value.physicalCuts
+  if (!physical) throw new Error('请先扫描原片切点')
+  if (input.cuts === undefined) {
+    if (!value.stages.some(({ key, state }) => key === 'cuts' && state === 'done')) throw new Error('请先完成原片分镜切割')
+    physical.confirmed = true
+    runner.checkpoint(value)
+  } else {
+    const intervals = physicalCutIntervals(physical.durationMs, input.cuts, true)
+    const unchanged = new Map(value.shots.map((shot) => [`${shot.beginSeconds}:${shot.endSeconds}`, shot]))
+    const images = value.images
+    resetPhysicalCuts(value)
+    // 保留边界没变的物理素材。新边界重新抽帧，分析结果随场次顺序重新建立。
+    for (const [begin, end] of intervals) {
+      const shot = unchanged.get(`${begin}:${end}`)
+      if (!shot?.sourceClip) continue
+      value.shots.push({ id: shot.id, atSeconds: shot.atSeconds, beginSeconds: begin, endSeconds: end, grid: shot.grid,
+        sourceClip: shot.sourceClip, description: '', characters: [], views: [] })
+      value.images[shot.id] = images[shot.id]!
+    }
+    value.intervals = intervals
+    physical.cuts = [...input.cuts]
+    physical.confirmed = false
+    value.through = 'cuts'
+    runner.start(value)
+  }
+  return publicValue(value, preview)
+}
+
+export function saveAdaptationReview(input: StoryboardWorkflowOperations['controller/materials/saveAdaptationReview'][0], preview: (file: string) => string) {
+  const value = editableWorkflow(input)
+  const output = value.pipeline
+  const review = output?.adaptationReview
+  if (!output || !review) throw new Error('请先生成可审核的改编分镜')
+  if (!value.stages.some(({ key, state }) => key === 'adaptation' && state === 'done')) throw new Error('请先完成当前改编处理')
+  if (typeof input.confirm !== 'boolean' || !Array.isArray(input.rows) || input.rows.length !== output.boards.length ||
+    (input.feedback !== undefined && (typeof input.feedback !== 'string' || input.feedback.length > 1200))) throw new Error('改编分镜审核数据无效')
+  const edits = output.boards.map((board, index) => board.source && readAdaptationRow(input.rows[index], board.source))
+  const invalid = edits.findIndex((row) => !row)
+  if (invalid >= 0) throw new Error(`第 ${invalid + 1} 镜的时长、动作锚点或文本字段无效`)
+  if (input.confirm && edits.some((row) => row?.issue)) throw new Error('请先处理表中的画面支撑缺口')
+  const feedback = input.feedback?.trim()
+  if (input.feedback !== undefined && (!feedback || input.confirm || review.confirmed || review.round !== 1 ||
+    !value.adaptationInput || value.adaptationInput.feedback)) throw new Error('本集只可在首次确认前提交一次人工反馈')
+  let changed = false
+  for (const [index, board] of output.boards.entries()) {
+    const row = edits[index]!
+    if (JSON.stringify(row) === JSON.stringify(board.edit)) continue
+    applyAdaptationRow(board, row)
+    board.image = board.video = board.videoPrompt = undefined
+    changed = true
+  }
+  if (changed) {
+    output.adaptation = renderAdaptation(value, output.boards)
+    output.preview = undefined
+    for (const stage of ['stills', 'pipelineVideo', 'pipelineExport'] as const) resetStage(value, stage)
+  }
+  if (changed || input.confirm || feedback) review.confirmed = input.confirm
+  const boardsStage = value.stages.find(({ key }) => key === 'boards')!
+  boardsStage.state = review.confirmed ? 'done' : 'pending'
+  if (feedback) {
+    value.adaptationInput!.feedback = feedback
+    resetStage(value, 'adaptation')
+    value.through = 'adaptation'
+    runner.start(value)
+  } else runner.checkpoint(value)
+  return publicValue(value, preview)
+}
+
+function resetStage(value: StoredWorkflow, key: WorkflowStage) {
+  const stage = value.stages.find((item) => item.key === key)!
+  stage.state = 'pending'
+  stage.message = undefined
+  const versions = value.pipelineVersions ??= {}
+  versions[key] = (versions[key] ?? 0) + 1
 }
 
 function restartPipeline(value: StoredWorkflow, target: NonNullable<StoryboardWorkflow['through']>) {
@@ -617,6 +783,7 @@ function restartPipeline(value: StoredWorkflow, target: NonNullable<StoryboardWo
     value.characters = []
     for (const shot of value.shots) {
       shot.characters = []
+      shot.characterEvidence = undefined
       shot.genreHint = undefined
       shot.location = undefined
       shot.startsScene = undefined
@@ -629,6 +796,7 @@ function restartPipeline(value: StoredWorkflow, target: NonNullable<StoryboardWo
   if (affected.includes('adaptation')) {
     value.pipeline.adaptation = undefined
     value.pipeline.adaptationSource = undefined
+    value.pipeline.adaptationReview = undefined
   }
   if (affected.includes('boards')) {
     value.pipeline.boards = []
@@ -669,18 +837,12 @@ function clearFailedJobs(value: StoredWorkflow) {
 
 export function listStoryboardWorkflows(dramaId: string): WorkflowSummary[] {
   if (typeof dramaId !== 'string' || !getLibraryDrama(dramaId)) throw new Error('找不到这部剧')
-  const rows = storage().prepare('SELECT value FROM storyboard_workflow WHERE drama_id = ?').all(dramaId)
   const license = licensing.currentLicenseID()
+  if (!license) return []
+  restoreStoryboardQueue()
+  const rows = storage().prepare('SELECT value FROM storyboard_workflow WHERE drama_id = ?').all(dramaId)
   return rows.map((row) => JSON.parse(String(row.value)) as StoredWorkflow).filter((value) => value.license === license).map((stored) => {
-    if (stored.outputId !== storyboardOriginal || !['running', 'pausing'].includes(stored.state)) return summarizeWorkflow(stored)
-    const value = load(stored) ?? stored
-    if (!runner.current(value.id)) {
-      if (value.state === 'running') runner.start(value)
-      if (value.state === 'pausing') {
-        value.state = 'paused'
-        runner.checkpoint(value)
-      }
-    }
-    return summarizeWorkflow(value)
+    const value = runner.current(stored.id) ?? stored
+    return { ...summarizeWorkflow(value), queuePosition: runner.position(value.id) }
   })
 }

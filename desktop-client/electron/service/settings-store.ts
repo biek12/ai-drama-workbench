@@ -9,6 +9,7 @@ import {
   directoryLabels,
   imageEdgeLimit,
   imageLimit,
+  maxStoryboardConcurrency,
   transcodePresets,
   videoProcessingModes,
 } from '../../shared/settings'
@@ -163,6 +164,10 @@ export function getPreferences(): PreferenceSnapshot {
   return effectivePreferences(stored.revision, stored.values)
 }
 
+export function getStoryboardConcurrency(): number {
+  return storedPreferences().values.storyboardConcurrency ?? defaultPreferences.storyboardConcurrency
+}
+
 export function isDirectoryField(field: unknown): field is DirectoryField {
   return typeof field === 'string' && Object.hasOwn(directoryLabels, field)
 }
@@ -230,6 +235,11 @@ export async function savePreferences(
   if (!Number.isInteger(values.concurrency) || values.concurrency < 1 || values.concurrency > 16) {
     throw new SettingsError('处理并发须为 1 至 16 之间的整数')
   }
+  const storyboardConcurrency = values.storyboardConcurrency === undefined
+    ? current.values.storyboardConcurrency : values.storyboardConcurrency
+  if (!Number.isInteger(storyboardConcurrency) || storyboardConcurrency < 1 || storyboardConcurrency > maxStoryboardConcurrency) {
+    throw new SettingsError(`分镜任务并发须为 1 至 ${maxStoryboardConcurrency} 之间的整数`)
+  }
   if (!Number.isInteger(values.episodeSeconds) || values.episodeSeconds < 55 || values.episodeSeconds > 80) {
     throw new SettingsError('单集最大时长须为 55 至 80 秒之间的整数')
   }
@@ -248,6 +258,7 @@ export async function savePreferences(
     videoDecoding: values.videoDecoding,
     videoEncoding: values.videoEncoding,
     concurrency: values.concurrency,
+    storyboardConcurrency,
     episodeSeconds: values.episodeSeconds,
     ultra: false,
     deepProcessing: values.deepProcessing,

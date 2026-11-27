@@ -2,7 +2,7 @@ import { App } from 'ant-design-vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import type { StoryboardProject } from '../../../../shared/materials'
-import { storyboardOriginal, newPipelineProject, pipelineGenre, pipelineVideoPresets,
+import { storyboardOriginal, newPipelineProject, pipelineGenre, pipelineVideoPresets, workflowInProgress,
   type PipelineProject, type StoryboardWorkflow, type WorkflowLimit, type WorkflowSummary } from '../../../../shared/storyboard-workflow'
 import { sourceStyle, systemStyles, type StylePreset } from '../../../../shared/style-presets'
 import { materialRequest } from '../../api/materials'
@@ -94,7 +94,7 @@ export function useScriptFactoryDetailPage() {
   })
   const exportEpisode = ref<string>()
   const product = ref<StoryboardWorkflow>()
-  const productTab = ref<'shots' | 'assets' | 'final'>('shots')
+  const productTab = ref<'source' | 'shots' | 'assets' | 'final'>('shots')
   const productPending = ref(false)
   const scriptText = ref('')
   const savedScript = ref('')
@@ -133,7 +133,7 @@ export function useScriptFactoryDetailPage() {
   /** 视频参数保存队列。连续修改串行提交，避免后发请求覆盖先发内容。 */
   let videoSettingsWrite: Promise<unknown> | undefined
 
-  const working = (run?: WorkflowSummary) => run?.state === 'running' || run?.state === 'pausing'
+  const working = (run?: WorkflowSummary) => workflowInProgress(run?.state)
   const totals = computed(() => runs.value.reduce((sum, run) => ({
     original: sum.original + Number(!!run.scriptReady),
     adapted: sum.adapted + Number(!!run.pipeline?.adapted),
@@ -150,31 +150,38 @@ export function useScriptFactoryDetailPage() {
   const videoPresets = Object.entries(pipelineVideoPresets).map(([value, label]) => ({ value, label: 'Seedance 2.0 · ' + label }))
   const ratioOptions = ['9:16', '16:9', '1:1'].map((value) => ({ value, label: value }))
   const stages: { key: WorkflowLimit; title: string; start: string; again: string }[] = [
-    { key: 'script', title: '剧本反推', start: '反推剧本', again: '重新反推' },
-    { key: 'adaptation', title: '改编剧本', start: '生成改编剧本', again: '重新生成改编剧本' },
-    { key: 'boards', title: '分镜拆解', start: '拆解分镜', again: '重新拆解分镜' },
+    { key: 'cuts', title: '原片分镜切割', start: '本地自动切镜', again: '本地自动切镜' },
+    { key: 'script', title: '剧本反推与角色提取', start: '反推剧本', again: '重新反推' },
+    { key: 'adaptation', title: '改编剧本与分镜', start: '生成改编分镜表', again: '继续改编' },
     { key: 'artwork', title: '人物 / 场景 / 道具', start: '生成资产', again: '重新生成资产' },
   ]
-  const labels = { script: '剧本反推', adaptation: '改编剧本', boards: '分镜拆解', artwork: '生成资产',
+  const labels = { cuts: '原片分镜切割', script: '剧本反推与角色提取', adaptation: '生成改编分镜表', boards: '确认改编分镜表', artwork: '生成资产',
     stills: '生成分镜画面', pipelineVideo: '生成分镜视频', pipelineExport: '合成成片' }
-  const statusText = { running: '处理中', failed: '处理失败', done: '完成', pending: '待操作' }
-  const ready = (key: WorkflowLimit, run?: WorkflowSummary) => run?.stageStates?.[key] === 'done' || key === 'script' && !!run?.scriptReady
+  const statusText = { queued: '排队中', running: '处理中', failed: '处理失败', done: '完成', pending: '待操作' }
+  const ready = (key: WorkflowLimit, run?: WorkflowSummary) => key === 'cuts' ? !!run?.physicalCuts?.confirmed
+    : key === 'adaptation' && run?.pipeline?.adaptationReview ? run.pipeline.adaptationReview.confirmed
+      : run?.stageStates?.[key] === 'done' || key === 'script' && !!run?.scriptReady
   const complete = (key: WorkflowLimit) => episodes.value.length > 0 && episodes.value.every(({ name }) => ready(key, runs.value.find(({ episode }) => episode === name)))
   function stageStatus(...keys: WorkflowLimit[]) {
-    if (runs.value.some((run) => working(run) && run.through && keys.includes(run.through))) return 'running'
-    if (runs.value.some((run) => run.state === 'failed' && run.through && keys.includes(run.through))) return 'failed'
+    const scoped = runs.value.filter((run) => run.through && keys.includes(run.through))
+    if (scoped.some((run) => run.state === 'running' || run.state === 'pausing')) return 'running'
+    if (scoped.some((run) => run.state === 'queued')) return 'queued'
+    if (scoped.some((run) => run.state === 'failed')) return 'failed'
     return keys.some(complete) ? 'done' : 'pending'
   }
   const stageNotes = computed(() => ({
-    script: totals.value.original ? totals.value.original + '/' + episodes.value.length + ' 集原版反推完成' : '从原剧画面与字幕还原分集剧本',
-    adaptation: totals.value.adapted ? totals.value.adapted + '/' + episodes.value.length + ' 集改编剧本已生成' : '根据原版剧本和改编要求生成',
-    boards: totals.value.boards ? totals.value.boards + ' 个镜头已拆解' : '将改编剧本拆成可拍摄的镜头',
+    cuts: '本地生成独立片段，在「分镜」中复核切点',
+    script: totals.value.original ? totals.value.original + '/' + episodes.value.length + ' 集原版反推完成' : '复核切点后，提取逐镜动作、角色和对白',
+    adaptation: totals.value.boards ? totals.value.boards + ' 镜已生成，在「分镜」中审核' : '编剧改写，导演按原片动作拆成可编辑分镜表',
     artwork: totals.value.assets ? totals.value.artwork + '/' + totals.value.assets + ' 个素材已出图' : '生成剧内人物、场景和道具参考图',
   }))
   function eligible(stage: WorkflowLimit, run?: WorkflowSummary): boolean {
+    if (stage === 'cuts') return !working(run) && (!run?.physicalCuts || run.stageStates?.cuts !== 'done')
     if (working(run) || run?.state === 'failed' && run.through !== stage) return false
-    if (stage === 'script') return true
-    if (stage === 'adaptation') return !!run?.scriptReady
+    if (stage === 'script') return !!run?.physicalCuts?.confirmed
+    if (stage === 'adaptation') return !!run?.physicalCuts?.confirmed && !!run.scriptReady &&
+      (!run.pipeline?.adaptationReview || run.state === 'failed' && run.through === stage)
+    if (run?.pipeline?.adaptationReview && !run.pipeline.adaptationReview.confirmed) return false
     if (stage === 'boards') return !!run?.pipeline?.adapted
     if (stage === 'artwork') return !!run?.pipeline?.assets
     if (stage === 'pipelineExport') return !!run?.pipeline?.videos && run.pipeline.videos === run.pipeline.boards
@@ -314,16 +321,17 @@ export function useScriptFactoryDetailPage() {
     const preferred = typeof route.query.episode === 'string' && options.includes(route.query.episode) ? route.query.episode : undefined
     const pending = options.filter((episode) => !ready(stage, runs.value.find((run) => run.episode === episode)))
     selectedEpisodes.value = preferred ? [preferred] : pending.length ? pending : options
-    repeat.value = options.length > 0 && !pending.length && stage !== 'pipelineExport'
+    repeat.value = options.length > 0 && !pending.length && stage !== 'pipelineExport' && stage !== 'cuts'
     budget.value = Math.max(10, minBudget.value)
   }
   const closesTarget = (open: boolean) => { if (!open && !running.value) target.value = undefined }
 
   async function runStage() {
-    if (!target.value || running.value || !budget.value || budget.value < minBudget.value || !selectedEpisodes.value.length) return
+    if (!target.value || running.value || !selectedEpisodes.value.length ||
+      target.value !== 'cuts' && (!budget.value || budget.value < minBudget.value)) return
     const through = target.value
     // budget 的单位是元，工作流接口使用微元。
-    const micros = Math.round(budget.value * 1_000_000)
+    const micros = through === 'cuts' ? 0 : Math.round(budget.value! * 1_000_000)
     running.value = true
     error.value = ''
     const failures: string[] = []
@@ -343,6 +351,7 @@ export function useScriptFactoryDetailPage() {
       if (!disposed) {
         target.value = undefined
         if (through === 'pipelineExport') tab.value = 'final'
+        if (through === 'cuts' || through === 'adaptation') tab.value = 'shots'
         if (failures.length) error.value = failures.join('；')
         await refreshRuns()
       }
@@ -442,10 +451,12 @@ export function useScriptFactoryDetailPage() {
       const { title: projectTitle, ratio, adaptationNotes } = project.value
       const contents = { title: projectTitle, genre: currentGenre.value, ratio, adaptationNotes, episodes: records.flatMap((run) => run ? [{
         name: run.episode, original: saved.scripts?.[JSON.stringify([storyboardOriginal, run.episode])] ?? run.script,
-        originalEvidence: run.reverseScript && { ...run.reverseScript, shots: run.shots.map(({ id, beginSeconds, endSeconds, atSeconds, grid, description, views, viewsMatchFrames }) =>
-          ({ id, beginSeconds, endSeconds, atSeconds, frames: grid.map((frame) => frame.atSeconds), description, views, viewsMatchFrames })) },
+        originalEvidence: { ...run.reverseScript, physicalCuts: run.physicalCuts, characters: run.characters,
+          shots: run.shots.map(({ id, beginSeconds, endSeconds, atSeconds, grid, description, views, viewsMatchFrames, characters, characterEvidence }) =>
+            ({ id, beginSeconds, endSeconds, atSeconds, frames: grid.map((frame) => frame.atSeconds), description, views, viewsMatchFrames, characters, characterEvidence })) },
         adaptationSource: run.pipeline?.adaptationSource,
-        adaptation: run.pipeline?.adaptation, boards: run.pipeline?.boards.map(({ description, prompt, dialogue, assets }) => ({ description, prompt, dialogue, assets })),
+        adaptationReview: run.pipeline?.adaptationReview, adaptation: run.pipeline?.adaptation,
+        boards: run.pipeline?.boards.map(({ id, description, prompt, dialogue, assets, source, edit }) => ({ id, description, prompt, dialogue, assets, source, edit })),
         assets: run.pipeline?.assets.map(({ kind, name, description }) => ({ kind, name, description })),
       }] : []) }
       download(projectTitle + '-项目资料.json', JSON.stringify(contents, null, 2), 'application/json')
@@ -471,6 +482,19 @@ export function useScriptFactoryDetailPage() {
     } finally {
       if (current === productVersion) productPending.value = false
     }
+  }
+
+  async function updateProduct(value: StoryboardWorkflow) {
+    product.value = value
+    await refreshRuns()
+    await refreshOpenedProduct()
+  }
+
+  async function refreshOpenedProduct() {
+    const item = product.value
+    if (!productOpen.value || productPending.value || !item || !workflowInProgress(item.state)) return
+    const current = runs.value.find(({ episode }) => episode === item.episode)
+    if (current && (item.state !== current.state || item.queuePosition !== current.queuePosition)) await readProduct(productTab.value, item.episode)
   }
 
   const exportOptions = computed(() => episodeOptions.value.filter(({ value }) => {
@@ -519,8 +543,10 @@ export function useScriptFactoryDetailPage() {
     await refresh()
     if (disposed) return
     if (route.query.tab === 'assets') await showProjectAssets()
-    timer = window.setInterval(() => {
-      if (runs.value.some(working) && !running.value && !refreshing.value) void refreshRuns()
+    timer = window.setInterval(async () => {
+      if (!runs.value.some(working) || running.value || refreshing.value) return
+      await refreshRuns()
+      await refreshOpenedProduct()
     }, pollIntervalMs)
   })
   onUnmounted(() => { disposed = true; window.clearInterval(timer) })
@@ -535,6 +561,6 @@ export function useScriptFactoryDetailPage() {
     refresh, refreshing, repeat, runs, running, runStage, saveInfo, saveScript, saving, scriptEpisode, scriptOpen,
     scriptChanges, scriptShot, scriptShotOptions, scriptText, scriptTitle, selectedEpisodes, shareOpen, shareProject, showProjectAssets, sourceOpen, stageNotes,
     stageStatus, stageStyles, stages, statusText, styleOptions, stylesError, stylesLoading, suggestedGenre, tab,
-    target, targetOptions, title, totals, transcribe, updateVideo, video, videoPresets, working,
+    target, targetOptions, title, totals, transcribe, updateProduct, updateVideo, video, videoPresets, working,
   }
 }

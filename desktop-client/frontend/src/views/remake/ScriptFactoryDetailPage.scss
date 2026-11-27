@@ -153,7 +153,8 @@
 .pipeline-card-meta [data-status='running'] {
   color: var(--signal);
 }
-.pipeline-card-meta [data-status='pending'] {
+.pipeline-card-meta [data-status='pending'],
+.pipeline-card-meta [data-status='queued'] {
   color: var(--warn, var(--ink-500));
 }
 .pipeline-card-meta [data-status='failed'] {

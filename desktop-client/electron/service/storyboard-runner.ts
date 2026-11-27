@@ -1,46 +1,109 @@
+import { defaultPreferences, maxStoryboardConcurrency } from '../../shared/settings'
 import { stagesThrough, type StoryboardWorkflow, type WorkflowStage } from '../../shared/storyboard-workflow'
 
 /** 单个阶段可多次进入；适配器用已落盘的作业编号恢复外部任务。 */
-export class StoryboardRunner<T extends StoryboardWorkflow> {
-  private active = new Map<string, { value: T; promise: Promise<void> }>()
-  constructor(private save: (value: T) => void, private execute: (stage: WorkflowStage, value: T, checkpoint: () => void) => Promise<string | void>) {}
+export class StoryboardRunner<T extends StoryboardWorkflow & { queueOrder?: number }> {
+  private active = new Map<string, T>()
+  private waiting = new Map<string, T>()
+  private concurrency = defaultPreferences.storyboardConcurrency
+  private lastQueueOrder = 0
+
+  constructor(
+    private save: (value: T) => void,
+    private execute: (stage: WorkflowStage, value: T, checkpoint: () => void) => Promise<string | void>,
+    private canStart: (value: T) => boolean = () => true,
+  ) {}
 
   checkpoint(value: T) {
+    const previous = { revision: value.revision, updatedAt: value.updatedAt }
     value.revision++
     value.updatedAt = new Date().toISOString()
-    this.save(value)
+    try { this.save(value) }
+    catch (error) {
+      Object.assign(value, previous)
+      throw error
+    }
   }
 
   pause(value: T): T {
-    const current = this.active.get(value.id)?.value ?? value
-    if (current.state === 'running') current.state = 'pausing'
-    if (!this.active.has(value.id) && current.state === 'pausing') current.state = 'paused'
-    this.checkpoint(current)
+    const current = this.current(value.id) ?? value
+    const active = this.active.has(value.id)
+    const previous = { state: current.state, queueOrder: current.queueOrder }
+    if (active && current.state === 'running') current.state = 'pausing'
+    if (!active && ['queued', 'running', 'pausing'].includes(current.state)) {
+      current.state = 'paused'
+      current.queueOrder = undefined
+    }
+    try { this.checkpoint(current) }
+    catch (error) {
+      Object.assign(current, previous)
+      throw error
+    }
+    if (!active) this.waiting.delete(value.id)
     return current
   }
 
   start(value: T): T {
-    const current = this.active.get(value.id)
-    if (current) return current.value
+    const current = this.current(value.id)
+    if (current) return current
     const stages = stagesThrough(value.through)
     const scoped = value.stages.filter(({ key }) => stages.includes(key))
     if (scoped.length === stages.length && scoped.every(({ state }) => state === 'done' || state === 'unavailable')) {
       value.state = value.through === 'script' ? 'paused' : scoped.some(({ state }) => state === 'unavailable') ? 'partial' : 'done'
+      value.queueOrder = undefined
       value.error = undefined
       this.checkpoint(value)
       return value
     }
-    value.state = 'running'
+    value.state = 'queued'
+    value.queueOrder ??= Math.max(Date.now(), this.lastQueueOrder + 1)
+    this.lastQueueOrder = Math.max(this.lastQueueOrder, value.queueOrder)
     value.error = undefined
     this.checkpoint(value)
-    // 先登记锁，再运行适配器，避免同一分集的并发 IPC 重复提交。
-    const promise = Promise.resolve().then(() => this.run(value)).finally(() => this.active.delete(value.id))
-    this.active.set(value.id, { value, promise })
+    this.waiting.set(value.id, value)
+    this.drain()
     return value
   }
 
-  current(id: string) { return this.active.get(id)?.value }
-  async settled(id: string) { await this.active.get(id)?.promise }
+  current(id: string) { return this.active.get(id) ?? this.waiting.get(id) }
+
+  position(id: string): number | undefined {
+    if (!this.waiting.has(id)) return
+    let position = 0
+    for (const [key, value] of this.waiting) {
+      if (!this.canStart(value)) continue
+      position++
+      if (key === id) return position
+    }
+  }
+
+  setConcurrency(concurrency: number) {
+    this.concurrency = Number.isInteger(concurrency) && concurrency >= 1 && concurrency <= maxStoryboardConcurrency
+      ? concurrency : defaultPreferences.storyboardConcurrency
+    this.drain()
+  }
+
+  drain() {
+    for (const [id, value] of this.waiting) {
+      if (this.active.size >= this.concurrency) break
+      if (!this.canStart(value)) continue
+      value.state = 'running'
+      try { this.checkpoint(value) }
+      catch (error) {
+        value.state = 'queued'
+        throw error
+      }
+      this.waiting.delete(id)
+      this.active.set(id, value)
+      // 先占用位置，再启动处理，避免同一分集重复提交。
+      void Promise.resolve().then(() => this.run(value)).finally(() => {
+        this.active.delete(id)
+        this.drain()
+      }).catch((error: unknown) => {
+        console.error('Failed to checkpoint storyboard workflow', id, error)
+      })
+    }
+  }
 
   private async run(value: T) {
     const pausing = () => value.state === 'pausing'
@@ -67,6 +130,7 @@ export class StoryboardRunner<T extends StoryboardWorkflow> {
       value.error = cause instanceof Error ? cause.message : '分镜处理失败'
       if (stage) stage.message = value.error
     } finally {
+      value.queueOrder = undefined
       this.checkpoint(value)
     }
   }

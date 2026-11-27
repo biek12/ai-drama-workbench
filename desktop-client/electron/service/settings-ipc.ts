@@ -9,6 +9,7 @@ import {
   getPreferences, getReportProfile, isDirectoryField, savePreferences, saveReportProfile,
   selectableDirectory, SettingsError,
 } from './settings-store'
+import { setStoryboardConcurrency } from './storyboard-workflow'
 
 export function registerSettingsIpc(window: BrowserWindow): void {
   let cleanupId: string | undefined
@@ -40,7 +41,11 @@ export function registerSettingsIpc(window: BrowserWindow): void {
   }
 
   handle('controller/settings/get', getPreferences)
-  handle('controller/settings/update', savePreferences)
+  handle('controller/settings/update', async (input) => {
+    const saved = await savePreferences(input)
+    setStoryboardConcurrency(saved.values.storyboardConcurrency)
+    return saved
+  })
   handle('controller/settings/getReportProfile', getReportProfile)
   handle('controller/settings/updateReportProfile', saveReportProfile)
   handle('controller/fs/pickDirectory', async (input) => {

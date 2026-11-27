@@ -91,6 +91,8 @@ const channels = new Set([
   'controller/assets/check',
   'controller/assets/cancel',
   'controller/materials/controlWorkflow',
+  'controller/materials/savePhysicalCuts',
+  'controller/materials/saveAdaptationReview',
   'controller/materials/readPipelineProject',
   'controller/materials/listPipelineTitles',
   'controller/materials/savePipelineProject',
