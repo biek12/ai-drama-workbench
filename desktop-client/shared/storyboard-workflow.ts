@@ -15,12 +15,15 @@ export const pipelineStages = [
   ['stills', '生成分镜画面'], ['pipelineVideo', '生成分镜视频'], ['pipelineExport', '合成成片'],
 ] as const
 export type PipelineStage = typeof pipelineStages[number][0]
-export type WorkflowStage = StoryboardStage | PipelineStage
-export type WorkflowLimit = 'cuts' | 'script' | PipelineStage
+export const whiteModelStage = ['whiteModel', '白模生成'] as const
+export const whiteModelMaximumRounds = 3
+export type WorkflowStage = StoryboardStage | PipelineStage | typeof whiteModelStage[0]
+export type WorkflowLimit = 'cuts' | 'script' | 'whiteModel' | PipelineStage
 export function stagesThrough(through?: WorkflowLimit): WorkflowStage[] {
   const base = storyboardStages.map(([key]) => key)
   if (!through) return base
   if (through === 'cuts') return ['source', 'cuts']
+  if (through === 'whiteModel') return ['whiteModel']
   const source = base.slice(0, base.indexOf('script') + 1)
   if (through === 'script') return source
   if (through === 'adaptation') return [...source, through]
@@ -121,6 +124,25 @@ export const workflowLabels: Record<WorkflowState, string> = {
   failed: '处理失败', done: '已完成', partial: '已生成预览 · 有待处理项',
 }
 export type StoryboardStyle = string
+export type WhiteModelMode = 'local' | 'ai'
+export interface WhiteModelRunOptions { mode: WhiteModelMode; shotId?: string }
+export interface WhiteModelResult {
+  version: string
+  mode: WhiteModelMode
+  reviewed: boolean
+  camera: string
+  blocking: string
+  warnings: string[]
+  video?: string
+  comparison?: string
+}
+export interface WhiteModelRuntimeStatus {
+  supported: boolean
+  analyzer: boolean
+  blender: boolean
+  installing: boolean
+  version: string
+}
 export const qualityLabels = ['角色一致', '服装统一', '手部正常', '光影连贯', '质感真实', '无穿模畸变'] as const
 export interface WorkflowShot extends StoryboardShot {
   id: string
@@ -138,6 +160,8 @@ export interface WorkflowShot extends StoryboardShot {
   characters: string[]
   characterEvidence?: { characterId: string; frame?: number; wardrobe: string }[]
   sourceClip?: string
+  whiteModel?: WhiteModelResult
+  whiteModelError?: string
   views: string[]
   novel?: { text: string; source: string; similarity: number }
   video?: { id: string; url?: string; duration: number; width: number; height: number; fps: number; frames?: number }
@@ -173,6 +197,7 @@ export interface StoryboardWorkflow extends OutputEpisodeSelection {
   script: string
   reverseScript?: ReverseScript
   physicalCuts?: PhysicalCuts
+  whiteModelMode?: WhiteModelMode
   preview?: string
   pipeline?: PipelineOutput
   error?: string
@@ -180,9 +205,14 @@ export interface StoryboardWorkflow extends OutputEpisodeSelection {
 export interface StoryboardWorkflowOperations {
   'controller/materials/listWorkflows': [{ dramaId: string }, WorkflowSummary[]]
   'controller/materials/readWorkflow': [OutputEpisodeSelection, StoryboardWorkflow | null]
-  'controller/materials/startWorkflow': [OutputEpisodeSelection & { style: StoryboardStyle; budget: number; through?: WorkflowLimit; restart?: boolean; transcribe?: boolean }, StoryboardWorkflow]
+  'controller/materials/startWorkflow': [OutputEpisodeSelection & { style: StoryboardStyle; budget: number; through?: WorkflowLimit; restart?: boolean; transcribe?: boolean; whiteModel?: WhiteModelRunOptions }, StoryboardWorkflow]
   'controller/materials/controlWorkflow': [OutputEpisodeSelection & { action: 'pause' | 'resume' | 'retry'; through?: WorkflowLimit }, StoryboardWorkflow]
   'controller/materials/savePhysicalCuts': [OutputEpisodeSelection & { revision: number; cuts?: number[] }, StoryboardWorkflow]
+  'controller/materials/whiteModelRuntime': [undefined, WhiteModelRuntimeStatus]
+  'controller/materials/whiteModelPrice': [undefined, number]
+  'controller/materials/installWhiteModelRuntime': [{ source: 'download' | 'archive' }, WhiteModelRuntimeStatus | null]
+  'controller/materials/reviewWhiteModel': [OutputEpisodeSelection & { shotId: string; version: string }, StoryboardWorkflow]
+  'controller/materials/exportWhiteModel': [OutputEpisodeSelection & { shotId: string; version: string }, boolean]
   'controller/materials/saveAdaptationReview': [OutputEpisodeSelection & { revision: number; rows: AdaptationRowEdit[]; confirm: boolean; feedback?: string }, StoryboardWorkflow]
   'controller/materials/readPipelineProject': [{ dramaId: string }, PipelineProject]
   'controller/materials/listPipelineTitles': [undefined, Record<string, string>]
@@ -194,6 +224,7 @@ export type WorkflowSummary = OutputEpisodeSelection & Pick<StoryboardWorkflow, 
   stage?: string
   shotCount: number
   physicalCuts?: { confirmed: boolean }
+  whiteModels?: { generated: number; reviewed: number; aiGenerated: number }
   characterCount?: number
   generated: number
   scriptReady?: boolean
@@ -211,6 +242,9 @@ export function summarizeWorkflow(value: StoryboardWorkflow): WorkflowSummary {
   return { dramaId, outputId, episode, state, queuePosition: value.queuePosition, updatedAt, through, budget, style, error,
     shotCount: shots.length, generated: shots.filter((shot) => shot.video).length,
     physicalCuts: value.physicalCuts && { confirmed: value.physicalCuts.confirmed }, characterCount: value.characters.length,
+    whiteModels: value.physicalCuts && { generated: shots.filter(({ whiteModel }) => whiteModel).length,
+      reviewed: shots.filter(({ whiteModel }) => whiteModel?.reviewed).length,
+      aiGenerated: shots.filter(({ whiteModel }) => whiteModel?.mode === 'ai').length },
     scriptReady: stages.some(({ key, state }) => key === 'script' && state === 'done'),
     scriptLength: value.script.length,
     stage: stages.find((stage) => stage.state === 'running' || stage.state === 'failed')?.label,
@@ -226,5 +260,5 @@ export function summarizeWorkflow(value: StoryboardWorkflow): WorkflowSummary {
 export function newStoryboardWorkflow(selection: OutputEpisodeSelection, id: string, style: StoryboardStyle, budget: number): StoryboardWorkflow {
   const now = new Date().toISOString()
   return { ...selection, id, revision: 0, style, budget, reserved: 0, state: 'idle', createdAt: now, updatedAt: now,
-    stages: [...storyboardStages, ...pipelineStages].map(([key, label]) => ({ key, label, state: 'pending' })), shots: [], characters: [], script: '' }
+    stages: [...storyboardStages, ...pipelineStages, whiteModelStage].map(([key, label]) => ({ key, label, state: 'pending' })), shots: [], characters: [], script: '' }
 }

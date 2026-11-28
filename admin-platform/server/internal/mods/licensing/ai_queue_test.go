@@ -19,7 +19,7 @@ func TestAIQueuesIsolateRoutesAndBalanceCompatibleProviders(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sql.Close()
-	if err := db.AutoMigrate(&AIJob{}, &AIAttempt{}, &AIProvider{}, &ProductionTask{}); err != nil {
+	if err := db.AutoMigrate(&AIJob{}, &AIAttempt{}, &AIProvider{}, &AICapabilityPolicy{}, &ProductionTask{}); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GINADMIN_AI_QUEUE_TEST_URL", "https://adapter.invalid")
@@ -104,5 +104,17 @@ func TestAIQueuesIsolateRoutesAndBalanceCompatibleProviders(t *testing.T) {
 	budget.PriceMicros = 30
 	if provider, model, _, err := service.selectProvider(db, title.Capability, request); err != nil || provider.ID != primary.ID || model != title {
 		t.Fatalf("an unrelated capability affected routing or the lowest-cost idle model lost: %v, %+v, %v", provider.ID, model, err)
+	}
+	policy := AICapabilityPolicy{ID: newID(), Capability: title.Capability, Revision: 1,
+		Routes: []capabilityRoute{routeForModel(primary, newVersion), routeForModel(secondary, title)}}
+	if err := db.Create(&policy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if provider, model, _, err := service.selectProvider(db, title.Capability, request); err != nil || provider.ID != primary.ID || model != newVersion {
+		t.Fatalf("manual routing selected an unlisted version: %v, %+v, %v", provider.ID, model, err)
+	}
+	makeAttempt(primary, newVersion, "queued", now)
+	if provider, model, _, err := service.selectProvider(db, title.Capability, request); err != nil || provider.ID != secondary.ID || model != title {
+		t.Fatalf("manual routing did not balance across the selected providers: %v, %+v, %v", provider.ID, model, err)
 	}
 }

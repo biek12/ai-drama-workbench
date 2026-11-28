@@ -12,6 +12,7 @@ export default [
         children: [
             operationsPage('production-tasks', '/tasks', '制作任务'),
             operationsPage('ai-jobs', '/ai/jobs', 'AI 作业'),
+            operationsPage('ai-capabilities', '/ai/capabilities', '能力中心', 'operations/CapabilityCenter.vue'),
             operationsPage('ai-providers', '/ai/providers', '供应商与模型'),
         ],
     },

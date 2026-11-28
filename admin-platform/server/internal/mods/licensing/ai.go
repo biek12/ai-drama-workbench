@@ -3,6 +3,7 @@ package licensing
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,14 +11,6 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
-
-func validCapability(capability string) bool {
-	switch capability {
-	case "erase", "title", "synopsis", assetPolish, "poster", "storyboard", "subtitle_detect", "speech_to_text", "vocal_separation", "image_subtitle_erase", "image_effects", "image_generation", "video_generation":
-		return true
-	}
-	return false
-}
 
 func (s *Service) changePrice(c *gin.Context) {
 	type payload struct {
@@ -128,6 +121,9 @@ func validateJobAssets(capability, fingerprint string, assets []CloudAsset) erro
 	case "speech_to_text", "vocal_separation":
 		required = "source_audio"
 	case "storyboard":
+		if len(assets) == 0 {
+			return nil
+		}
 		required = "storyboard_frame"
 	case "synopsis":
 		required = "source_text"
@@ -152,6 +148,37 @@ func (s *Service) quoteAI(c *gin.Context) {
 	desktopMutation(s, c, "quote_ai", func(tx *gorm.DB, p principal, input quoteInput) (AIQuote, error) {
 		return s.quoteCapability(tx, p, c.Param("id"), input)
 	})
+}
+
+func effectiveAIPrice(tx *gorm.DB, capability string, now time.Time) (AIPriceVersion, error) {
+	var price AIPriceVersion
+	if err := tx.Where("capability = ? AND state = ? AND effective_at <= ? AND unit = ?", capability, "published", now, aiMoneyUnit).
+		Order("effective_at DESC, created_at DESC, id DESC").Take(&price).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return price, &fault{409, "PRICE_UNAVAILABLE", "该用途暂无生效价格"}
+		}
+		return price, err
+	}
+	if !price.validBilling() {
+		return price, &fault{409, "PRICE_BILLING_REQUIRED", "此能力需要发布人民币计量价格"}
+	}
+	return price, nil
+}
+
+func (s *Service) desktopStoryboardPrice(c *gin.Context) {
+	var amount int64
+	err := s.withPrincipal(c, func(tx *gorm.DB, p principal) error {
+		if _, err := requireActive(tx, p); err != nil {
+			return err
+		}
+		price, err := effectiveAIPrice(tx, "storyboard", time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		amount = *price.PriceMicros
+		return nil
+	})
+	complete(c, gin.H{"amount_per_round": amount, "unit": aiMoneyUnit}, err)
 }
 
 // quoteCapability prices a standard capability without pinning a model.
@@ -205,16 +232,9 @@ func (s *Service) quoteCapability(tx *gorm.DB, p principal, taskID string, input
 		return quote, err
 	}
 	now := time.Now().UTC()
-	var price AIPriceVersion
-	if err := tx.Where("capability = ? AND state = ? AND effective_at <= ? AND unit = ?", input.Capability, "published", now, aiMoneyUnit).
-		Order("effective_at DESC, created_at DESC, id DESC").Take(&price).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return quote, &fault{409, "PRICE_UNAVAILABLE", "该用途暂无生效价格"}
-		}
+	price, err := effectiveAIPrice(tx, input.Capability, now)
+	if err != nil {
 		return quote, err
-	}
-	if !price.validBilling() {
-		return quote, &fault{409, "PRICE_BILLING_REQUIRED", "此能力需要发布人民币计量价格"}
 	}
 	budget, err := newAIBillingBudget(price, ep, input.Input, assets)
 	if err != nil {
@@ -240,11 +260,27 @@ type aiRoutingRequest struct {
 }
 
 func (s *Service) selectProvider(tx *gorm.DB, capability string, request aiRoutingRequest) (AIProvider, ProviderModel, AIModelCost, error) {
-	var providers []AIProvider
+	policyQuery := tx
+	if request.dispatch {
+		policyQuery = lock(policyQuery)
+	}
+	policy, err := capabilityPolicy(policyQuery, capability)
+	if err != nil {
+		return AIProvider{}, ProviderModel{}, AIModelCost{}, err
+	}
+	manual := policy.ID != ""
 	eligible := tx.Where("enabled = ?", true)
 	if request.dispatch {
 		eligible = lock(eligible)
 	}
+	if manual {
+		ids := make([]string, 0, len(policy.Routes))
+		for _, route := range policy.Routes {
+			ids = append(ids, route.ProviderID)
+		}
+		eligible = eligible.Where("id IN ?", ids)
+	}
+	var providers []AIProvider
 	if err := eligible.Order("id").Find(&providers).Error; err != nil {
 		return AIProvider{}, ProviderModel{}, AIModelCost{}, err
 	}
@@ -255,13 +291,13 @@ func (s *Service) selectProvider(tx *gorm.DB, capability string, request aiRouti
 	var available bool
 	for _, provider := range providers {
 		models := providerModelsFor(provider, capability)
-		if len(models) == 0 || provider.Endpoint != "" && provider.Health != "healthy" {
-			continue
-		}
-		if _, _, ok := s.adapterSettings(provider); !ok {
+		if len(models) == 0 || s.providerRoutingState(provider) != "ready" {
 			continue
 		}
 		for _, model := range models {
+			if manual && !slices.Contains(policy.Routes, routeForModel(provider, model)) {
+				continue
+			}
 			var cost AIModelCost
 			if request.budget != nil {
 				if native, ok := nativeModelRoute(provider.Adapter, model); ok && !native.acceptsAssets(request.assets) {
@@ -295,7 +331,13 @@ func (s *Service) selectProvider(tx *gorm.DB, capability string, request aiRouti
 		return selected, selectedModel, selectedCost, nil
 	}
 	if available {
+		if manual {
+			return AIProvider{}, ProviderModel{}, AIModelCost{}, &fault{503, "AI_BUDGET_UNAVAILABLE", "此能力手动指定的模型暂无符合成本条件的路线，请联系管理员检查配置"}
+		}
 		return AIProvider{}, ProviderModel{}, AIModelCost{}, &fault{503, "AI_BUDGET_UNAVAILABLE", "此能力暂无符合成本预算的模型"}
+	}
+	if manual {
+		return AIProvider{}, ProviderModel{}, AIModelCost{}, &fault{503, "PROVIDER_UNAVAILABLE", "此能力手动指定的供应商模型暂不可用，请联系管理员检查能力中心"}
 	}
 	return AIProvider{}, ProviderModel{}, AIModelCost{}, &fault{503, "PROVIDER_UNAVAILABLE", "此能力暂无可用模型"}
 }
@@ -316,6 +358,15 @@ func validateCapabilityRequest(capability string, raw json.RawMessage, assets []
 	switch capability {
 	case "title", "synopsis", assetPolish:
 		return validateArkQuote(capability, raw, assets)
+	case "storyboard":
+		if len(assets) == 0 {
+			var input struct {
+				Instruction string `json:"instruction"`
+			}
+			if json.Unmarshal(raw, &input) != nil || strings.TrimSpace(input.Instruction) == "" {
+				return bad("分镜需要参考帧或明确的文本分析要求")
+			}
+		}
 	case "poster", "image_effects", "image_generation":
 		_, err := visualQuoteModel(ProviderModel{Capability: capability}, raw, assets)
 		return err

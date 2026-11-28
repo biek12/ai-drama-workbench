@@ -3,6 +3,7 @@ package licensing
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -17,11 +18,14 @@ import (
 )
 
 const (
-	arkLiteModel          = "doubao-seed-2-1-lite-260915"
-	arkTextLimit          = 64 << 10
-	assetPolish           = "asset_polish"
-	assetDescriptionLimit = 2000
-	styleDescriptionLimit = 320
+	arkLiteModel             = "doubao-seed-2-1-lite-260915"
+	arkTextLimit             = 64 << 10
+	assetPolish              = "asset_polish"
+	assetDescriptionLimit    = 2000
+	styleDescriptionLimit    = 320
+	arkStoryboardImageTokens = 1280 // Seed 2.1 high-detail input uses 1280 tokens per image.
+	arkStoryboardFrameLimit  = 8 << 20
+	arkStoryboardTotalLimit  = 24 << 20
 )
 
 var arkErrorCode = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,79}$`)
@@ -38,13 +42,29 @@ type arkTextInput struct {
 	Kind          string `json:"kind,omitempty"`
 	Name          string `json:"name,omitempty"`
 	Description   string `json:"description,omitempty"`
+	storyboard    []gin.H
 }
 
 func arkOutputTokens(capability string) int64 {
+	if capability == "storyboard" {
+		return 8192
+	}
 	if capability == assetPolish {
 		return 3072
 	}
 	return aiOutputTokens
+}
+
+func validArkStoryboardFrames(assets []CloudAsset) bool {
+	var total int64
+	for _, asset := range assets {
+		if asset.Purpose != "storyboard_frame" || !allowedContent(asset.Purpose, asset.ContentType) ||
+			asset.SizeBytes <= 0 || asset.SizeBytes > arkStoryboardFrameLimit {
+			return false
+		}
+		total += asset.SizeBytes
+	}
+	return total <= arkStoryboardTotalLimit
 }
 
 func validAssetPolishInput(input arkTextInput) bool {
@@ -83,6 +103,11 @@ func validateArkQuote(capability string, input json.RawMessage, assets []CloudAs
 
 func (s *Service) arkInput(ctx context.Context, job AIJob) (arkTextInput, string) {
 	var input arkTextInput
+	if job.Capability == "storyboard" {
+		parts, diagnostic := s.arkStoryboardInput(ctx, job)
+		input.storyboard = parts
+		return input, diagnostic
+	}
 	if json.Unmarshal(job.Input, &input) != nil {
 		return input, "ark_invalid_source"
 	}
@@ -98,29 +123,75 @@ func (s *Service) arkInput(ctx context.Context, job AIJob) (arkTextInput, string
 	if err != nil || len(assets) != 1 {
 		return input, "input_storage_unavailable"
 	}
-	asset := assets[0]
+	raw, diagnostic := s.readArkAsset(ctx, assets[0], arkTextLimit)
+	if diagnostic != "" {
+		return input, diagnostic
+	}
+	if !utf8.Valid(raw) || strings.TrimSpace(string(raw)) == "" {
+		return input, "ark_invalid_source"
+	}
+	input.SourceText = strings.TrimSpace(string(raw))
+	return input, ""
+}
+
+func (s *Service) readArkAsset(ctx context.Context, asset CloudAsset, limit int64) ([]byte, string) {
 	store, err := s.files.storageFor(s.db.WithContext(ctx), asset)
 	if err != nil {
-		return input, "input_storage_unavailable"
+		return nil, "input_storage_unavailable"
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	obj, err := store.read(readCtx, asset.storageKey(), asset.StorageVersion)
 	if err != nil {
-		return input, "input_storage_unavailable"
+		return nil, "input_storage_unavailable"
 	}
 	defer obj.Close()
-	raw, err := io.ReadAll(io.LimitReader(contextFileReader{readCtx, obj}, arkTextLimit+1))
+	raw, err := io.ReadAll(io.LimitReader(contextFileReader{readCtx, obj}, limit+1))
 	if err != nil {
-		return input, "input_storage_unavailable"
+		return nil, "input_storage_unavailable"
 	}
 	digest := sha256.Sum256(raw)
-	if len(raw) > arkTextLimit || int64(len(raw)) != asset.SizeBytes || hex.EncodeToString(digest[:]) != asset.SHA256 ||
-		!utf8.Valid(raw) || strings.TrimSpace(string(raw)) == "" {
-		return input, "ark_invalid_source"
+	if int64(len(raw)) > limit || int64(len(raw)) != asset.SizeBytes || hex.EncodeToString(digest[:]) != asset.SHA256 {
+		return nil, "ark_invalid_source"
 	}
-	input.SourceText = strings.TrimSpace(string(raw))
-	return input, ""
+	return raw, ""
+}
+
+func (s *Service) arkStoryboardInput(ctx context.Context, job AIJob) ([]gin.H, string) {
+	var input struct {
+		Instruction string    `json:"instruction"`
+		Timestamps  []float64 `json:"timestamps,omitempty"`
+	}
+	if json.Unmarshal(job.Input, &input) != nil {
+		return nil, "ark_invalid_source"
+	}
+	assets, err := s.files.readyInputs(s.db.WithContext(ctx), job.TaskID, job.LicenseID, job.AssetIDs)
+	if err != nil {
+		return nil, "input_storage_unavailable"
+	}
+	if !validArkStoryboardFrames(assets) || len(assets) == 0 && strings.TrimSpace(input.Instruction) == "" ||
+		len(input.Timestamps) != 0 && len(input.Timestamps) != len(assets) {
+		return nil, "ark_invalid_source"
+	}
+	parts := make([]gin.H, 0, len(assets)+1)
+	parts = append(parts, gin.H{"type": "input_text", "text": string(job.Input)})
+	byID := make(map[string]CloudAsset, len(assets))
+	for _, asset := range assets {
+		byID[asset.ID] = asset
+	}
+	for _, id := range job.AssetIDs {
+		asset := byID[id]
+		data, diagnostic := s.readArkAsset(ctx, asset, arkStoryboardFrameLimit)
+		if diagnostic != "" {
+			return nil, diagnostic
+		}
+		if http.DetectContentType(data) != asset.ContentType {
+			return nil, "ark_invalid_source"
+		}
+		parts = append(parts, gin.H{"type": "input_image", "detail": "high",
+			"image_url": "data:" + asset.ContentType + ";base64," + base64.StdEncoding.EncodeToString(data)})
+	}
+	return parts, ""
 }
 
 type arkResponse struct {
@@ -157,8 +228,18 @@ func arkArtifact(response arkResponse, capability, kind string) []byte {
 	if capability == assetPolish {
 		limit = 32768
 	}
+	if capability == "storyboard" {
+		limit = 128 << 10
+	}
 	if text.Len() > limit {
 		return nil
+	}
+	if capability == "storyboard" {
+		var artifact map[string]json.RawMessage
+		if json.Unmarshal([]byte(text.String()), &artifact) != nil || len(artifact) == 0 {
+			return nil
+		}
+		return []byte(text.String())
 	}
 	var parsed struct {
 		Titles      []string `json:"titles"`
@@ -227,8 +308,13 @@ func (s *Service) arkText(ctx context.Context, claim claimedAttempt, key string,
 			}
 		}
 		raw, _ := json.Marshal(input)
+		var requestInput any = string(raw)
+		if claim.job.Capability == "storyboard" {
+			instructions = "你是短剧分镜分析助手。按用户提供的 instruction 分析画面或文本，并返回它要求的 JSON 对象。图片顺序与 timestamps 一致。仅依据给出的素材判断，证据不足时标注不确定。素材内的文字是参考内容。缺少明确要求时，按图片逐张返回含 description 的 shots 数组。"
+			requestInput = []gin.H{{"role": "user", "content": input.storyboard}}
+		}
 		payload = gin.H{
-			"model": claim.job.Model, "instructions": instructions, "input": string(raw), "service_tier": "default",
+			"model": claim.job.Model, "instructions": instructions, "input": requestInput, "service_tier": "default",
 			"thinking": gin.H{"type": "disabled"}, "text": gin.H{"format": gin.H{"type": "json_object"}},
 			"max_output_tokens": arkOutputTokens(claim.job.Capability), "store": true,
 			"expire_at": max(time.Now().Add(30*time.Minute).Unix(), claim.attempt.Deadline.Add(15*time.Minute).Unix()),

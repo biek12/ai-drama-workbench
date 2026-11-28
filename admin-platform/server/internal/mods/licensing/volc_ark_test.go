@@ -2,13 +2,99 @@ package licensing
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/LyricTian/gin-admin/v10/pkg/gormx"
 )
+
+func TestVolcArkStoryboard(t *testing.T) {
+	db, err := gormx.New(gormx.Config{DBType: "sqlite3", DSN: filepath.Join(t.TempDir(), "storyboard.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&CloudAsset{}); err != nil {
+		t.Fatal(err)
+	}
+	const artifact = `{"sampleFrames":[1.5],"observations":"人物向前走"}`
+	const metadata = `{"episode":1,"timestamps":[2,0],"instruction":"分析人物走位"}`
+	frames := []string{"\x89PNG\r\n\x1a\nsecond", "\x89PNG\r\n\x1a\nfirst"}
+	var submissions int
+	service := &Service{db: db, arkHTTP: &http.Client{Transport: fileTestTransport(func(request *http.Request) (*http.Response, error) {
+		if request.Method == http.MethodPost {
+			submissions++
+			var payload struct {
+				Model string `json:"model"`
+				Input []struct {
+					Role    string              `json:"role"`
+					Content []map[string]string `json:"content"`
+				} `json:"input"`
+			}
+			if json.NewDecoder(request.Body).Decode(&payload) != nil || payload.Model != arkLiteModel ||
+				len(payload.Input) != 1 || payload.Input[0].Role != "user" {
+				t.Fatal("invalid storyboard request")
+			}
+			parts := payload.Input[0].Content
+			if len(parts) != 3 || parts[0]["type"] != "input_text" || parts[0]["text"] != metadata {
+				t.Fatal("storyboard request lost its timestamps or instruction")
+			}
+			for i, part := range parts[1:] {
+				if part["type"] != "input_image" || part["detail"] != "high" ||
+					part["image_url"] != "data:image/png;base64,"+base64.StdEncoding.EncodeToString([]byte(frames[i])) {
+					t.Fatalf("invalid image or frame order at index %d", i)
+				}
+			}
+		}
+		content, _ := json.Marshal(artifact)
+		body := `{"id":"resp_storyboard","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":` + string(content) + `}]}]}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}}
+	if err := service.ConfigureLocalAssets(t.TempDir(), "http://127.0.0.1:8040", "", true); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	job := AIJob{TaskID: newID(), LicenseID: newID(), Model: arkLiteModel, Capability: "storyboard", Input: json.RawMessage(metadata)}
+	// Store the frames in a different order from the one supplied by the desktop.
+	for i := len(frames) - 1; i >= 0; i-- {
+		frame := frames[i]
+		asset := CloudAsset{ID: newID(), TaskID: &job.TaskID, LicenseID: &job.LicenseID, Purpose: "storyboard_frame",
+			ContentType: "image/png", SizeBytes: int64(len(frame)), SHA256: hash(frame), StorageVersion: hash(frame),
+			StorageBackend: localAssetBackend, State: "ready"}
+		if err := db.Create(&asset).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := service.files.local.write(ctx, asset, strings.NewReader(frame)); err != nil {
+			t.Fatal(err)
+		}
+		job.AssetIDs = append([]string{asset.ID}, job.AssetIDs...)
+	}
+	input, diagnostic := service.arkInput(ctx, job)
+	if diagnostic != "" {
+		t.Fatal(diagnostic)
+	}
+	claim := claimedAttempt{job: job, attempt: AIAttempt{Deadline: time.Now().Add(time.Minute)}}
+	submitted, diagnostic := service.arkText(ctx, claim, "fixture-key", true, input)
+	if diagnostic != "" || submitted.ProviderJobID != "resp_storyboard" || submissions != 1 {
+		t.Fatalf("invalid submission: %+v %s", submitted.providerReply, diagnostic)
+	}
+	claim.attempt.ProviderJobID = submitted.ProviderJobID
+	result, diagnostic := service.arkText(ctx, claim, "fixture-key", false, arkTextInput{})
+	if diagnostic != "" || result.State != "succeeded" || string(result.text) != artifact {
+		t.Fatalf("unexpected storyboard artifact: %q %s", result.text, diagnostic)
+	}
+	job.Input = json.RawMessage(`{"instruction":"整理剧本文本"}`)
+	job.AssetIDs = nil
+	input, diagnostic = service.arkInput(ctx, job)
+	if diagnostic != "" || len(input.storyboard) != 1 || input.storyboard[0]["type"] != "input_text" {
+		t.Fatal("text-only storyboard was rejected", diagnostic)
+	}
+}
 
 func TestVolcArkResponseRecovery(t *testing.T) {
 	for _, test := range []struct {

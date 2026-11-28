@@ -204,7 +204,7 @@ func TestOperationsRuntime(t *testing.T) {
 	call(http.MethodPost, "/api/v1/login/verify", schema.VerifyLoginForm{Challenge: challenge.Token, Code: code}, 200, nil)
 	var menus schema.Menus
 	call(http.MethodGet, "/api/v1/current/menus", nil, 200, &menus)
-	expected := map[string]string{"home": "/overview", "production-tasks": "/tasks", "ai-jobs": "/ai/jobs",
+	expected := map[string]string{"home": "/overview", "production-tasks": "/tasks", "ai-jobs": "/ai/jobs", "ai-capabilities": "/ai/capabilities",
 		"billing-reconciliation": "/billing/reconciliation", "system-health": "/system/health", "support-issues": "/support/issues",
 		"system-file-management": "/system/file-management", "system-files": "/system/files", "system-storage": "/system/file-storage",
 	}
@@ -245,6 +245,7 @@ func TestOperationsRuntime(t *testing.T) {
 		t.Fatal("missing unified AI balance metric")
 	}
 	call(http.MethodGet, "/api/v1/admin/tasks", nil, 200, nil)
+	call(http.MethodGet, "/api/v1/admin/ai/capabilities", nil, 200, nil)
 	var modelOptions struct {
 		Items []licensing.ProviderModel `json:"items"`
 	}

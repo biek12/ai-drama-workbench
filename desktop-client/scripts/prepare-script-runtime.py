@@ -29,6 +29,9 @@ MSVC_URL = ("https://download.visualstudio.microsoft.com/download/pr/78d061c5-9e
 MSVC_FILES = ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.dll")
 MODEL_REVISION = "536b0662742c02347bc0e980a01041f333bce120"
 MODEL_URL = f"https://huggingface.co/Systran/faster-whisper-small/resolve/{MODEL_REVISION}/"
+POSE_URL = ("https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
+            "pose_landmarker_lite/float16/1/pose_landmarker_lite.task")
+POSE_SHA256 = "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a"
 ARCHIVES = {
     PYTHON_URL: "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3",
     CUBLAS_URL: "57a470112cec7e112c95253dde8b3c7184d795dbd92b0bde77a4cb7f8c94c8aa",
@@ -119,7 +122,7 @@ def extract_msvc(installer, python_dir):
             unpack(runtime_cab, dll + "_amd64").replace(python_dir / dll)
 
 
-def stage_runtime(stage, python_archive, cuda_archive, ffmpeg_archive, msvc_installer, model_files):
+def stage_runtime(stage, python_archive, cuda_archive, ffmpeg_archive, msvc_installer, model_files, pose_model):
     python_dir = stage / "python"
     with zipfile.ZipFile(python_archive) as bundle:
         bundle.extractall(python_dir)
@@ -159,8 +162,14 @@ def stage_runtime(stage, python_archive, cuda_archive, ffmpeg_archive, msvc_inst
     model_dir.mkdir(parents=True)
     for file in model_files:
         shutil.copy2(file, model_dir / file.name)
+    shutil.copy2(pose_model, stage / "models" / "pose_landmarker_lite.task")
+    (stage / "licenses" / "MediaPipe-model.txt").write_text(
+        f"MediaPipe Pose Landmarker Lite\n{POSE_URL}\n"
+        "https://developers.google.com/edge/mediapipe/solutions/vision/pose_landmarker\n",
+        encoding="utf-8",
+    )
     subprocess.run([stage / "python" / "python.exe", "-c",
-                    "import av, ctranslate2, cv2, faster_whisper, onnxruntime, rapidocr"], check=True)
+                    "import av, ctranslate2, cv2, faster_whisper, mediapipe, onnxruntime, rapidocr"], check=True)
 
 
 def main():
@@ -170,11 +179,13 @@ def main():
         "archives": ARCHIVES,
         "whisper": MODEL_REVISION,
         "modelFiles": MODEL_FILES,
+        "poseModel": {POSE_URL: POSE_SHA256},
     }
     marker = OUTPUT / "runtime.json"
     required = ["python/python.exe", *(f"python/{dll}" for dll in MSVC_FILES), "media/ffmpeg.exe", "media/ffprobe.exe",
                 "python/Lib/site-packages/ctranslate2/cublas64_12.dll",
-                "python/Lib/site-packages/ctranslate2/cublasLt64_12.dll", "models/whisper-small/model.bin"]
+                "python/Lib/site-packages/ctranslate2/cublasLt64_12.dll", "models/whisper-small/model.bin",
+                "models/pose_landmarker_lite.task"]
     if marker.is_file() and json.loads(marker.read_text("utf-8")) == manifest and all(
         (OUTPUT / name).is_file() for name in required
     ):
@@ -184,12 +195,13 @@ def main():
         archives = [workers.submit(download, url, value) for url, value in ARCHIVES.items()]
         models = [workers.submit(download, MODEL_URL + name, value, CACHE / "whisper-small")
                   for name, value in MODEL_FILES.items()]
+        pose = workers.submit(download, POSE_URL, POSE_SHA256)
         files = [future.result() for future in archives]
         model_files = [future.result() for future in models]
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=OUTPUT.parent) as temporary:
         stage = Path(temporary) / "runtime"
-        stage_runtime(stage, *files, model_files)
+        stage_runtime(stage, *files, model_files, pose.result())
         (stage / "runtime.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         if OUTPUT.exists():
             if OUTPUT.resolve() != OUTPUT.parent.resolve() / "x64":

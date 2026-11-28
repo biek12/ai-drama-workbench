@@ -107,11 +107,13 @@ export class StoryboardRunner<T extends StoryboardWorkflow & { queueOrder?: numb
 
   private async run(value: T) {
     const pausing = () => value.state === 'pausing'
+    let activeStage: StoryboardWorkflow['stages'][number] | undefined
     try {
       const stages = stagesThrough(value.through).map((key) => value.stages.find((stage) => stage.key === key)!)
       for (const stage of stages) {
         if (stage.state === 'done' || stage.state === 'unavailable') continue
         if (pausing()) break
+        activeStage = stage
         stage.state = 'running'
         stage.message = undefined
         this.checkpoint(value)
@@ -124,11 +126,10 @@ export class StoryboardRunner<T extends StoryboardWorkflow & { queueOrder?: numb
       }
       value.state = value.state === 'pausing' || value.through === 'script' ? 'paused' : stages.some(({ state }) => state === 'unavailable') ? 'partial' : 'done'
     } catch (cause) {
-      const stage = value.stages.find(({ state }) => state === 'running')
-      if (stage) stage.state = 'failed'
+      if (activeStage) activeStage.state = 'failed'
       value.state = 'failed'
       value.error = cause instanceof Error ? cause.message : '分镜处理失败'
-      if (stage) stage.message = value.error
+      if (activeStage) activeStage.message = value.error
     } finally {
       value.queueOrder = undefined
       this.checkpoint(value)

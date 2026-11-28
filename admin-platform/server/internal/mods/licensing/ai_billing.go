@@ -103,6 +103,9 @@ func newAIBillingBudget(price AIPriceVersion, episode ProductionEpisode, raw jso
 		}
 		budget.Limit.InputTokens = size*6 + 4096
 		budget.Limit.OutputTokens = arkOutputTokens(price.Capability)
+	case "storyboard":
+		budget.Limit.InputTokens = int64(len(raw))*6 + 4096 + int64(len(assets))*arkStoryboardImageTokens
+		budget.Limit.OutputTokens = arkOutputTokens(price.Capability)
 	}
 	return budget, nil
 }

@@ -1,15 +1,18 @@
 package licensing
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base32"
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/LyricTian/gin-admin/v10/pkg/util"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -249,6 +252,7 @@ func (s *Service) reviewAI(c *gin.Context) {
 		stateInput
 		CostMicros *int64 `json:"cost_micros,omitempty"`
 	}
+	var received claimedAttempt
 	adminMutation(s, c, "review_ai", func(tx *gorm.DB, actor string, input reviewInput) (AIJob, error) {
 		job, err := findRecord[AIJob](tx, c)
 		if err != nil {
@@ -271,6 +275,33 @@ func (s *Service) reviewAI(c *gin.Context) {
 		}
 		before := job.State
 		switch input.Action {
+		case "poll_received":
+			if job.State != "running" || job.ExecutionAdapter != volcArkResponses {
+				return job, errConflict
+			}
+			var attempt AIAttempt
+			if err := tx.Where("job_id = ?", job.ID).Order("number DESC").Take(&attempt).Error; err != nil {
+				return job, err
+			}
+			now := time.Now().UTC()
+			if attempt.State != "running" || attempt.LastError != "configuration_missing" ||
+				!attempt.SubmitStarted || !artifactReference.MatchString(attempt.ProviderJobID) || attempt.NextCheck.After(now.Add(5*time.Second)) {
+				return job, errConflict
+			}
+			var provider AIProvider
+			if err := tx.Where("id = ?", job.ProviderID).Take(&provider).Error; err != nil {
+				return job, err
+			}
+			if _, _, ok := s.nativeSettings(provider); !ok {
+				return job, &fault{409, "PROVIDER_CONFIG_MISSING", "本机工作台缺少查询该方舟回执的供应商配置"}
+			}
+			// Claim the same receipt before the transaction commits so a queue worker cannot take this poll.
+			attempt.NextCheck = now.Truncate(time.Millisecond).Add(5 * time.Minute)
+			if err := tx.Model(&attempt).Update("next_check", attempt.NextCheck).Error; err != nil {
+				return job, err
+			}
+			received = claimedAttempt{attempt: attempt, job: job, provider: provider}
+			return job.withCostEvidence(), s.audit(c, tx, job.ID, actor, "poll_received_ai", reason, before, job.State)
 		case "confirm_cost":
 			if job.Billing == nil || job.State != "succeeded" && job.State != "failed" && job.State != "canceled" && job.State != "reconciling" {
 				return job, errConflict
@@ -349,6 +380,15 @@ func (s *Service) reviewAI(c *gin.Context) {
 		}
 		return job.withCostEvidence(), s.audit(c, tx, job.ID, actor, "review_ai", reason, before, job.State)
 	})
+	if received.attempt.ID != "" && c.Writer.Status() == http.StatusOK {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel()
+			if err := s.checkAttempt(ctx, received); err != nil {
+				zap.L().Warn("Could not refresh accepted AI job", zap.String("job_id", received.job.ID))
+			}
+		}()
+	}
 }
 
 func (s *Service) reconcile(c *gin.Context) {

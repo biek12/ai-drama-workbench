@@ -11,6 +11,7 @@ import { registerPersonalAssetsIpc } from '../service/personal-assets-ipc'
 import { registerProductionIpc } from '../service/production-ipc'
 import { registerSettingsIpc } from '../service/settings-ipc'
 import { registerStoryboardCanvasIpc } from '../service/storyboard-canvas-ipc'
+import { suspendWhiteModelsOnQuit } from '../service/storyboard-workflow'
 import { registerStylePresetsIpc } from '../service/style-presets'
 import { registerWindowControl } from '../service/window-control'
 
@@ -20,6 +21,7 @@ export class Lifecycle {
   }
 
   electronAppReady(): void {
+    app.once('before-quit', suspendWhiteModelsOnQuit)
     app.on('second-instance', () => {
       const window = getMainWindow()
       if (window.isDestroyed()) return

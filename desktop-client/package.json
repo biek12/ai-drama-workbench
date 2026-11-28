@@ -20,6 +20,7 @@
     "check": "npm run typecheck && npm run lint",
     "test:appearance": "npm run build-electron && node scripts/check-appearance.mjs",
     "test:script-runtime": "node scripts/check-script-runtime.mjs",
+    "test:white-model": "node scripts/check-white-model.mjs",
     "build": "npm run typecheck && npm run build-frontend && npm run build-electron && ee-bin encrypt",
     "build-frontend": "ee-bin build --cmds=frontend && ee-bin move --flag=frontend_dist",
     "build-electron": "ee-bin build --cmds=electron",
@@ -33,10 +34,14 @@
     "build-l": "ee-bin build --cmds=linux"
   },
   "dependencies": {
+    "@earendil-works/pi-agent-core": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.7.0",
     "@hpke/core": "1.10.1",
     "docx": "9.5.1",
     "ee-core": "5.0.3",
-    "electron-updater": "^6.7.3"
+    "electron-updater": "^6.7.3",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@electron/rebuild": "^4.2.1",

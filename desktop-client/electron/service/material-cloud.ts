@@ -18,6 +18,14 @@ const requestFor = (license?: string): typeof request => license
   ? <T>(route: string, input?: unknown, key?: string) => productionRequest<T>(license, route, input, key)
   : request
 
+export async function readStoryboardPrice(): Promise<number> {
+  const price = await request<{ amount_per_round: number; unit: string }>('ai-prices/storyboard')
+  if (price.unit !== 'cny_micros' || !Number.isSafeInteger(price.amount_per_round) || price.amount_per_round < 0) {
+    throw new Error('云端分镜单价无效')
+  }
+  return price.amount_per_round
+}
+
 function uuid(value: unknown): string {
   if (typeof value !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)) {
     throw new Error('云端材料任务返回了无效标识')

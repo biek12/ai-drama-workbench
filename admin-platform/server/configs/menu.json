@@ -1013,6 +1013,34 @@
                 ]
             },
             {
+                "code": "ai-capabilities",
+                "name": "能力中心",
+                "path": "/ai/capabilities",
+                "sequence": 75,
+                "type": "page",
+                "status": "enabled",
+                "resources": [
+                    {
+                        "method": "GET",
+                        "path": "/api/v1/admin/ai/capabilities"
+                    }
+                ],
+                "children": [
+                    {
+                        "code": "configure",
+                        "name": "配置能力路由",
+                        "type": "button",
+                        "status": "enabled",
+                        "resources": [
+                            {
+                                "method": "POST",
+                                "path": "/api/v1/admin/ai/capabilities/{id}/routes"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
                 "code": "ai-providers",
                 "name": "供应商与模型",
                 "path": "/ai/providers",

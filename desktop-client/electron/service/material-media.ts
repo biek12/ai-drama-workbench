@@ -96,12 +96,12 @@ export async function mediaDuration(file: string): Promise<number> {
   return seconds
 }
 
-export async function frameAt(file: string, seconds: number, bound = 960): Promise<Buffer> {
+export async function frameAt(file: string, seconds: number, bound = 960, signal?: AbortSignal): Promise<Buffer> {
   const { stdout } = await mediaTool('ffmpeg', [
     '-nostdin', '-v', 'error', '-threads', '2', '-ss', seconds.toFixed(3), '-i', file,
     '-map', '0:v:0', '-frames:v', '1', '-vf', `scale='min(${bound},iw)':'min(${bound},ih)':force_original_aspect_ratio=decrease`,
     '-c:v', 'png', '-threads', '1', '-f', 'image2pipe', 'pipe:1',
-  ])
+  ], 30_000, { signal })
   if (!stdout.length) throw new Error('无法在所选时间点抽取视频帧')
   return stdout
 }

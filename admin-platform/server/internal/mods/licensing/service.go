@@ -64,7 +64,7 @@ func (s *Service) Init(ctx context.Context, migrate bool) error {
 			&LicenseUnbind{}, &LicenseEvent{}, &LicenseWallet{}, &LicenseLedgerEntry{}, &LicenseSecureRequest{},
 			&AIBalanceGrant{}, &AIBalanceAllocation{}, &LicenseBatchGrant{}, &LicenseBatchGrantRecipient{},
 			&OperationReceipt{}, &ProductionTask{}, &ProductionEpisode{}, &ExecutionLease{}, &ProductionEvent{},
-			&AIProvider{}, &AIJob{}, &AIAttempt{}, &AIPriceVersion{}, &AIQuote{}, &ReconciliationCase{}, &CloudAsset{}, &AssetStorageProfile{}, &AssetStorageDefault{},
+			&AIProvider{}, &AICapabilityPolicy{}, &AIJob{}, &AIAttempt{}, &AIPriceVersion{}, &AIQuote{}, &ReconciliationCase{}, &CloudAsset{}, &AssetStorageProfile{}, &AssetStorageDefault{},
 			&RedemptionBatch{}, &RedemptionCode{}, &SystemNotice{}, &ClientRelease{}, &SupportIssue{}, &SupportMessage{},
 		); err != nil {
 			return err

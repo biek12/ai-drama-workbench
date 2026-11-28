@@ -5,7 +5,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { app, dialog, type BrowserWindow } from 'electron'
 import type { OutputEpisodeSelection } from '../../shared/production'
-import { newStoryboardWorkflow, pipelineGenres, pipelineStages, qualityLabels, stagesThrough, storyboardOriginal, summarizeWorkflow, workflowInProgress, type PipelineProject, type ReverseScript, type StoryboardWorkflow, type StoryboardWorkflowOperations, type TimedDialogue, type WorkflowShot, type WorkflowStage, type WorkflowSummary } from '../../shared/storyboard-workflow'
+import { newStoryboardWorkflow, pipelineGenres, pipelineStages, qualityLabels, stagesThrough, storyboardOriginal, summarizeWorkflow, whiteModelStage, workflowInProgress, type PipelineProject, type ReverseScript, type StoryboardWorkflow, type StoryboardWorkflowOperations, type TimedDialogue, type WhiteModelRunOptions, type WorkflowShot, type WorkflowStage, type WorkflowSummary } from '../../shared/storyboard-workflow'
 import { composeVisualPrompt, systemStyles, sourceStyle, visualStyleDirection } from '../../shared/style-presets'
 import { CloudError } from './cloud'
 import { createMaterialQuote, discardMaterialQuote, readMaterialJob, submitMaterialQuote, type MaterialQuote } from './material-cloud'
@@ -22,8 +22,17 @@ import { applyAdaptationRow, executePipelineStage, PipelineArtifactError, readPi
 import { resolveStylePreset } from './style-presets'
 import { buildReverseScript, mergeRecognizedDialogue, parseScriptSubtitles, readAdaptationRow, renderAdaptation, renderReverseScript } from './storyboard-script'
 import { recognizeLocalDialogue } from './script-recognition'
+import { generateWhiteModel, whiteModelFiles } from './white-model'
+import { WhiteModelPlanError } from './white-model-agent'
+import { whiteModelRuntime } from './white-model-runtime'
 
 interface CloudWork { key: string; requestId: string; quote: MaterialQuote; jobId?: string; failed?: boolean }
+interface CloudBudget { budget: number; reserved: number }
+interface WhiteModelJob {
+  id: string
+  options: WhiteModelRunOptions
+  pending: string[]
+}
 interface DialogueEvidence { cues: TimedDialogue[]; source: ReverseScript['dialogueSource']; audio: boolean }
 interface StoredWorkflow extends StoryboardWorkflow {
   license: string
@@ -41,12 +50,15 @@ interface StoredWorkflow extends StoryboardWorkflow {
   transcribe?: boolean
   dialogueEvidence?: DialogueEvidence
   adaptationInput?: { text: string; edited: boolean; assetDirections: string; feedback?: string }
+  whiteModelJob?: WhiteModelJob
 }
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const keyFor = (input: OutputEpisodeSelection, license?: string) => hash(JSON.stringify(license
   ? [license, input.dramaId, input.outputId, input.episode] : [input.dramaId, input.outputId, input.episode]))
 const text = (value: unknown, maximum = 4000) => typeof value === 'string' ? value.trim().slice(0, maximum) : ''
 const rootFor = (value: StoredWorkflow) => path.join(app.getPath('userData'), 'workbench-data', 'storyboard', value.id)
+const whiteModelFolder = (root: string, shot: string, version: string) => path.join(root, 'white-model', shot, version)
+const whiteModelSignals = new Map<string, AbortController>()
 
 function storage() {
   const db = database()
@@ -59,7 +71,7 @@ function persist(value: StoredWorkflow) {
 }
 function prepareStoredWorkflow(saved: StoredWorkflow) {
   saved.stylePreset ??= systemStyles.find(({ id }) => id === saved.style) ?? sourceStyle
-  for (const [key, label] of pipelineStages) {
+  for (const [key, label] of [...pipelineStages, whiteModelStage]) {
     if (!saved.stages.some((stage) => stage.key === key)) saved.stages.push({ key, label, state: 'pending' })
   }
   return saved
@@ -105,18 +117,19 @@ async function metadata(file: string) {
 
 /** 报价及提交幂等键都在提交前写入 SQLite；网络超时后继续查询同一云端作业。 */
 async function cloud(value: StoredWorkflow, key: string, kind: 'storyboard' | 'video_generation' | 'image_generation' | 'speech_to_text',
-  duration: number, assets: Parameters<typeof createMaterialQuote>[3], input: Record<string, unknown>, checkpoint: () => void) {
+  duration: number, assets: Parameters<typeof createMaterialQuote>[3], input: Record<string, unknown>, checkpoint: () => void,
+  budget: CloudBudget | null = value) {
   if (value.license !== licensing.currentLicenseID()) throw new Error('当前激活账号已变化，请切回创建本任务的账号后继续')
   let work = value.cloud[key]
   if (!work) {
     const quote = await createMaterialQuote(kind, value.episode, duration, assets, input)
-    if (value.reserved + quote.amount > value.budget) {
+    if (budget && budget.reserved + quote.amount > budget.budget) {
       await discardMaterialQuote(quote, randomUUID()).catch(() => undefined)
       throw new Error('本集报价累计超过自动生成预算，已保留当前进度。可提高预算后继续。')
     }
     work = { key, quote, requestId: randomUUID() }
     value.cloud[key] = work
-    value.reserved += quote.amount
+    if (budget) budget.reserved += quote.amount
     checkpoint()
   }
   if (work.failed) throw new Error('该云端作业已失败，请使用“重试当前步骤”')
@@ -127,7 +140,7 @@ async function cloud(value: StoredWorkflow, key: string, kind: 'storyboard' | 'v
     catch (cause) {
       if (cause instanceof CloudError && ['QUOTE_EXPIRED', 'QUOTE_CHANGED', 'PROVIDER_CHANGED', 'PROVIDER_UNAVAILABLE', 'INSUFFICIENT_QUOTA', 'AI_BUDGET_UNAVAILABLE'].includes(cause.code)) {
         work.failed = true
-        value.reserved -= work.quote.amount
+        if (budget) budget.reserved -= work.quote.amount
         checkpoint()
       }
       throw cause
@@ -243,11 +256,63 @@ async function verifyShot(value: StoredWorkflow, shot: WorkflowShot, root: strin
   checkpoint()
 }
 
+async function executeWhiteModels(value: StoredWorkflow, root: string, checkpoint: () => void) {
+  if (value.state === 'pausing') return
+  const job = value.whiteModelJob
+  if (!job || !value.physicalCuts?.confirmed) throw new Error('请确认切点后重新启动白模生成')
+  const runtime = whiteModelRuntime()
+  const controller = new AbortController()
+  const { signal } = controller
+  whiteModelSignals.set(value.id, controller)
+  try {
+    for (const shot of value.shots) {
+      if (signal.aborted) return
+      if (!job.pending.includes(shot.id)) continue
+      const clip = path.join(root, shot.sourceClip!)
+      const duration = shot.endSeconds! - shot.beginSeconds!
+      const version = randomUUID()
+      const directory = whiteModelFolder(root, shot.id, version)
+      let analyzedKey: string | undefined
+      try {
+        const result = await generateWhiteModel(runtime, clip, directory, duration, job.options.mode, signal, async (input) => {
+          signal.throwIfAborted()
+          const key = ['white-model', job.id, shot.id, hash(JSON.stringify(input)).slice(0, 24)].join(':')
+          const assets = value.cloud[key] ? [] : await Promise.all(input.timestamps.map(async (at) => ({
+            bytes: await frameAt(clip, Math.max(0, at - .004), 480, signal), purpose: 'storyboard_frame' as const, mime: 'image/png',
+          })))
+          signal.throwIfAborted()
+          const output = await cloud(value, key, 'storyboard', duration, assets, { title: '白模分镜分析', episode: value.episode, ...input }, checkpoint, null)
+          if (output) analyzedKey = key
+          return output
+        })
+        shot.whiteModel = { ...result, version, mode: job.options.mode, reviewed: false }
+        shot.whiteModelError = undefined
+        job.pending = job.pending.filter((id) => id !== shot.id)
+      } catch (error) {
+        if (signal.aborted) return
+        const analyzed = analyzedKey ? value.cloud[analyzedKey] : undefined
+        if (error instanceof WhiteModelPlanError && analyzed) analyzed.failed = true
+        shot.whiteModelError = error instanceof Error ? error.message : '白模生成失败'
+        if (error instanceof CloudError && error.code === 'INSUFFICIENT_QUOTA') {
+          checkpoint()
+          throw error
+        }
+      }
+      checkpoint()
+    }
+    if (job.pending.length) throw new Error(`${job.pending.length} 个白模镜头生成失败。可在分镜产物里查看原因并重试。`)
+  } finally {
+    whiteModelSignals.delete(value.id)
+  }
+}
+
 async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: () => void): Promise<string | void> {
   const file = await source(value)
   const root = rootFor(value)
   await mkdir(root, { recursive: true })
-  if (stage === 'source') {
+  if (stage === 'whiteModel') {
+    await executeWhiteModels(value, root, checkpoint)
+  } else if (stage === 'source') {
     const info = await probeVideo(file)
     value.duration = info.seconds
     value.sourceHash = (await fileDigest(file)).sha256
@@ -537,6 +602,19 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
 const runner = new StoryboardRunner<StoredWorkflow>(persist, execute, (value) => value.license === licensing.currentLicenseID())
 let restoredLicense: string | undefined
 
+export function suspendWhiteModelsOnQuit() {
+  for (const [id, controller] of whiteModelSignals) {
+    const value = runner.current(id)
+    try {
+      if (value?.through === 'whiteModel') runner.pause(value)
+    } catch (error) {
+      console.error('Could not checkpoint the white-model job on quit', error)
+    } finally {
+      controller.abort()
+    }
+  }
+}
+
 export function setStoryboardConcurrency(concurrency: number) {
   runner.setConcurrency(concurrency)
 }
@@ -570,7 +648,7 @@ function publicValue(value: StoredWorkflow, preview: (file: string) => string): 
   const result: StoryboardWorkflow = { id: value.id, dramaId: value.dramaId, outputId: value.outputId, episode: value.episode, revision: value.revision,
     state: value.state, queuePosition: runner.position(value.id), through: value.through, style: value.style, stylePreset: value.stylePreset, budget: value.budget, reserved: value.reserved, createdAt: value.createdAt, updatedAt: value.updatedAt,
     stages: value.stages, characters: value.characters, shots: [], script: value.script, reverseScript: value.reverseScript,
-    physicalCuts: value.physicalCuts, error: value.error }
+    physicalCuts: value.physicalCuts, whiteModelMode: value.whiteModelJob?.options.mode, error: value.error }
   const root = rootFor(value)
   const pipeline = value.pipeline
   const media = (file?: string) => file ? preview(path.join(root, file)) : undefined
@@ -579,6 +657,9 @@ function publicValue(value: StoredWorkflow, preview: (file: string) => string): 
       assets: pipeline.assets.map((asset) => ({ ...asset, image: media(asset.image) })),
       boards: pipeline.boards.map((board) => ({ ...board, image: media(board.image), video: media(board.video) })) },
     shots: value.shots.map((shot) => ({ ...structuredClone(shot), sourceClip: media(shot.sourceClip), image: images[shot.id] ? preview(path.join(root, images[shot.id]!.main)) : undefined,
+      whiteModel: shot.whiteModel && { ...structuredClone(shot.whiteModel),
+        video: preview(path.join(whiteModelFolder(root, shot.id, shot.whiteModel.version), whiteModelFiles[0])),
+        comparison: preview(path.join(whiteModelFolder(root, shot.id, shot.whiteModel.version), whiteModelFiles[4])) },
       grid: shot.grid.map((frame, index) => ({ ...frame, image: images[shot.id]?.grid[index] ? preview(path.join(root, images[shot.id]!.grid[index]!)) : undefined })),
       generatedGrid: shot.generatedGrid?.map((frame, index) => ({ ...frame, image: preview(path.join(root, `${shot.id}-result-${index}.png`)) })),
       video: shot.video ? { ...shot.video, url: preview(path.join(root, `${shot.id}.mp4`)) } : undefined })) }
@@ -589,17 +670,44 @@ export async function readStoryboardWorkflow(input: OutputEpisodeSelection, prev
 }
 const scriptReady = (value: StoredWorkflow) => value.stages.some(({ key, state }) => key === 'script' && state === 'done')
 
+function startWhiteModels(value: StoredWorkflow | undefined, input: StoryboardWorkflowOperations['controller/materials/startWorkflow'][0]) {
+  const options = input.whiteModel
+  if (!options || !['local', 'ai'].includes(options.mode) || options.shotId !== undefined && typeof options.shotId !== 'string') {
+    throw new Error('请选择有效的白模处理方式')
+  }
+  if (!value?.physicalCuts?.confirmed) throw new Error('请先确认原片分镜切点')
+  whiteModelRuntime()
+  const chosen = options.shotId === undefined ? value.shots : value.shots.filter(({ id }) => id === options.shotId)
+  if (!chosen.length || chosen.some(({ sourceClip }) => !sourceClip)) throw new Error('所选镜头缺少物理切片')
+  const current = value.whiteModelJob
+  const sameJob = current?.options.mode === options.mode && current.options.shotId === options.shotId
+  if (!input.restart && sameJob && current.pending.length) {
+    clearFailedJobs(value, 'white-model:' + current.id + ':')
+  } else {
+    const shots = chosen.filter(({ whiteModel }) => options.shotId || input.restart || whiteModel?.mode !== options.mode)
+    if (!shots.length) return value
+    value.whiteModelJob = { id: randomUUID(), options: { mode: options.mode, shotId: options.shotId }, pending: shots.map(({ id }) => id) }
+    for (const shot of shots) shot.whiteModelError = undefined
+  }
+  resetStage(value, 'whiteModel')
+  value.through = 'whiteModel'
+  return runner.start(value)
+}
+
 export async function startStoryboardWorkflow(input: StoryboardWorkflowOperations['controller/materials/startWorkflow'][0], preview: (file: string) => string) {
   await resolveStoryboardEpisode(input)
-  if (!Number.isSafeInteger(input.budget) || input.budget < (input.through === 'cuts' ? 0 : 1) || input.budget > 10_000_000_000) throw new Error('自动生成预算无效')
+  if (input.through !== 'whiteModel' &&
+    (!Number.isSafeInteger(input.budget) || input.budget < (input.through === 'cuts' ? 0 : 1) || input.budget > 10_000_000_000)) throw new Error('自动生成预算无效')
   if (input.transcribe !== undefined && (typeof input.transcribe !== 'boolean' || input.through !== 'script')) throw new Error('云端对白识别选项无效')
-  if (input.through && (input.outputId !== storyboardOriginal || !['script', 'cuts', ...pipelineStages.map(([key]) => key)].includes(input.through))) {
+  if (input.whiteModel && input.through !== 'whiteModel') throw new Error('白模处理选项无效')
+  if (input.through && (input.outputId !== storyboardOriginal || !['script', 'cuts', 'whiteModel', ...pipelineStages.map(([key]) => key)].includes(input.through))) {
     throw new Error('流水线阶段无效')
   }
   const license = licensing.currentLicenseID()
   if (!license) throw new Error('请先激活工作台')
   const existing = load(input)
   if (existing && runner.current(existing.id)) return publicValue(existing, preview)
+  if (input.through === 'whiteModel') return publicValue(startWhiteModels(existing, input), preview)
   const review = existing?.pipeline?.adaptationReview
   if (input.through === 'script' && !existing?.physicalCuts?.confirmed) throw new Error('请先完成并确认原片分镜切割')
   if (input.through === 'adaptation') {
@@ -618,7 +726,7 @@ export async function startStoryboardWorkflow(input: StoryboardWorkflowOperation
       if (!existing.physicalCuts) resetPhysicalCuts(existing)
       else if (existing.stages.some(({ key, state }) => key === 'cuts' && state === 'done')) return publicValue(existing, preview)
     }
-    if (existing.state === 'failed' && input.through !== 'cuts' && existing.through !== input.through &&
+    if (existing.state === 'failed' && existing.through !== 'whiteModel' && input.through !== 'cuts' && existing.through !== input.through &&
       existing.stages.some(({ key, state }) => state === 'failed' && stagesThrough(existing.through).includes(key))) {
       throw new Error('请先重试本集失败的步骤')
     }
@@ -651,11 +759,15 @@ export async function controlStoryboardWorkflow(input: StoryboardWorkflowOperati
     }
     value.through = undefined
   }
-  if (input.action === 'pause') return publicValue(runner.pause(value), preview)
+  if (input.action === 'pause') {
+    const paused = runner.pause(value)
+    whiteModelSignals.get(value.id)?.abort()
+    return publicValue(paused, preview)
+  }
   if (workflowInProgress(value.state)) return publicValue(value, preview)
   if (input.action === 'retry') {
     // 仅明确失败的云端作业重新报价；网络超时、下载失败沿用原作业。
-    clearFailedJobs(value)
+    clearFailedJobs(value, value.through === 'whiteModel' ? 'white-model:' + value.whiteModelJob?.id + ':' : undefined)
     for (const stage of value.stages) if (stage.state === 'unavailable') stage.state = 'pending'
   }
   return publicValue(runner.start(value), preview)
@@ -672,6 +784,7 @@ function resetPhysicalCuts(value: StoredWorkflow) {
   value.shots = []
   value.images = {}
   value.preview = undefined
+  value.whiteModelJob = undefined
   value.pipelineProject = undefined
 }
 
@@ -711,6 +824,41 @@ export function savePhysicalCuts(input: StoryboardWorkflowOperations['controller
     runner.start(value)
   }
   return publicValue(value, preview)
+}
+
+type WhiteModelSelection = StoryboardWorkflowOperations['controller/materials/reviewWhiteModel'][0]
+
+function selectedWhiteModel(input: WhiteModelSelection) {
+  const value = load(input)
+  const shot = value?.shots.find(({ id }) => id === input.shotId)
+  if (input.outputId !== storyboardOriginal || !value?.physicalCuts?.confirmed || !shot?.whiteModel || shot.whiteModel.version !== input.version) {
+    throw new Error('白模已更新，请重新打开镜头')
+  }
+  return { value, shot, result: shot.whiteModel }
+}
+
+export function reviewWhiteModel(input: WhiteModelSelection, preview: (file: string) => string) {
+  const { value, result } = selectedWhiteModel(input)
+  if (runner.current(value.id)) throw new Error('请等待本集处理结束再确认白模')
+  result.reviewed = true
+  runner.checkpoint(value)
+  return publicValue(value, preview)
+}
+
+export async function exportWhiteModel(window: BrowserWindow, input: WhiteModelSelection) {
+  if (!selectedWhiteModel(input).result.reviewed) throw new Error('请先校对白模并确认可交付')
+  const destination = await dialog.showOpenDialog(window, { title: '选择白模交付目录', properties: ['openDirectory', 'createDirectory'] })
+  if (destination.canceled || !destination.filePaths[0]) return false
+  const { value, shot, result } = selectedWhiteModel(input)
+  if (!result.reviewed) throw new Error('请先校对白模并确认可交付')
+  const output = await mkdtemp(path.join(destination.filePaths[0], 'white-model-' + shot.id.slice(0, 8) + '-'))
+  const source = whiteModelFolder(rootFor(value), shot.id, result.version)
+  const copies = await Promise.allSettled(whiteModelFiles.map((name) => copyFile(path.join(source, name), path.join(output, name))))
+  if (copies.some(({ status }) => status === 'rejected')) {
+    await rm(output, { recursive: true, force: true }).catch(() => undefined)
+    throw new Error('白模文件导出失败，请检查目标目录后重试')
+  }
+  return true
 }
 
 export function saveAdaptationReview(input: StoryboardWorkflowOperations['controller/materials/saveAdaptationReview'][0], preview: (file: string) => string) {
@@ -831,8 +979,10 @@ export async function exportPipelineVideo(window: BrowserWindow, input: OutputEp
   return latest.pipeline.exports + 1
 }
 
-function clearFailedJobs(value: StoredWorkflow) {
-  for (const [key, work] of Object.entries(value.cloud)) if (work.failed) delete value.cloud[key]
+function clearFailedJobs(value: StoredWorkflow, prefix?: string) {
+  for (const [key, work] of Object.entries(value.cloud)) {
+    if (work.failed && (prefix ? key.startsWith(prefix) : !key.startsWith('white-model:'))) delete value.cloud[key]
+  }
 }
 
 export function listStoryboardWorkflows(dramaId: string): WorkflowSummary[] {

@@ -2,7 +2,7 @@ import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { ipcMain, shell } from 'electron'
+import { dialog, ipcMain, shell } from 'electron'
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import { imageEffectTemplates, materialLabels, type MaterialContext, type MaterialOperations, type MaterialRequest, type MaterialRun,
   type StoryboardEpisode, type StoryboardProject, type StoryboardShot, type StoryboardStill } from '../../shared/materials'
@@ -18,9 +18,10 @@ import {
   findPosterReference, findSynopsis, frameAt, mediaDuration, normalizeImage, readMaterialFile, storyboardFrames,
 } from './material-media'
 import { costFiles, storyboardFiles, type MaterialFile, type ShotAnalysis } from './material-render'
-import { controlStoryboardWorkflow, exportPipelineVideo, listStoryboardWorkflows, readStoryboardWorkflow, saveAdaptationReview, savePhysicalCuts, startStoryboardWorkflow } from './storyboard-workflow'
+import { controlStoryboardWorkflow, exportPipelineVideo, exportWhiteModel, listStoryboardWorkflows, readStoryboardWorkflow, reviewWhiteModel, saveAdaptationReview, savePhysicalCuts, startStoryboardWorkflow } from './storyboard-workflow'
+import { installWhiteModelBlender, whiteModelStatus } from './white-model-runtime'
 import { listPipelineTitles, readPipelineProject, savePipelineProject } from './script-pipeline'
-import { createMaterialQuote, discardMaterialQuote, readMaterialJob, submitMaterialQuote, type MaterialAsset, type MaterialQuote } from './material-cloud'
+import { createMaterialQuote, discardMaterialQuote, readMaterialJob, readStoryboardPrice, submitMaterialQuote, type MaterialAsset, type MaterialQuote } from './material-cloud'
 import {
   analyzeOriginalNovel, listOverviewVersions, parseSynopsis, readNovel, readOverviewPoster,
   readOverviewSynopsis, saveNovel, saveOverviewVersion, type OverviewSource,
@@ -744,6 +745,17 @@ export function registerMaterialsIpc(window: BrowserWindow, preview: (file: stri
   handle('controller/materials/startWorkflow', (input) => startStoryboardWorkflow(input, preview))
   handle('controller/materials/controlWorkflow', (input) => controlStoryboardWorkflow(input, preview))
   handle('controller/materials/savePhysicalCuts', (input) => savePhysicalCuts(input, preview))
+  handle('controller/materials/whiteModelRuntime', () => whiteModelStatus())
+  handle('controller/materials/whiteModelPrice', readStoryboardPrice)
+  handle('controller/materials/installWhiteModelRuntime', async ({ source }) => {
+    if (source === 'download') return installWhiteModelBlender()
+    if (source !== 'archive') throw new Error('白模组件来源无效')
+    const choice = await dialog.showOpenDialog(window, { title: '导入官方 Blender ' + whiteModelStatus().version + ' Windows x64 ZIP',
+      properties: ['openFile'], filters: [{ name: 'Blender 官方便携包', extensions: ['zip'] }] })
+    return choice.canceled || !choice.filePaths[0] ? null : installWhiteModelBlender(choice.filePaths[0])
+  })
+  handle('controller/materials/reviewWhiteModel', (input) => reviewWhiteModel(input, preview))
+  handle('controller/materials/exportWhiteModel', (input) => exportWhiteModel(window, input))
   handle('controller/materials/saveAdaptationReview', (input) => saveAdaptationReview(input, preview))
   handle('controller/materials/readPipelineProject', ({ dramaId }) => readPipelineProject(dramaId))
   handle('controller/materials/listPipelineTitles', listPipelineTitles)

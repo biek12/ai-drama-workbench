@@ -2,8 +2,8 @@ import { App } from 'ant-design-vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import type { StoryboardProject } from '../../../../shared/materials'
-import { storyboardOriginal, newPipelineProject, pipelineGenre, pipelineVideoPresets, workflowInProgress,
-  type PipelineProject, type StoryboardWorkflow, type WorkflowLimit, type WorkflowSummary } from '../../../../shared/storyboard-workflow'
+import { storyboardOriginal, newPipelineProject, pipelineGenre, pipelineVideoPresets, workflowInProgress, whiteModelMaximumRounds,
+  type PipelineProject, type StoryboardWorkflow, type WhiteModelMode, type WhiteModelRuntimeStatus, type WorkflowLimit, type WorkflowShot, type WorkflowSummary } from '../../../../shared/storyboard-workflow'
 import { sourceStyle, systemStyles, type StylePreset } from '../../../../shared/style-presets'
 import { materialRequest } from '../../api/materials'
 import { mediaRequest } from '../../api/media'
@@ -94,8 +94,43 @@ export function useScriptFactoryDetailPage() {
   })
   const exportEpisode = ref<string>()
   const product = ref<StoryboardWorkflow>()
-  const productTab = ref<'source' | 'shots' | 'assets' | 'final'>('shots')
+  const productTab = ref<'source' | 'shots' | 'whiteModel' | 'assets' | 'final'>('shots')
   const productPending = ref(false)
+  const whiteModelMode = ref<WhiteModelMode>('local')
+  const whiteModelRuntime = ref<WhiteModelRuntimeStatus>()
+  const whiteModelRuntimePending = ref(false)
+  const whiteModelRuntimeError = ref('')
+  const whiteModelShot = ref<{ id: string; episode: string; number: number }>()
+  const needsStageBudget = computed(() => target.value !== 'cuts' && target.value !== 'whiteModel')
+  const whiteModelPrice = ref<number>()
+  const whiteModelPricePending = ref(false)
+  const whiteModelPriceError = ref('')
+  const formatYuan = (micros: number) => new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(micros / 1_000_000)
+  const whiteModelEstimate = computed(() => {
+    if (whiteModelPrice.value === undefined) return ''
+    const shots = whiteModelShot.value ? 1 : runs.value.reduce((count, run) => selectedEpisodes.value.includes(run.episode)
+      ? count + run.shotCount - (repeat.value ? 0 : run.whiteModels?.aiGenerated ?? 0) : count, 0)
+    const price = whiteModelPrice.value
+    const minimum = formatYuan(shots * price)
+    const maximum = formatYuan(shots * price * whiteModelMaximumRounds)
+    return `${formatYuan(price)} 元/轮，${shots} 镜预估 ${minimum === maximum ? minimum : minimum + '–' + maximum} 元。以实际分析轮数计费。`
+  })
+  watch(() => target.value === 'whiteModel' && whiteModelMode.value === 'ai', async (active, _, onCleanup) => {
+    let current = true
+    onCleanup(() => { current = false })
+    whiteModelPrice.value = undefined
+    whiteModelPriceError.value = ''
+    whiteModelPricePending.value = active
+    if (!active) return
+    try {
+      const price = await materialRequest('controller/materials/whiteModelPrice', undefined)
+      if (current) whiteModelPrice.value = price
+    } catch (cause) {
+      if (current) whiteModelPriceError.value = errorMessage(cause)
+    } finally {
+      if (current) whiteModelPricePending.value = false
+    }
+  })
   const scriptText = ref('')
   const savedScript = ref('')
   const scriptEpisode = ref<string>()
@@ -133,7 +168,7 @@ export function useScriptFactoryDetailPage() {
   /** 视频参数保存队列。连续修改串行提交，避免后发请求覆盖先发内容。 */
   let videoSettingsWrite: Promise<unknown> | undefined
 
-  const working = (run?: WorkflowSummary) => workflowInProgress(run?.state)
+  const working = (run?: Pick<WorkflowSummary, 'state'>) => workflowInProgress(run?.state)
   const totals = computed(() => runs.value.reduce((sum, run) => ({
     original: sum.original + Number(!!run.scriptReady),
     adapted: sum.adapted + Number(!!run.pipeline?.adapted),
@@ -152,13 +187,15 @@ export function useScriptFactoryDetailPage() {
   const stages: { key: WorkflowLimit; title: string; start: string; again: string }[] = [
     { key: 'cuts', title: '原片分镜切割', start: '本地自动切镜', again: '本地自动切镜' },
     { key: 'script', title: '剧本反推与角色提取', start: '反推剧本', again: '重新反推' },
+    { key: 'whiteModel', title: '白模生成', start: '生成白模', again: '重新生成白模' },
     { key: 'adaptation', title: '改编剧本与分镜', start: '生成改编分镜表', again: '继续改编' },
     { key: 'artwork', title: '人物 / 场景 / 道具', start: '生成资产', again: '重新生成资产' },
   ]
-  const labels = { cuts: '原片分镜切割', script: '剧本反推与角色提取', adaptation: '生成改编分镜表', boards: '确认改编分镜表', artwork: '生成资产',
+  const labels = { cuts: '原片分镜切割', script: '剧本反推与角色提取', whiteModel: '白模生成', adaptation: '生成改编分镜表', boards: '确认改编分镜表', artwork: '生成资产',
     stills: '生成分镜画面', pipelineVideo: '生成分镜视频', pipelineExport: '合成成片' }
   const statusText = { queued: '排队中', running: '处理中', failed: '处理失败', done: '完成', pending: '待操作' }
   const ready = (key: WorkflowLimit, run?: WorkflowSummary) => key === 'cuts' ? !!run?.physicalCuts?.confirmed
+    : key === 'whiteModel' ? !!run?.shotCount && run.whiteModels?.generated === run.shotCount
     : key === 'adaptation' && run?.pipeline?.adaptationReview ? run.pipeline.adaptationReview.confirmed
       : run?.stageStates?.[key] === 'done' || key === 'script' && !!run?.scriptReady
   const complete = (key: WorkflowLimit) => episodes.value.length > 0 && episodes.value.every(({ name }) => ready(key, runs.value.find(({ episode }) => episode === name)))
@@ -172,12 +209,16 @@ export function useScriptFactoryDetailPage() {
   const stageNotes = computed(() => ({
     cuts: '本地生成独立片段，在「分镜」中复核切点',
     script: totals.value.original ? totals.value.original + '/' + episodes.value.length + ' 集原版反推完成' : '复核切点后，提取逐镜动作、角色和对白',
+    whiteModel: runs.value.some(({ whiteModels }) => whiteModels?.generated)
+      ? runs.value.reduce((count, run) => count + (run.whiteModels?.generated ?? 0), 0) + ' 镜已生成，可对照原片校对'
+      : '按物理片段预演人物走位和相机运动',
     adaptation: totals.value.boards ? totals.value.boards + ' 镜已生成，在「分镜」中审核' : '编剧改写，导演按原片动作拆成可编辑分镜表',
     artwork: totals.value.assets ? totals.value.artwork + '/' + totals.value.assets + ' 个素材已出图' : '生成剧内人物、场景和道具参考图',
   }))
   function eligible(stage: WorkflowLimit, run?: WorkflowSummary): boolean {
     if (stage === 'cuts') return !working(run) && (!run?.physicalCuts || run.stageStates?.cuts !== 'done')
-    if (working(run) || run?.state === 'failed' && run.through !== stage) return false
+    if (stage === 'whiteModel') return !demo && !working(run) && !!run?.physicalCuts?.confirmed
+    if (working(run) || run?.state === 'failed' && run.through !== 'whiteModel' && run.through !== stage) return false
     if (stage === 'script') return !!run?.physicalCuts?.confirmed
     if (stage === 'adaptation') return !!run?.physicalCuts?.confirmed && !!run.scriptReady &&
       (!run.pipeline?.adaptationReview || run.state === 'failed' && run.through === stage)
@@ -191,7 +232,7 @@ export function useScriptFactoryDetailPage() {
     eligible(target.value!, runs.value.find(({ episode }) => episode === value))) : [])
   /** 所选分集已有报价的最高值，单位是元，用作本次预算下限。各集 budget 以微元存储。 */
   const minBudget = computed(() => Math.max(.01, ...runs.value.filter(({ episode }) => selectedEpisodes.value.includes(episode))
-    .map(({ budget }) => Math.ceil((budget ?? 0) / 10000) / 100)))
+    .map(({ budget }) => target.value === 'whiteModel' ? 0 : Math.ceil((budget ?? 0) / 10000) / 100)))
   const canExport = computed(() => runs.value.some((run) => !working(run) && (run.pipeline?.preview || eligible('pipelineExport', run))))
   const editable = computed(() => scriptText.value !== savedScript.value)
   const readerCanSave = computed(() => scriptEpisode.value && scriptProject && editable.value && scriptText.value.trim() && scriptText.value.length <= 50000)
@@ -314,24 +355,45 @@ export function useScriptFactoryDetailPage() {
     if (run && shot) await previewSource(run.episode, shot.beginSeconds)
   }
 
-  function openStage(stage: WorkflowLimit) {
+  async function loadWhiteModelRuntime(source?: 'download' | 'archive') {
+    if (whiteModelRuntimePending.value) return
+    whiteModelRuntimePending.value = true
+    whiteModelRuntimeError.value = ''
+    try {
+      const status = source ? await materialRequest('controller/materials/installWhiteModelRuntime', { source })
+        : await materialRequest('controller/materials/whiteModelRuntime', undefined)
+      if (status) whiteModelRuntime.value = status
+    } catch (cause) {
+      whiteModelRuntimeError.value = errorMessage(cause)
+    } finally {
+      whiteModelRuntimePending.value = false
+    }
+  }
+
+  function openStage(stage: WorkflowLimit, shot?: typeof whiteModelShot.value) {
     target.value = stage
     transcribe.value = false
+    whiteModelShot.value = shot
+    if (stage === 'whiteModel') {
+      whiteModelMode.value = 'local'
+      void loadWhiteModelRuntime()
+    }
     const options = targetOptions.value.map(({ value }) => value)
     const preferred = typeof route.query.episode === 'string' && options.includes(route.query.episode) ? route.query.episode : undefined
     const pending = options.filter((episode) => !ready(stage, runs.value.find((run) => run.episode === episode)))
-    selectedEpisodes.value = preferred ? [preferred] : pending.length ? pending : options
-    repeat.value = options.length > 0 && !pending.length && stage !== 'pipelineExport' && stage !== 'cuts'
+    selectedEpisodes.value = shot ? [shot.episode] : preferred ? [preferred] : pending.length ? pending : options
+    repeat.value = !shot && options.length > 0 && !pending.length && stage !== 'pipelineExport' && stage !== 'cuts' && stage !== 'whiteModel'
     budget.value = Math.max(10, minBudget.value)
   }
   const closesTarget = (open: boolean) => { if (!open && !running.value) target.value = undefined }
 
   async function runStage() {
     if (!target.value || running.value || !selectedEpisodes.value.length ||
-      target.value !== 'cuts' && (!budget.value || budget.value < minBudget.value)) return
+      needsStageBudget.value && (!budget.value || budget.value < minBudget.value || budget.value > 10000)) return
     const through = target.value
+    if (through === 'whiteModel' && (!whiteModelRuntime.value?.analyzer || !whiteModelRuntime.value.blender || whiteModelRuntimePending.value)) return
     // budget 的单位是元，工作流接口使用微元。
-    const micros = through === 'cuts' ? 0 : Math.round(budget.value! * 1_000_000)
+    const micros = needsStageBudget.value ? Math.round(budget.value! * 1_000_000) : 0
     running.value = true
     error.value = ''
     const failures: string[] = []
@@ -343,7 +405,8 @@ export function useScriptFactoryDetailPage() {
         if (!eligible(through, existing)) continue
         try {
           await materialRequest('controller/materials/startWorkflow', { ...selection(episode), style: existing?.style ?? 'source', budget: micros,
-            through, restart: repeat.value, transcribe: through === 'script' && !demo ? transcribe.value : undefined })
+            through, restart: repeat.value, transcribe: through === 'script' && !demo ? transcribe.value : undefined,
+            whiteModel: through === 'whiteModel' ? { mode: whiteModelMode.value, shotId: whiteModelShot.value?.id } : undefined })
         } catch (cause) {
           failures.push(episode + ' · ' + errorMessage(cause))
         }
@@ -351,7 +414,7 @@ export function useScriptFactoryDetailPage() {
       if (!disposed) {
         target.value = undefined
         if (through === 'pipelineExport') tab.value = 'final'
-        if (through === 'cuts' || through === 'adaptation') tab.value = 'shots'
+        if (through === 'cuts' || through === 'adaptation' || through === 'whiteModel') tab.value = 'shots'
         if (failures.length) error.value = failures.join('；')
         await refreshRuns()
       }
@@ -490,11 +553,37 @@ export function useScriptFactoryDetailPage() {
     await refreshOpenedProduct()
   }
 
+  function rerunWhiteModel(shot: WorkflowShot, index: number) {
+    const item = product.value
+    if (!item || workflowInProgress(item.state)) return
+    productOpen.value = false
+    openStage('whiteModel', { id: shot.id, episode: item.episode, number: index + 1 })
+  }
+
+  async function manageWhiteModel(shot: WorkflowShot, action: 'review' | 'export') {
+    const item = product.value
+    if (!item || !shot.whiteModel || saving.value) return
+    saving.value = true
+    try {
+      const input = { ...selection(item.episode), shotId: shot.id, version: shot.whiteModel.version }
+      if (action === 'review') await updateProduct(await materialRequest('controller/materials/reviewWhiteModel', input))
+      else if (await materialRequest('controller/materials/exportWhiteModel', input)) void message.success('白模交付包已导出')
+    } catch (cause) {
+      void message.error(errorMessage(cause))
+    } finally {
+      saving.value = false
+    }
+  }
+
   async function refreshOpenedProduct() {
     const item = product.value
     if (!productOpen.value || productPending.value || !item || !workflowInProgress(item.state)) return
     const current = runs.value.find(({ episode }) => episode === item.episode)
-    if (current && (item.state !== current.state || item.queuePosition !== current.queuePosition)) await readProduct(productTab.value, item.episode)
+    if (current && productTab.value === 'whiteModel' && item.updatedAt !== current.updatedAt) {
+      const version = productVersion
+      const fresh = await materialRequest('controller/materials/readWorkflow', selection(item.episode)).catch(() => undefined)
+      if (fresh && version === productVersion && productOpen.value && !disposed) product.value = fresh
+    } else if (current && (item.state !== current.state || item.queuePosition !== current.queuePosition)) await readProduct(productTab.value, item.episode)
   }
 
   const exportOptions = computed(() => episodeOptions.value.filter(({ value }) => {
@@ -562,5 +651,7 @@ export function useScriptFactoryDetailPage() {
     scriptChanges, scriptShot, scriptShotOptions, scriptText, scriptTitle, selectedEpisodes, shareOpen, shareProject, showProjectAssets, sourceOpen, stageNotes,
     stageStatus, stageStyles, stages, statusText, styleOptions, stylesError, stylesLoading, suggestedGenre, tab,
     target, targetOptions, title, totals, transcribe, updateProduct, updateVideo, video, videoPresets, working,
+    loadWhiteModelRuntime, manageWhiteModel, needsStageBudget, rerunWhiteModel, whiteModelMode, whiteModelRuntime, whiteModelRuntimeError,
+    whiteModelRuntimePending, whiteModelShot, whiteModelEstimate, whiteModelPriceError, whiteModelPricePending,
   }
 }

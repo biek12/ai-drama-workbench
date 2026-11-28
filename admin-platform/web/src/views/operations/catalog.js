@@ -202,6 +202,8 @@ export const catalog = {
                 'cost_status','cost_source','input_tokens','output_tokens','duration_ms','artifact_ref','artifact_sha256','artifact_bytes','provider_cost_minor','currency','updated_at'],
             [{key:'attempts',title:'执行尝试与轮询',columns:['number','attempt_id','state','provider_job_id','created_at','updated_at','last_error','provider_diagnostic','provider_http_status','next_check_at']}]),
         actions: row => available(
+            row.state === 'running' && row.execution_adapter === 'VOLC_ARK_RESPONSES' && row.attempts?.[0]?.provider_job_id && row.attempts[0].last_error === 'configuration_missing' &&
+                op('poll_received','查询已受理结果','review','/reviews',[],'使用当前工作台查询已有方舟回执，不会重新提交模型作业。'),
             row.state === 'reconciling' && op('check','核实原供应商结果','review','/reviews',[],'查询原尝试并保留同一对账记录。'),
             row.estimated_cost_micros != null && ['succeeded','failed','canceled','reconciling'].includes(row.state) &&
                 { ...op('confirm_cost','核验供应商账单','review','/reviews',[field('cost_micros','money',{label:'实际成本（元）'})],

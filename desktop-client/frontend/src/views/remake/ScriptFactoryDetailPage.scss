@@ -122,6 +122,29 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
+.white-model-runtime,
+.white-model-results > .ant-alert,
+.white-model-comparison {
+  margin-block-end: var(--sp-3);
+}
+.white-model-media {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+.white-model-media figure {
+  margin: 0 0 var(--sp-2);
+}
+.white-model-media video,
+.white-model-comparison img {
+  display: block;
+  width: 100%;
+  max-height: 42vh;
+  object-fit: contain;
+}
+.white-model-comparison summary {
+  cursor: pointer;
+}
 .pipeline-card {
   display: flex;
   flex-direction: column;
