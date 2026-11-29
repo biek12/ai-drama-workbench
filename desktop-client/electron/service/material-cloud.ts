@@ -1,10 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { createWriteStream, openAsBlob } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { pipeline } from 'node:stream/promises'
 import type { MaterialRunKind } from '../../shared/materials'
 import { licensing } from './license-session'
 import { productionRequest } from './production-cloud'
+import { downloadMediaKitArchive, type MediaKitGrant } from './mediakit-download'
+import { CloudError } from './cloud'
+import { readBatchedMaterialStatus, type MaterialStatus } from './material-status'
 
-type CloudMaterialKind = Exclude<MaterialRunKind, 'cost' | 'shot_video'> | 'video_generation' | 'image_generation' | 'asset_polish' | 'speech_to_text'
-export type MaterialAsset = { bytes: Buffer; purpose: 'source_text' | 'reference_image' | 'storyboard_frame' | 'source_audio'; mime: string }
+type CloudMaterialKind = Exclude<MaterialRunKind, 'cost' | 'shot_video'> | 'video_generation' | 'image_generation' | 'asset_polish' | 'speech_to_text' | 'drama_analysis'
+export type MaterialAsset =
+  | { bytes: Buffer; purpose: 'source_text' | 'reference_image' | 'storyboard_frame' | 'source_audio'; mime: string }
+  | { file: string; sha256: string; size: number; purpose: 'source_video'; mime: 'video/mp4' | 'video/quicktime' }
 export interface MaterialQuote {
   taskId: string
   quoteId: string
@@ -43,12 +51,12 @@ export function grantUrl(value: string): URL {
 }
 
 async function upload(send: typeof request, taskId: string, asset: MaterialAsset): Promise<string> {
-  const sha256 = materialHash(asset.bytes)
+  const [sha256, size] = 'file' in asset ? [asset.sha256, asset.size] : [materialHash(asset.bytes), asset.bytes.length]
   const created = await send<{ asset_id: string }>('uploads', {
-    task_id: taskId, purpose: asset.purpose, content_type: asset.mime, sha256, size_bytes: asset.bytes.length, consented: true,
+    task_id: taskId, purpose: asset.purpose, content_type: asset.mime, sha256, size_bytes: size, consented: true,
   }, randomUUID())
   const assetId = uuid(created.asset_id)
-  const grant = await send<{ url: string; method: string; headers: Record<string, string | string[]> }>(
+  const grant = await send<{ url: string; method: string; size_bytes: number; headers: Record<string, string | string[]> }>(
     `uploads/${assetId}/transfer-grants`, {}, randomUUID(),
   )
   if (grant.method !== 'PUT') throw new Error('云端素材上传方式无效')
@@ -56,8 +64,14 @@ async function upload(send: typeof request, taskId: string, asset: MaterialAsset
   for (const [name, values] of Object.entries(grant.headers)) {
     for (const value of Array.isArray(values) ? values : [values]) headers.append(name, value)
   }
-  const response = await fetch(grantUrl(grant.url), {
-    method: 'PUT', headers, body: Uint8Array.from(asset.bytes), redirect: 'error', signal: AbortSignal.timeout(60000),
+  const body = 'file' in asset ? await openAsBlob(asset.file, { type: asset.mime }) : Uint8Array.from(asset.bytes)
+  if ('file' in asset && (body as Blob).size !== size || grant.size_bytes !== size) throw new Error('素材大小与上传凭证不一致')
+  const target = grantUrl(grant.url)
+  if ('file' in asset && (target.protocol !== 'https:' || target.pathname === '/api/v1/file-transfer')) {
+    throw new Error('剧情解析原片需要直传私有对象存储')
+  }
+  const response = await fetch(target, {
+    method: 'PUT', headers, body, redirect: 'error', signal: AbortSignal.timeout('file' in asset ? 30 * 60_000 : 60_000),
   })
   if (!response.ok) throw new Error('素材上传失败，请检查对象存储配置')
   await send(`uploads/${assetId}/completion`, { sha256 }, randomUUID())
@@ -68,10 +82,11 @@ export async function createMaterialQuote(
   kind: CloudMaterialKind, title: string, duration: number, inputs: MaterialAsset[], input: Record<string, unknown>, license?: string,
 ): Promise<MaterialQuote> {
   const send = requestFor(license)
-  const hash = materialHash(Buffer.from(JSON.stringify([kind, input, inputs.map(({ bytes }) => materialHash(bytes))])))
+  const digests = inputs.map((asset) => 'file' in asset ? asset.sha256 : materialHash(asset.bytes))
+  const hash = materialHash(Buffer.from(JSON.stringify([kind, input, digests])))
   const task = await send<{ task_id: string; episodes: { episode_id: string }[] }>('tasks', {
     title: [...title].slice(0, 120).join(''), kind: 'materials', config_hash: hash, config_version: 'materials-v1',
-    episodes: [{ input_fingerprint: hash, duration_ms: Math.min(86400000, Math.max(1, Math.round(duration * 1000))) }],
+    episodes: [{ input_fingerprint: kind === 'drama_analysis' ? digests[0] : hash, duration_ms: Math.min(86400000, Math.max(1, Math.round(duration * 1000))) }],
   }, randomUUID())
   const taskId = uuid(task.task_id)
   try {
@@ -106,22 +121,92 @@ async function cancelMaterialTask(send: typeof request, taskId: string, key: str
   await send(`tasks/${taskId}/cancellations`, { reason, revision: task.revision }, key)
 }
 
-export async function readMaterialJob(jobId: string, download = true, maxBytes = 20 * 1024 * 1024, license?: string): Promise<{
-  state: string; artifact?: Buffer; diagnostic?: string; settledAmount?: number;
-}> {
+export function resumeMaterialObservation(jobId: string, license: string) {
+  return requestFor(license)(`ai-jobs/${uuid(jobId)}/resume-observation`, {}, randomUUID())
+}
+
+/** Each transfer holds one slot from grant request through completion or failure. */
+const materialTransfers: (() => void)[] = []
+let activeMaterialTransfers = 0
+
+async function withMaterialTransfer<T>(work: () => Promise<T>, signal?: AbortSignal) {
+  signal?.throwIfAborted()
+  if (activeMaterialTransfers >= 3) await new Promise<void>((resume) => materialTransfers.push(resume))
+  else activeMaterialTransfers++
+  try {
+    signal?.throwIfAborted()
+    return await work()
+  } finally {
+    const next = materialTransfers.shift()
+    if (next) next()
+    else activeMaterialTransfers--
+  }
+}
+
+interface MaterialJobResult {
+  state: string; artifact?: Buffer; savedFile?: string; diagnostic?: string; settledAmount?: number; nextCheckAt?: number;
+}
+
+export async function readMaterialJob(jobId: string, download = true, maxBytes = 20 * 1024 * 1024, license?: string, destination?: string,
+  signal?: AbortSignal): Promise<MaterialJobResult> {
   const send = requestFor(license)
-  const job = await send<{ state: string; unit: string; settled_amount?: number; attempts?: { last_error?: string }[] }>(`ai-jobs/${uuid(jobId)}`)
+  const id = uuid(jobId)
+  const job = destination && license
+    ? await readBatchedMaterialStatus(license, id)
+    : await readSingleMaterialStatus(send, id)
   const settledAmount = job.unit === 'cny_micros' && job.settled_amount != null && Number.isSafeInteger(job.settled_amount) && job.settled_amount >= 0
     ? job.settled_amount : undefined
-  if (!download || job.state !== 'succeeded') return { state: job.state, diagnostic: job.attempts?.[0]?.last_error, settledAmount }
-  const grant = await send<{ url: string; method: string; size_bytes: number; sha256: string }>(
-    `artifacts/${jobId}/download-grants`, {}, randomUUID(),
-  )
+  const nextCheckAt = Date.parse(job.next_check_at ?? '')
+  if (!download || job.state !== 'succeeded') return { state: job.state, diagnostic: job.last_error, settledAmount, nextCheckAt }
+  const transfer = () => downloadMaterialResult(send, jobId, maxBytes, settledAmount, destination, signal)
+  return destination ? withMaterialTransfer(transfer, signal) : transfer()
+}
+
+async function readSingleMaterialStatus(send: typeof request, id: string): Promise<MaterialStatus> {
+  const { attempts, ...job } = await send<MaterialStatus & { attempts?: Pick<MaterialStatus, 'last_error' | 'next_check_at'>[] }>(`ai-jobs/${id}`)
+  return { ...job, ...attempts?.[0] }
+}
+
+async function downloadMaterialResult(send: typeof request, jobId: string, maxBytes: number, settledAmount?: number, destination?: string,
+  signal?: AbortSignal): Promise<MaterialJobResult> {
+  let grant: { delivery?: undefined; url: string; method: string; size_bytes: number; sha256: string } | MediaKitGrant
+  try {
+    grant = await send(`artifacts/${jobId}/download-grants`, {}, randomUUID())
+  } catch (error) {
+    if (error instanceof CloudError && error.code === 'DRAMA_RESULT_EXPIRED') return { state: 'result_expired', settledAmount }
+    throw error
+  }
+  if (grant.delivery === 'mediakit' && destination) {
+    await downloadMediaKitArchive(grant, destination, maxBytes, signal)
+    return { state: 'succeeded', savedFile: destination, settledAmount }
+  }
+  if (grant.delivery === 'mediakit') throw new Error('当前下载方式无法接收火山剧情解析包')
   if (grant.method !== 'GET' || !Number.isSafeInteger(grant.size_bytes) || grant.size_bytes <= 0 || grant.size_bytes > maxBytes) {
     throw new Error('云端材料大小或下载方式异常')
   }
-  const response = await fetch(grantUrl(grant.url), { redirect: 'error', signal: AbortSignal.timeout(60000) })
+  const timeout = AbortSignal.timeout(destination ? 15 * 60_000 : 60_000)
+  const response = await fetch(grantUrl(grant.url), { redirect: 'error', signal: signal ? AbortSignal.any([timeout, signal]) : timeout })
   if (!response.ok || !response.body) throw new Error('云端材料下载失败')
+  if (destination) {
+    const digest = createHash('sha256')
+    let bytes = 0
+    try {
+      const stream = response.body
+      await pipeline(async function* () {
+        for await (const chunk of stream) {
+          bytes += chunk.length
+          if (bytes > grant.size_bytes) throw new Error('下载文件超出云端声明大小')
+          digest.update(chunk)
+          yield chunk
+        }
+      }, createWriteStream(destination, { flags: 'wx' }))
+      if (bytes !== grant.size_bytes || digest.digest('hex') !== grant.sha256) throw new Error('下载文件未通过完整性校验')
+    } catch (error) {
+      await rm(destination, { force: true })
+      throw error
+    }
+    return { state: 'succeeded', savedFile: destination, settledAmount }
+  }
   const chunks: Uint8Array[] = []
   let bytes = 0
   for await (const chunk of response.body) {

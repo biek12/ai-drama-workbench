@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { minimumShotMs, workflowInProgress, type AdaptationRowEdit, type StoryboardWorkflow, type WorkflowShot } from '../../../../shared/storyboard-workflow'
 import { materialRequest } from '../../api/materials'
+import EpisodeDramaAnalysis from './EpisodeDramaAnalysis.vue'
 
 const props = defineProps<{ workflow: StoryboardWorkflow; mode: 'source' | 'adaptation' }>()
 const emit = defineEmits<{
@@ -48,7 +49,7 @@ function addBoundary() {
 }
 
 function crossing(at: number) {
-  return physical?.subtitles.filter(({ startMs, endMs }) => startMs < at && at < endMs) ?? []
+  return (workflow.reverseScript?.cues ?? physical?.subtitles ?? []).filter(({ startMs, endMs }) => startMs < at && at < endMs)
 }
 
 function cast(shot: WorkflowShot) {
@@ -61,11 +62,15 @@ function cast(shot: WorkflowShot) {
   })
 }
 
-async function save(action: 'cuts' | 'cuts-confirm' | 'rows' | 'rows-confirm' | 'feedback') {
+async function save(action: 'cuts' | 'cuts-confirm' | 'rows' | 'rows-confirm' | 'feedback' | 'archive') {
   if (pending.value) return
   error.value = ''
   pending.value = true
   try {
+    if (action === 'archive') {
+      await materialRequest('controller/materials/exportDramaAnalysis', selection)
+      return
+    }
     const updated = action === 'cuts' || action === 'cuts-confirm'
       ? await materialRequest('controller/materials/savePhysicalCuts', { ...selection, cuts: action === 'cuts' ? [...cuts.value] : undefined })
       : await materialRequest('controller/materials/saveAdaptationReview', { ...selection, rows: rows.value.map((row) => ({ ...row })), confirm: action === 'rows-confirm',
@@ -128,6 +133,8 @@ function timeLimit(row: AdaptationRowEdit, index: number) {
         <a-alert v-if="cuts.some((at) => crossing(at).length)" type="warning" show-icon
           message="部分切点落在原字幕对白中，可展开调整切点，核对后再确认。" />
       </template>
+      <EpisodeDramaAnalysis v-if="workflow.dramaAnalysis" :analysis="workflow.dramaAnalysis" :exporting="pending"
+        @export="save('archive')" @image="(url, title) => emit('image', url, title)" />
       <details v-if="workflow.characters.length">
         <summary>角色登记表 · {{ workflow.characters.length }} 人</summary>
         <ul>
@@ -145,12 +152,15 @@ function timeLimit(row: AdaptationRowEdit, index: number) {
           <div>
             <b>第 {{ index + 1 }} 镜 · {{ timecode(shot.beginSeconds! * 1000) }}–{{ timecode(shot.endSeconds! * 1000) }}</b>
             <p v-if="shot.description">{{ shot.description }}</p>
+            <p v-if="shot.dramaEvidence?.camera">{{ Object.values(shot.dramaEvidence.camera).filter(Boolean).join(' · ') }}</p>
+            <p v-if="shot.dramaEvidence?.visual">{{ Object.values(shot.dramaEvidence.visual).filter(Boolean).join(' · ') }}</p>
+            <p v-if="shot.ambience">{{ shot.ambience }}</p>
             <div v-if="shot.characterEvidence" class="episode-review-cast">
               <span v-if="!shot.characters.length">该镜未识别出可辨认人物</span>
               <div v-for="person in cast(shot)" :key="person.id">
-                <button v-if="person.frame?.image" class="episode-review-face" type="button"
-                  :aria-label="'查看' + person.name + '的原片参考帧'" @click="emit('image', person.frame.image, person.name + ' · 原片参考帧')">
-                  <img :src="person.frame.image" alt="" loading="lazy" />
+                <button v-if="person.frame?.image || person.reference" class="episode-review-face" type="button"
+                  :aria-label="'查看' + person.name + '的原片参考图'" @click="emit('image', person.frame?.image || person.reference!, person.name + ' · 原片参考图')">
+                  <img :src="person.frame?.image || person.reference" alt="" loading="lazy" />
                 </button>
                 <span><b>{{ person.name }}</b><small v-if="person.wardrobe">{{ person.wardrobe }}</small></span>
               </div>

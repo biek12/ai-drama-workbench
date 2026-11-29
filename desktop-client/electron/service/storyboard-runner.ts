@@ -5,6 +5,9 @@ import { stagesThrough, type StoryboardWorkflow, type WorkflowStage } from '../.
 export class StoryboardRunner<T extends StoryboardWorkflow & { queueOrder?: number }> {
   private active = new Map<string, T>()
   private waiting = new Map<string, T>()
+  /** Remote waits keep their workflow ownership and pause signal but free a local processing slot. */
+  private detached = new Map<string, AbortController>()
+  private returning = new Map<string, () => void>()
   private concurrency = defaultPreferences.storyboardConcurrency
   private lastQueueOrder = 0
 
@@ -40,6 +43,8 @@ export class StoryboardRunner<T extends StoryboardWorkflow & { queueOrder?: numb
       throw error
     }
     if (!active) this.waiting.delete(value.id)
+    this.detached.get(value.id)?.abort()
+    this.returning.get(value.id)?.()
     return current
   }
 
@@ -83,9 +88,35 @@ export class StoryboardRunner<T extends StoryboardWorkflow & { queueOrder?: numb
     this.drain()
   }
 
+  async waitForRemote<U>(value: T, work: (signal: AbortSignal) => Promise<U>): Promise<U> {
+    const controller = new AbortController()
+    this.detached.set(value.id, controller)
+    this.drain()
+    try {
+      return await work(controller.signal)
+    } finally {
+      if (controller.signal.aborted || !this.canStart(value)) this.detached.delete(value.id)
+      else {
+        await new Promise<void>((resolve) => {
+          this.returning.set(value.id, () => {
+            this.returning.delete(value.id)
+            this.detached.delete(value.id)
+            resolve()
+          })
+          this.drain()
+        })
+      }
+    }
+  }
+
   drain() {
+    for (const [id, resume] of this.returning) {
+      if (this.active.size - this.detached.size >= this.concurrency) break
+      const value = this.active.get(id)
+      if (value && this.canStart(value)) resume()
+    }
     for (const [id, value] of this.waiting) {
-      if (this.active.size >= this.concurrency) break
+      if (this.active.size - this.detached.size >= this.concurrency) break
       if (!this.canStart(value)) continue
       value.state = 'running'
       try { this.checkpoint(value) }

@@ -101,6 +101,7 @@ const handlers = new Map<string, (input: unknown) => unknown>([
   ['controller/materials/controlWorkflow', (input) => wrap(controlDemoWorkflow(input as MaterialOperations['controller/materials/controlWorkflow'][0]))],
   ['controller/materials/savePhysicalCuts', (input) => wrap(saveDemoCuts(input as MaterialOperations['controller/materials/savePhysicalCuts'][0]))],
   ['controller/materials/saveAdaptationReview', (input) => wrap(saveDemoAdaptation(input as MaterialOperations['controller/materials/saveAdaptationReview'][0]))],
+  ['controller/materials/exportDramaAnalysis', () => { throw new Error('请在桌面版导出剧情解析资料') }],
   ['controller/materials/readPipelineProject', (input) => {
     const { dramaId } = input as MaterialOperations['controller/materials/readPipelineProject'][0]
     const drama = previewDrama({ id: dramaId })?.drama

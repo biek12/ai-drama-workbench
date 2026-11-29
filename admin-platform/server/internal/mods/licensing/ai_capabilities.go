@@ -12,7 +12,7 @@ import (
 )
 
 var standardAICapabilities = [...]string{
-	"title", "synopsis", assetPolish, "storyboard", "image_generation", "video_generation", "poster", "image_effects",
+	"title", "synopsis", assetPolish, "storyboard", dramaAnalysis, "image_generation", "video_generation", "poster", "image_effects",
 	"erase", "speech_to_text", "subtitle_detect", "vocal_separation", "image_subtitle_erase",
 }
 
@@ -68,7 +68,7 @@ func (s *Service) providerRoutingState(provider AIProvider) string {
 	if !provider.Enabled {
 		return "provider_disabled"
 	}
-	if provider.Endpoint != "" && provider.Health != "healthy" {
+	if !nativeAdapter(provider.Adapter) && provider.Endpoint != "" && provider.Health != "healthy" {
 		return "provider_unhealthy"
 	}
 	if _, _, ok := s.adapterSettings(provider); !ok {

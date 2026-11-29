@@ -99,6 +99,8 @@ export interface StoryboardShot extends StoryboardStill {
 }
 
 export interface StoryboardCharacter {
+  /** Optional original reference portrait from a completed drama analysis. */
+  reference?: string
   id: string
   name: string
   appearance: string

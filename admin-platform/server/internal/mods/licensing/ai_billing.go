@@ -52,7 +52,7 @@ func (c *AIModelCost) clearManagedFields() {
 
 func defaultAIMeter(capability string) string {
 	switch capability {
-	case "erase", "video_generation":
+	case "erase", "video_generation", dramaAnalysis:
 		return aiDurationMeter
 	default:
 		return aiRequestMeter
@@ -82,6 +82,12 @@ func newAIBillingBudget(price AIPriceVersion, episode ProductionEpisode, raw jso
 	switch price.Capability {
 	case "erase", "subtitle_detect":
 		budget.Limit.DurationMS = episode.DurationMS
+	case dramaAnalysis:
+		// Format and video stream duration may differ by a fraction of a second.
+		if episode.DurationMS <= 0 || episode.DurationMS > maxDramaDurationMS {
+			return budget, bad("剧情解析单集原片最长 120 分钟")
+		}
+		budget.Limit.DurationMS = min(episode.DurationMS+1000, maxDramaDurationMS)
 	case "speech_to_text", "vocal_separation":
 		// Allow for encoder padding when the desktop extracts an audio track.
 		budget.Limit.DurationMS = min(episode.DurationMS+500, aiMaxDuration)
@@ -158,7 +164,8 @@ func validAIModelCosts(provider AIProvider, costs []AIModelCost) bool {
 	for _, cost := range costs {
 		if !allowed[cost.ProviderModel.identity()] || cost.RateMicros < 0 || cost.RateMicros > aiMaxRate ||
 			cost.OutputRateMicros < 0 || cost.OutputRateMicros > aiMaxRate ||
-			cost.MaximumCostMicros < 0 || cost.MaximumCostMicros > aiMaxCost {
+			cost.MaximumCostMicros < 0 || cost.MaximumCostMicros > aiMaxCost ||
+			provider.Adapter == argoLink && (cost.Meter != aiDurationMeter || cost.RateMicros == 0) {
 			return false
 		}
 		delete(allowed, cost.ProviderModel.identity())

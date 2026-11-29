@@ -2,6 +2,7 @@ import { App } from 'ant-design-vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import type { StoryboardProject } from '../../../../shared/materials'
+import type { DramaAnalysisMode } from '../../../../shared/drama-analysis'
 import { storyboardOriginal, newPipelineProject, pipelineGenre, pipelineVideoPresets, workflowInProgress, whiteModelMaximumRounds,
   type PipelineProject, type StoryboardWorkflow, type WhiteModelMode, type WhiteModelRuntimeStatus, type WorkflowLimit, type WorkflowShot, type WorkflowSummary } from '../../../../shared/storyboard-workflow'
 import { sourceStyle, systemStyles, type StylePreset } from '../../../../shared/style-presets'
@@ -69,6 +70,8 @@ export function useScriptFactoryDetailPage() {
   const budget = ref<number | undefined>(10)
   const repeat = ref(false)
   const transcribe = ref(false)
+  /** 本次反推的服务选择及火山版式草稿，每次打开阶段弹窗时重置。 */
+  const analysisSettings = ref({ mode: 'previous' as DramaAnalysisMode | 'previous', instructions: '', example: '' })
   const projectStyle = computed(() => project.value.stylePreset ?? sourceStyle)
   const styleKey = ({ id, version }: { id: string; version: number }) => `${id}:${version}`
   const styleOptions = computed(() => {
@@ -373,6 +376,8 @@ export function useScriptFactoryDetailPage() {
   function openStage(stage: WorkflowLimit, shot?: typeof whiteModelShot.value) {
     target.value = stage
     transcribe.value = false
+    analysisSettings.value = { mode: stage === 'script' && runs.value.some(({ analysisMode }) => analysisMode && analysisMode !== 'frames') ? 'previous' : 'frames',
+      instructions: '', example: '' }
     whiteModelShot.value = shot
     if (stage === 'whiteModel') {
       whiteModelMode.value = 'local'
@@ -403,9 +408,15 @@ export function useScriptFactoryDetailPage() {
         if (disposed) break
         const existing = runs.value.find((run) => run.episode === episode)
         if (!eligible(through, existing)) continue
+        const options = analysisSettings.value
+        const mode = through === 'script' && !demo && options.mode !== 'previous' ? options.mode : undefined
+        const scriptFormat = mode === 'volc' && (options.instructions.trim() || options.example.trim())
+          ? { instructions: options.instructions.trim() ? options.instructions : undefined, example: options.example.trim() ? options.example : undefined }
+          : undefined
         try {
           await materialRequest('controller/materials/startWorkflow', { ...selection(episode), style: existing?.style ?? 'source', budget: micros,
-            through, restart: repeat.value, transcribe: through === 'script' && !demo ? transcribe.value : undefined,
+            through, restart: repeat.value, transcribe: mode === 'frames' ? transcribe.value : undefined,
+            analysisMode: mode, scriptFormat,
             whiteModel: through === 'whiteModel' ? { mode: whiteModelMode.value, shotId: whiteModelShot.value?.id } : undefined })
         } catch (cause) {
           failures.push(episode + ' · ' + errorMessage(cause))
@@ -650,7 +661,7 @@ export function useScriptFactoryDetailPage() {
     refresh, refreshing, repeat, runs, running, runStage, saveInfo, saveScript, saving, scriptEpisode, scriptOpen,
     scriptChanges, scriptShot, scriptShotOptions, scriptText, scriptTitle, selectedEpisodes, shareOpen, shareProject, showProjectAssets, sourceOpen, stageNotes,
     stageStatus, stageStyles, stages, statusText, styleOptions, stylesError, stylesLoading, suggestedGenre, tab,
-    target, targetOptions, title, totals, transcribe, updateProduct, updateVideo, video, videoPresets, working,
+    target, targetOptions, title, totals, transcribe, analysisSettings, updateProduct, updateVideo, video, videoPresets, working,
     loadWhiteModelRuntime, manageWhiteModel, needsStageBudget, rerunWhiteModel, whiteModelMode, whiteModelRuntime, whiteModelRuntimeError,
     whiteModelRuntimePending, whiteModelShot, whiteModelEstimate, whiteModelPriceError, whiteModelPricePending,
   }

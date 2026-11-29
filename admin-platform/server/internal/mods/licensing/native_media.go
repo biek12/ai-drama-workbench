@@ -32,10 +32,12 @@ type subtitleCue struct {
 
 type nativeResult struct {
 	providerReply
-	videoURL string
-	subtitle []byte
-	image    []byte
-	text     []byte
+	videoURL     string
+	videoRequest *http.Request
+	subtitle     []byte
+	image        []byte
+	text         []byte
+	archive      *os.File // The caller closes and removes the staged drama result.
 }
 
 func subtitleSRT(cues []subtitleCue) []byte {
@@ -384,22 +386,29 @@ func (s *Service) stageNativeArtifact(ctx context.Context, claim claimedAttempt,
 		return reply, "output_storage_unavailable"
 	}
 	var source io.Reader = bytes.NewReader(result.subtitle)
-	if claim.job.Capability == "erase" {
-		u, err := url.Parse(result.videoURL)
-		if err != nil {
-			return reply, "invalid_provider_response"
-		}
-		location := *u
-		location.RawQuery, location.ForceQuery = "", false
-		if _, ok := connectionURL(location.String()); !ok {
-			return reply, "invalid_provider_response"
-		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-		if err != nil {
-			return reply, "invalid_provider_response"
-		}
+	if claim.job.Capability == "erase" || result.videoRequest != nil {
 		client := *s.externalHTTP
 		client.Timeout = 2 * time.Minute
+		request := result.videoRequest
+		reply.ArtifactRef = "generated-mp4"
+		if request == nil {
+			u, err := url.Parse(result.videoURL)
+			if err != nil {
+				return reply, "invalid_provider_response"
+			}
+			location := *u
+			location.RawQuery, location.ForceQuery = "", false
+			if _, ok := connectionURL(location.String()); !ok {
+				return reply, "invalid_provider_response"
+			}
+			request, err = http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+			if err != nil {
+				return reply, "invalid_provider_response"
+			}
+			reply.ArtifactRef = "clean-mp4"
+		} else {
+			client.CheckRedirect = argolinkDownloadRedirect
+		}
 		response, err := client.Do(request)
 		if err != nil {
 			return reply, "artifact_transfer_failed"
@@ -414,7 +423,9 @@ func (s *Service) stageNativeArtifact(ctx context.Context, claim claimedAttempt,
 			return reply, "artifact_validation_failed"
 		}
 		source = reader
-		reply.ArtifactRef = "clean-mp4"
+	} else if claim.job.Capability == dramaAnalysis && result.archive != nil {
+		source = result.archive
+		reply.ArtifactRef = "drama-analysis-tar"
 	} else if claim.job.executionAdapter(claim.provider) == volcVisual {
 		source = bytes.NewReader(result.image)
 		reply.ArtifactRef = "drawing-image"
@@ -479,6 +490,19 @@ func (s *Service) checkNativeAttempt(ctx context.Context, claim claimedAttempt, 
 	}
 	submit := route == "ensure" && !claim.attempt.SubmitStarted
 	var textInput arkTextInput
+	var videoInput magi2Request
+	if submit && protocol == argoLink {
+		var diagnostic string
+		videoInput, diagnostic = s.prepareMagi2(ctx, endpoint, credentials.APIKey, claim.job)
+		switch diagnostic {
+		case "":
+		case "argolink_invalid_input", "argolink_invalid_api_key", "argolink_api_key_disabled", "argolink_api_key_expired",
+			"argolink_api_key_read_only", "argolink_access_denied":
+			return providerReply{State: "failed", rejection: diagnostic, notSubmitted: true}, ""
+		default:
+			return reply, diagnostic
+		}
+	}
 	if submit && protocol == volcArkResponses {
 		var diagnostic string
 		textInput, diagnostic = s.arkInput(ctx, claim.job)
@@ -499,6 +523,15 @@ func (s *Service) checkNativeAttempt(ctx context.Context, claim claimedAttempt, 
 		if !claim.attempt.SubmitStarted {
 			if route == "cancel" {
 				reply.State = "canceled"
+				reply.notSubmitted = protocol == argoLink
+				return reply, ""
+			}
+			if protocol == argoLink && route == "status" {
+				reply.State, reply.notSubmitted = "failed", true
+				reply.rejection = claim.attempt.LastError
+				if reply.rejection == "" {
+					reply.rejection = "argolink_submission_timeout"
+				}
 				return reply, ""
 			}
 			if protocol == volcVisual {
@@ -514,18 +547,30 @@ func (s *Service) checkNativeAttempt(ctx context.Context, claim claimedAttempt, 
 	var result nativeResult
 	var diagnostic string
 	switch protocol {
+	case aliyunDrama:
+		result, diagnostic = s.aliyunDramaAnalysis(ctx, endpoint, credentials.APIKey, claim, route, submit, links)
+	case argoLink:
+		result, diagnostic = s.argolinkVideo(ctx, endpoint, credentials.APIKey, claim, submit, videoInput)
 	case volcVisual:
 		result, diagnostic = s.visualDrawing(ctx, endpoint, credentials, claim, submit, links)
 	case volcArkResponses:
 		result, diagnostic = s.arkText(ctx, claim, credentials.APIKey, submit, textInput)
 	case volcMediaKit:
-		result, diagnostic = s.mediaKit(ctx, endpoint, credentials.APIKey, claim, submit, links)
+		if claim.job.Capability == dramaAnalysis {
+			result, diagnostic = s.volcDramaAnalysis(ctx, endpoint, credentials.APIKey, claim, submit, links)
+		} else {
+			result, diagnostic = s.mediaKit(ctx, endpoint, credentials.APIKey, claim, submit, links)
+		}
 	case volcASR:
 		result, diagnostic = s.doubaoASR(ctx, endpoint, credentials.APIKey, claim, submit, links)
 	case aliyunASR:
 		result, diagnostic = s.fileTransASR(ctx, endpoint, credentials, claim, submit, links)
 	default:
 		return reply, "configuration_missing"
+	}
+	if result.archive != nil {
+		defer os.Remove(result.archive.Name())
+		defer result.archive.Close()
 	}
 	if diagnostic != "" {
 		if submit && protocol != volcASR {
@@ -536,6 +581,9 @@ func (s *Service) checkNativeAttempt(ctx context.Context, claim claimedAttempt, 
 	if result.State == "succeeded" {
 		if claim.attempt.ProviderJobID != "" && result.ProviderJobID != claim.attempt.ProviderJobID {
 			return result.providerReply, "provider_job_mismatch"
+		}
+		if result.directDrama != nil {
+			return result.providerReply, ""
 		}
 		return s.stageNativeArtifact(ctx, claim, result)
 	}

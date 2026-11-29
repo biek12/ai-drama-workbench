@@ -22,7 +22,7 @@ type nativeCredentials struct {
 }
 
 func nativeAdapter(adapter string) bool {
-	return unifiedVolcProvider(adapter) || adapter == volcASR || adapter == aliyunASR || adapter == volcVisual
+	return unifiedVolcProvider(adapter) || adapter == volcASR || adapter == aliyunASR || adapter == volcVisual || adapter == argoLink || adapter == aliyunDrama
 }
 
 func providerModelFor(provider AIProvider, capability string) (ProviderModel, bool) {
@@ -134,6 +134,8 @@ func nativeModelValid(adapter string, model ProviderModel) bool {
 
 func nativeEndpoint(adapter, region string) *url.URL {
 	switch adapter {
+	case argoLink:
+		return &url.URL{Scheme: "https", Host: "argolink.io", Path: "/v1"}
 	case volcVisual:
 		return &url.URL{Scheme: "https", Host: "openapi.cv.volces.com"}
 	case volcEngine, volcMediaKit:
@@ -162,6 +164,9 @@ func (s *Service) readNativeCredentials(item AIProvider) (nativeCredentials, err
 
 func (s *Service) nativeSettings(item AIProvider) (*url.URL, nativeCredentials, bool) {
 	endpoint := nativeEndpoint(item.Adapter, item.Region)
+	if item.Adapter == aliyunDrama {
+		endpoint = dramaAliyunEndpoint(item.Endpoint)
+	}
 	if endpoint == nil || len(item.Models) == 0 {
 		return nil, nativeCredentials{}, false
 	}
@@ -179,7 +184,7 @@ func (s *Service) nativeSettings(item AIProvider) (*url.URL, nativeCredentials, 
 }
 
 func (c nativeCredentials) valid(adapter string) bool {
-	if unifiedVolcProvider(adapter) {
+	if unifiedVolcProvider(adapter) || adapter == argoLink || adapter == aliyunDrama {
 		return validConnectionCredential(c.APIKey, 1024) &&
 			c.AccessKey == "" && c.SecretKey == "" && c.AppKey == ""
 	}
@@ -253,10 +258,10 @@ func applyNativePolicy(item *AIProvider, input providerInput) error {
 }
 
 func (s *Service) configureNativeProvider(item *AIProvider, previous AIProvider, input providerInput) error {
-	if input.Endpoint != "" || input.SecretRef != "" {
+	if input.SecretRef != "" || input.Endpoint != "" && item.Adapter != aliyunDrama {
 		return bad("直连云服务使用内置适配器地址")
 	}
-	if input.Models != nil || item.Adapter == volcEngine {
+	if input.Models != nil || item.Adapter == volcEngine || item.Adapter == argoLink || item.Adapter == aliyunDrama {
 		if input.Capabilities != nil || input.EraseMode != "" {
 			return bad("请使用标准能力与模型路由配置")
 		}
@@ -270,12 +275,19 @@ func (s *Service) configureNativeProvider(item *AIProvider, previous AIProvider,
 	if item.Adapter != aliyunASR {
 		item.Region = ""
 	}
-	if nativeEndpoint(item.Adapter, item.Region) == nil {
+	if item.Adapter == aliyunDrama {
+		endpoint := dramaAliyunEndpoint(input.Endpoint)
+		if endpoint == nil {
+			return bad("请填写阿里云 ADB 多模创作平台的公网 HTTPS 服务域名")
+		}
+		item.Endpoint = endpoint.String()
+	} else if nativeEndpoint(item.Adapter, item.Region) == nil {
 		return bad("请选择阿里云录音文件识别项目所在地域")
 	}
 	credentials := nativeCredentials{APIKey: strings.TrimSpace(input.Token), AppKey: strings.TrimSpace(input.AppKey),
 		AccessKey: strings.TrimSpace(input.AccessKey), SecretKey: strings.TrimSpace(input.SecretKey)}
-	if credentials == (nativeCredentials{}) && previous.Adapter == item.Adapter && previous.Region == item.Region && len(previous.SealedToken) != 0 {
+	if credentials == (nativeCredentials{}) && previous.Adapter == item.Adapter && previous.Region == item.Region &&
+		previous.Endpoint == item.Endpoint && len(previous.SealedToken) != 0 {
 		var err error
 		credentials, err = s.readNativeCredentials(previous)
 		if err != nil {

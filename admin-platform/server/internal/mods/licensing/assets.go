@@ -58,6 +58,7 @@ func configuredAssets() *privateAssets {
 }
 
 var errAssetStorage = &fault{503, "STORAGE_UNAVAILABLE", "私有素材存储暂不可用"}
+var errDramaObjectStorage = &fault{503, "DRAMA_OBJECT_STORAGE_REQUIRED", "剧情解析需要可签发公网 HTTPS 地址的私有对象存储"}
 
 func checksumHeader(sha string) string {
 	digest, _ := hex.DecodeString(sha)
@@ -186,6 +187,13 @@ func (s *Service) createUpload(c *gin.Context) {
 			return CloudAsset{}, errConflict
 		}
 		max := int64(1 << 30)
+		directVideo := task.Kind == "materials" && input.Purpose == "source_video"
+		if directVideo {
+			max = 2 << 30
+			if input.ContentType != "video/mp4" && input.ContentType != "video/quicktime" {
+				return CloudAsset{}, bad("剧情解析仅接收 MP4 或 MOV 原片")
+			}
+		}
 		if input.Purpose == "source_text" {
 			max = 2 << 20
 		}
@@ -195,8 +203,12 @@ func (s *Service) createUpload(c *gin.Context) {
 		if !input.Consented || !allowedContent(input.Purpose, input.ContentType) || !validSHA(input.SHA256) || input.SizeBytes <= 0 || input.SizeBytes > max {
 			return CloudAsset{}, bad("请确认上传授权并检查文件类型、大小和 SHA-256")
 		}
-		return s.files.register(tx, CloudAsset{LicenseID: &p.card.ID, TaskID: &task.ID, Purpose: input.Purpose, ContentType: input.ContentType,
-			SizeBytes: input.SizeBytes, SHA256: input.SHA256})
+		file := CloudAsset{LicenseID: &p.card.ID, TaskID: &task.ID, Purpose: input.Purpose, ContentType: input.ContentType,
+			SizeBytes: input.SizeBytes, SHA256: input.SHA256}
+		if directVideo && s.files.localDefault {
+			return file, errDramaObjectStorage
+		}
+		return s.files.register(tx, file)
 	})
 }
 
@@ -220,6 +232,12 @@ func (s *Service) uploadGrant(c *gin.Context) {
 			return errConflict
 		}
 		grant, err = s.files.uploadGrant(tx, c.Request.Context(), item)
+		if err == nil && task.Kind == "materials" && item.Purpose == "source_video" {
+			link, _ := grant["url"].(string)
+			if item.StorageBackend != "" || !validDramaSourceURL(link) {
+				return errDramaObjectStorage
+			}
+		}
 		return err
 	})
 	complete(c, grant, err)
@@ -327,6 +345,18 @@ func (s *Service) downloadAIArtifact(c *gin.Context) {
 		}
 		if job.State != "succeeded" {
 			return errNotFound
+		}
+		if job.ArtifactRef == "mediakit-direct" {
+			var result dramaDownloadReceipt
+			if err := s.openConnection("drama-result", job.ID, job.ProviderResult, &result); err != nil {
+				return errAssetStorage
+			}
+			if time.Now().Unix() >= result.ExpiresAt {
+				return &fault{410, "DRAMA_RESULT_EXPIRED", "火山解析结果下载地址已过期"}
+			}
+			grant = gin.H{"delivery": "mediakit", "method": "GET", "url": result.URL, "script_url": result.ScriptURL,
+				"expires_at": time.Unix(result.ExpiresAt, 0).UTC(), "receipt": result.Metadata}
+			return nil
 		}
 		file := CloudAsset{State: "ready", StorageVersion: job.StorageVersion, ObjectKey: outputObject(job.ResultAttemptID, job.ArtifactRef),
 			SizeBytes: job.ArtifactBytes, SHA256: job.ArtifactSHA256}

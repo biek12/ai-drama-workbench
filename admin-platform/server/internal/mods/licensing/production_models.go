@@ -132,6 +132,8 @@ type AIJob struct {
 	CostSource             string           `gorm:"size:24" json:"cost_source,omitempty"`
 	Usage                  *AIUsage         `gorm:"serializer:json" json:"usage,omitempty"`
 	InputDurationMS        int64            `json:"-"`
+	InputProbeBytes        int64            `gorm:"not null;default:0" json:"input_probe_bytes,omitempty"`
+	ProviderResult         []byte           `json:"-"` // Encrypted, short-lived direct download receipt.
 	Revision               int              `json:"revision"`
 	CreatedAt              time.Time        `gorm:"index" json:"created_at"`
 	UpdatedAt              time.Time        `gorm:"index" json:"updated_at"`
@@ -149,6 +151,7 @@ type AIAttempt struct {
 	ProviderHTTPStatus int       `json:"provider_http_status,omitempty"`
 	NextCheck          time.Time `gorm:"index" json:"next_check_at"`
 	Deadline           time.Time `json:"deadline_at"`
+	PollCount          int       `gorm:"not null;default:0" json:"-"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
 }

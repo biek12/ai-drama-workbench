@@ -52,6 +52,7 @@ func nativeModelOptions(provider string) []nativeModelOption {
 			add("erase", "refined", version, volcMediaKit, "MediaKit 精细化 "+version, "")
 		}
 		add("speech_to_text", "asr-subtitles", "v1", volcMediaKit, "MediaKit 语音转字幕", "")
+		add(dramaAnalysis, "drama-script", "v1", volcMediaKit, "MediaKit 剧本还原", "")
 		for _, capability := range []string{"title", "synopsis"} {
 			add(capability, arkLiteModel, "260915", volcArkResponses, "豆包 Seed 2.1 Lite", "")
 			add(capability, arkProModel, "260915", volcArkResponses, "豆包 Seed 2.1 Pro", "")
@@ -73,6 +74,12 @@ func nativeModelOptions(provider string) []nativeModelOption {
 	}
 	if provider == aliyunASR {
 		add("speech_to_text", "nls-filetrans", "4.0", aliyunASR, "阿里云录音文件识别 4.0", "")
+	}
+	if provider == argoLink {
+		add("video_generation", magi2Model, "v1", argoLink, "MAGI-2", "text_or_reference")
+	}
+	if provider == aliyunDrama {
+		add(dramaAnalysis, "video-storyboards", "v1", aliyunDrama, "ADB 视频分镜", "")
 	}
 	return options
 }

@@ -4,11 +4,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { app, dialog, type BrowserWindow } from 'electron'
+import { dramaProviderNames, type DramaScriptFormat } from '../../shared/drama-analysis'
 import type { OutputEpisodeSelection } from '../../shared/production'
 import { newStoryboardWorkflow, pipelineGenres, pipelineStages, qualityLabels, stagesThrough, storyboardOriginal, summarizeWorkflow, whiteModelStage, workflowInProgress, type PipelineProject, type ReverseScript, type StoryboardWorkflow, type StoryboardWorkflowOperations, type TimedDialogue, type WhiteModelRunOptions, type WorkflowShot, type WorkflowStage, type WorkflowSummary } from '../../shared/storyboard-workflow'
 import { composeVisualPrompt, systemStyles, sourceStyle, visualStyleDirection } from '../../shared/style-presets'
 import { CloudError } from './cloud'
-import { createMaterialQuote, discardMaterialQuote, readMaterialJob, submitMaterialQuote, type MaterialQuote } from './material-cloud'
+import { createMaterialQuote, discardMaterialQuote, readMaterialJob, resumeMaterialObservation, submitMaterialQuote, type MaterialQuote } from './material-cloud'
 import { frameAt, readEpisodeDialogue, readMaterialFile } from './material-media'
 import { resolveStoryboardEpisode } from './media-ipc'
 import { decodeVideo, extractSpeechTrack, fileDigest, mediaTool, probeVideo } from './production-media'
@@ -23,10 +24,13 @@ import { resolveStylePreset } from './style-presets'
 import { buildReverseScript, mergeRecognizedDialogue, parseScriptSubtitles, readAdaptationRow, renderAdaptation, renderReverseScript } from './storyboard-script'
 import { recognizeLocalDialogue } from './script-recognition'
 import { generateWhiteModel, whiteModelFiles } from './white-model'
+import { applyDramaAnalysis, dramaDialogue } from './drama-analysis'
+import { dramaVideoInput, prepareDramaArchive } from './drama-analysis-archive'
 import { WhiteModelPlanError } from './white-model-agent'
 import { whiteModelRuntime } from './white-model-runtime'
 
-interface CloudWork { key: string; requestId: string; quote: MaterialQuote; jobId?: string; failed?: boolean }
+interface CloudWork { key: string; requestId: string; quote: MaterialQuote; jobId?: string; failed?: boolean; completed?: boolean;
+  observationStopped?: boolean; resumeObservation?: boolean }
 interface CloudBudget { budget: number; reserved: number }
 interface WhiteModelJob {
   id: string
@@ -48,6 +52,10 @@ interface StoredWorkflow extends StoryboardWorkflow {
   pipelineProject?: PipelineProject
   pipelineVersions?: Partial<Record<WorkflowStage, number>>
   transcribe?: boolean
+  /** Provider options are fixed for a submitted analysis until the user restarts the script. */
+  scriptFormat?: DramaScriptFormat
+  dramaArchive?: string
+  dramaMapped?: boolean
   dialogueEvidence?: DialogueEvidence
   adaptationInput?: { text: string; edited: boolean; assetDirections: string; feedback?: string }
   whiteModelJob?: WhiteModelJob
@@ -115,16 +123,28 @@ async function metadata(file: string) {
   return { duration, width: Number(stream.width), height: Number(stream.height), fps, frames: Number(stream.nb_read_frames) || undefined }
 }
 
+type BufferedCloudKind = 'storyboard' | 'video_generation' | 'image_generation' | 'speech_to_text'
+
+async function cloud(value: StoredWorkflow, key: string, kind: BufferedCloudKind, duration: number,
+  assets: Parameters<typeof createMaterialQuote>[3], input: Record<string, unknown>, checkpoint: () => void, budget: CloudBudget | null = value) {
+  const maximum = { video_generation: 256, image_generation: 20, storyboard: 2, speech_to_text: 2 }[kind]
+  return cloudResult(value, key, kind, duration, assets, input, checkpoint, async (job) => {
+    const result = await readMaterialJob(job, true, maximum * 1024 * 1024)
+    return { ...result, output: result.artifact }
+  }, budget)
+}
+
 /** 报价及提交幂等键都在提交前写入 SQLite；网络超时后继续查询同一云端作业。 */
-async function cloud(value: StoredWorkflow, key: string, kind: 'storyboard' | 'video_generation' | 'image_generation' | 'speech_to_text',
+async function cloudResult<T>(value: StoredWorkflow, key: string, kind: BufferedCloudKind | 'drama_analysis',
   duration: number, assets: Parameters<typeof createMaterialQuote>[3], input: Record<string, unknown>, checkpoint: () => void,
+  read: (job: string, signal?: AbortSignal) => Promise<{ state: string; output?: T; diagnostic?: string; settledAmount?: number; nextCheckAt?: number }>,
   budget: CloudBudget | null = value) {
   if (value.license !== licensing.currentLicenseID()) throw new Error('当前激活账号已变化，请切回创建本任务的账号后继续')
   let work = value.cloud[key]
   if (!work) {
-    const quote = await createMaterialQuote(kind, value.episode, duration, assets, input)
+    const quote = await createMaterialQuote(kind, value.episode, duration, assets, input, value.license)
     if (budget && budget.reserved + quote.amount > budget.budget) {
-      await discardMaterialQuote(quote, randomUUID()).catch(() => undefined)
+      await discardMaterialQuote(quote, randomUUID(), value.license).catch(() => undefined)
       throw new Error('本集报价累计超过自动生成预算，已保留当前进度。可提高预算后继续。')
     }
     work = { key, quote, requestId: randomUUID() }
@@ -136,7 +156,7 @@ async function cloud(value: StoredWorkflow, key: string, kind: 'storyboard' | 'v
   const pausing = () => value.state === 'pausing'
   if (pausing()) return undefined
   if (!work.jobId) {
-    try { work.jobId = await submitMaterialQuote(work.quote, work.requestId) }
+    try { work.jobId = await submitMaterialQuote(work.quote, work.requestId, value.license) }
     catch (cause) {
       if (cause instanceof CloudError && ['QUOTE_EXPIRED', 'QUOTE_CHANGED', 'PROVIDER_CHANGED', 'PROVIDER_UNAVAILABLE', 'INSUFFICIENT_QUOTA', 'AI_BUDGET_UNAVAILABLE'].includes(cause.code)) {
         work.failed = true
@@ -147,26 +167,117 @@ async function cloud(value: StoredWorkflow, key: string, kind: 'storyboard' | 'v
     }
     checkpoint()
   }
-  const deadline = Date.now() + 3 * 60 * 60_000
-  while (!pausing()) {
-    const maximum = { video_generation: 256, image_generation: 20, storyboard: 2, speech_to_text: 2 }[kind]
-    const result = await readMaterialJob(work.jobId, true, maximum * 1024 * 1024)
-    if (result.state === 'succeeded' && result.artifact) return result.artifact
-    if (['failed', 'canceled'].includes(result.state)) {
-      work.failed = true
-      checkpoint()
-      throw new Error(result.diagnostic || '云端作业失败')
-    }
-    if (result.state === 'reconciling') throw new Error('云端作业待对账，重试时会查询原作业')
-    if (Date.now() >= deadline) throw new Error('等待云端作业超时，重试时会查询原作业')
-    await delay(3000)
+  const jobId = work.jobId
+  if (work.resumeObservation) {
+    await resumeMaterialObservation(jobId, value.license)
+    work.resumeObservation = work.observationStopped = undefined
+    checkpoint()
   }
-  return undefined
+  const operation = work
+  async function poll(signal?: AbortSignal) {
+    let interval = 3000
+    while (!pausing() && !signal?.aborted) {
+      if (value.license !== licensing.currentLicenseID()) throw new Error('当前激活账号已变化，请切回创建本任务的账号后继续')
+      const result = await read(jobId, signal)
+      if (result.state === 'succeeded' && result.output !== undefined || result.state === 'result_expired') {
+        if (kind === 'drama_analysis' && !operation.completed) {
+          if (budget && result.settledAmount !== undefined && result.settledAmount <= operation.quote.amount) {
+            budget.reserved -= operation.quote.amount - result.settledAmount
+          }
+          operation.completed = true
+          checkpoint()
+        }
+        if (result.state === 'result_expired') {
+          operation.failed = true
+          checkpoint()
+          throw new Error('火山产物已超过下载有效期。可选择重新解析，新的作业会重新报价。')
+        }
+        return result.output
+      }
+      if (['failed', 'canceled'].includes(result.state)) {
+        if (budget) budget.reserved -= operation.quote.amount
+        operation.failed = true
+        checkpoint()
+        const diagnostics: Record<string, string> = {
+          drama_public_storage_required: '云端剧情解析需要能向供应商提供公网 HTTPS 下载地址的对象存储',
+          drama_provider_rejected: '剧情解析供应商拒绝了请求，请检查权限、视频格式和时长',
+          drama_provider_failed: '剧情解析供应商处理失败，请检查原片要求后重试',
+          drama_provider_busy: '供应商当前配额忙，预占已退回。可稍后手动重试。',
+          input_duration_unverified: kind === 'drama_analysis' ? '无法核验原片时长，请确认对象存储支持分段读取、视频可播放' : '无法核验媒体时长',
+          input_duration_over_budget: '媒体的核验时长超过报价上限，请重新扫描并报价',
+          queue_wait_expired: '作业在排队期限内未派发，预占已退回。可手动重试。',
+          dispatch_wait_expired: '作业派发前未能完成准备，预占已退回。可手动重试。',
+        }
+        throw new Error(result.diagnostic ? diagnostics[result.diagnostic] ?? result.diagnostic : '云端作业失败')
+      }
+      if (result.state === 'reconciling') {
+        operation.observationStopped = true
+        checkpoint()
+        throw new Error(result.diagnostic === 'drama_result_expired' ? '火山产物下载地址已过期，原作业已进入对账' : '云端状态暂无法确认，可手动重查原作业')
+      }
+      if (kind === 'drama_analysis') {
+        if (value.cloudState !== result.state && (result.state === 'queued' || result.state === 'running')) {
+          value.cloudState = result.state
+          checkpoint()
+        }
+        interval = result.state === 'queued' ? 15_000 : Math.min(interval * 1.4, 60_000)
+        if (result.nextCheckAt && result.nextCheckAt > Date.now()) interval = Math.max(interval, Math.min(60_000, result.nextCheckAt - Date.now()))
+      }
+      await delay(interval * (1 + Math.random() / 4), undefined, { signal })
+    }
+  }
+  if (kind !== 'drama_analysis') return poll()
+  try {
+    return await runner.waitForRemote(value, (signal) => poll(signal))
+  } catch (error) {
+    if (!pausing() || !(error instanceof Error) || error.name !== 'AbortError') throw error
+  } finally {
+    value.cloudState = undefined
+  }
+}
+
+async function analyzeEpisode(file: string, root: string, value: StoredWorkflow, checkpoint: () => void) {
+  const provider = value.analysisMode
+  if (!provider || provider === 'frames') return true
+  const durationMs = Math.round(value.duration! * 1000)
+  if (durationMs > 120 * 60 * 1000) throw new Error('云端剧情解析单集支持最长 120 分钟')
+  if (!value.dramaAnalysis) {
+    const version = value.pipelineVersions?.script ?? 0
+    const key = 'drama-analysis:' + version
+    const result = await prepareDramaArchive(root, version, provider, durationMs, async (destination) => {
+      const assets = value.cloud[key] ? [] : [await dramaVideoInput(file, value.sourceHash)]
+      if (value.state === 'pausing') return
+      return cloudResult(value, key, 'drama_analysis', value.duration!, assets, {
+        provider, script_format: value.scriptFormat, direct_result: provider === 'volc' ? true : undefined,
+      }, checkpoint, async (job, signal) => {
+        const result = await readMaterialJob(job, true, 1024 ** 3, value.license, destination, signal)
+        return { ...result, output: result.savedFile }
+      })
+    })
+    if (!result) return false
+    value.dramaAnalysis = result.analysis
+    value.dramaArchive = result.archive
+  }
+  if (!value.dramaMapped) {
+    const mapped = applyDramaAnalysis(value, value.dramaAnalysis)
+    value.analyzed = [...new Set([...value.analyzed, ...mapped])]
+    const missing = value.shots.length - mapped.length
+    const warnings = value.dramaAnalysis.warnings.filter(({ code }) => code !== 'workbench_uncovered_shots')
+    if (missing > 0) warnings.push({ code: 'workbench_uncovered_shots', message: `${missing} 个原片镜头缺少可对齐的画面描述，使用逐镜画面分析补齐。` })
+    value.dramaAnalysis.warnings = warnings
+    value.dramaMapped = true
+    checkpoint()
+  }
+  return value.state !== 'pausing'
 }
 
 async function episodeDialogue(file: string, value: StoredWorkflow, checkpoint: () => void): Promise<DialogueEvidence | undefined> {
   const pausing = () => value.state === 'pausing'
   const durationMs = Math.round(value.duration! * 1000)
+  if (value.dramaAnalysis?.dialogue.length) {
+    const cues = dramaDialogue(value.dramaAnalysis, durationMs)
+    if (cues.length) return { cues, audio: true, source: { kind: 'drama_analysis', label: dramaProviderNames[value.dramaAnalysis.provider] } }
+  }
   let evidence = value.dialogueEvidence
   if (!evidence) {
     const local = await readEpisodeDialogue(file, durationMs)
@@ -364,6 +475,7 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
       checkpoint()
     }
   } else if (stage === 'analysis') {
+    if (!(await analyzeEpisode(file, root, value, checkpoint))) return
     const classify = value.outputId === storyboardOriginal && !readPipelineProject(value.dramaId).detectedGenre
     for (const [index, shot] of value.shots.entries()) {
       if (value.state === 'pausing') return
@@ -445,7 +557,7 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
     }
     for (const shot of value.shots) shot.dialogue = lines.get(shot.id)?.join('\n') ?? ''
     value.reverseScript = reverseScript
-    value.script = renderReverseScript(reverseScript, value.shots)
+    value.script = [value.dramaAnalysis?.plot, renderReverseScript(reverseScript, value.shots)].filter(Boolean).join('\n\n')
     if (value.outputId === storyboardOriginal) {
       const hints = value.shots.flatMap(({ genreHint }) => genreHint ? [genreHint] : [])
       const genre = pipelineGenres.find((candidate) => {
@@ -497,7 +609,8 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
       const style = value.stylePreset ?? sourceStyle
       shot.prompt = composeVisualPrompt([shot.analysisPrompt,
         characters.map((item) => `@${item.name}：${item.appearance}；服装：${item.wardrobe}`).join('\n'),
-        directions, shot.views.join('\n'), '角色外观和服装一致，手部结构自然，光影连贯，材质符合选定风格。'].filter(Boolean).join('\n'),
+        directions, shot.views.join('\n'), shot.ambience && '原片声音：' + shot.ambience,
+        '角色外观和服装一致，手部结构自然，光影连贯，材质符合选定风格。'].filter(Boolean).join('\n'),
       style, 'video', style.id === 'source' ? '参考图提供原剧的角色、构图和视觉风格。' : '参考图提供角色和构图；按下列风格重制画面。')
     }
   } else if (stage === 'generation') {
@@ -648,15 +761,26 @@ function publicValue(value: StoredWorkflow, preview: (file: string) => string): 
   const result: StoryboardWorkflow = { id: value.id, dramaId: value.dramaId, outputId: value.outputId, episode: value.episode, revision: value.revision,
     state: value.state, queuePosition: runner.position(value.id), through: value.through, style: value.style, stylePreset: value.stylePreset, budget: value.budget, reserved: value.reserved, createdAt: value.createdAt, updatedAt: value.updatedAt,
     stages: value.stages, characters: value.characters, shots: [], script: value.script, reverseScript: value.reverseScript,
-    physicalCuts: value.physicalCuts, whiteModelMode: value.whiteModelJob?.options.mode, error: value.error }
+    cloudState: value.cloudState,
+    physicalCuts: value.physicalCuts, whiteModelMode: value.whiteModelJob?.options.mode, error: value.error, analysisMode: value.analysisMode }
   const root = rootFor(value)
   const pipeline = value.pipeline
   const media = (file?: string) => file ? preview(path.join(root, file)) : undefined
-  return { ...structuredClone(result), preview: media(value.preview),
+  const analysis = value.dramaAnalysis && structuredClone(value.dramaAnalysis)
+  if (analysis) {
+    for (const item of [...analysis.scenes, ...analysis.people]) item.images = item.images.slice(0, 4).map((file) => media(file)!)
+    for (const video of analysis.videos) {
+      video.speech = media(video.speech)
+      video.background = media(video.background)
+    }
+  }
+  return { ...structuredClone(result), preview: media(value.preview), dramaAnalysis: analysis,
+    characters: value.characters.map((person) => ({ ...structuredClone(person), reference: media(person.reference) })),
     pipeline: pipeline && { ...structuredClone(pipeline), preview: media(pipeline.preview),
-      assets: pipeline.assets.map((asset) => ({ ...asset, image: media(asset.image) })),
+      assets: pipeline.assets.map((asset) => ({ ...asset, image: media(asset.image), sourceImage: media(asset.sourceImage) })),
       boards: pipeline.boards.map((board) => ({ ...board, image: media(board.image), video: media(board.video) })) },
     shots: value.shots.map((shot) => ({ ...structuredClone(shot), sourceClip: media(shot.sourceClip), image: images[shot.id] ? preview(path.join(root, images[shot.id]!.main)) : undefined,
+      dramaEvidence: shot.dramaEvidence && { ...shot.dramaEvidence, image: media(shot.dramaEvidence.image) },
       whiteModel: shot.whiteModel && { ...structuredClone(shot.whiteModel),
         video: preview(path.join(whiteModelFolder(root, shot.id, shot.whiteModel.version), whiteModelFiles[0])),
         comparison: preview(path.join(whiteModelFolder(root, shot.id, shot.whiteModel.version), whiteModelFiles[4])) },
@@ -699,6 +823,8 @@ export async function startStoryboardWorkflow(input: StoryboardWorkflowOperation
   if (input.through !== 'whiteModel' &&
     (!Number.isSafeInteger(input.budget) || input.budget < (input.through === 'cuts' ? 0 : 1) || input.budget > 10_000_000_000)) throw new Error('自动生成预算无效')
   if (input.transcribe !== undefined && (typeof input.transcribe !== 'boolean' || input.through !== 'script')) throw new Error('云端对白识别选项无效')
+  if (input.analysisMode !== undefined && (input.through !== 'script' || !['frames', 'volc', 'aliyun'].includes(input.analysisMode))) throw new Error('剧情解析方式无效')
+  if (input.scriptFormat !== undefined && (input.analysisMode !== 'volc' || !validDramaFormat(input.scriptFormat))) throw new Error('火山剧本格式要求无效')
   if (input.whiteModel && input.through !== 'whiteModel') throw new Error('白模处理选项无效')
   if (input.through && (input.outputId !== storyboardOriginal || !['script', 'cuts', 'whiteModel', ...pipelineStages.map(([key]) => key)].includes(input.through))) {
     throw new Error('流水线阶段无效')
@@ -734,6 +860,19 @@ export async function startStoryboardWorkflow(input: StoryboardWorkflowOperation
       restartPipeline(existing, input.through!)
     }
     if (input.through === 'script' && scriptReady(existing)) return publicValue(existing, preview)
+    if (input.analysisMode !== undefined) {
+      const format = existing.analysisMode === input.analysisMode && !input.restart && input.scriptFormat === undefined
+        ? existing.scriptFormat : input.scriptFormat
+      const changed = (existing.analysisMode ?? 'frames') !== input.analysisMode ||
+        existing.scriptFormat?.instructions !== format?.instructions || existing.scriptFormat?.example !== format?.example
+      if (changed) {
+        const active = existing.cloud['drama-analysis:' + (existing.pipelineVersions?.script ?? 0)]
+        if (active && !active.failed && !active.completed && !existing.dramaArchive) throw new Error('该分集已有提交中的剧情解析任务，请继续原任务')
+        if (active || existing.dramaArchive || existing.analyzed.length) restartPipeline(existing, 'script')
+      }
+      existing.analysisMode = input.analysisMode
+      existing.scriptFormat = format
+    }
     if (input.transcribe === true) existing.transcribe = true
     else if (input.transcribe === false && !existing.cloud['script-speech:' + (existing.pipelineVersions?.script ?? 0)]) existing.transcribe = false
     if (input.through && !['script', 'cuts'].includes(input.through) && (existing.through !== input.through || input.restart || !existing.pipelineProject)) {
@@ -746,6 +885,7 @@ export async function startStoryboardWorkflow(input: StoryboardWorkflowOperation
   }
   const value: StoredWorkflow = { ...newStoryboardWorkflow({ dramaId: input.dramaId, outputId: input.outputId, episode: input.episode }, keyFor(input, license), input.style, input.budget),
     through: input.through, license, stylePreset: resolveStylePreset(license, input.style), cloud: {}, analyzed: [], images: {}, transcribe: input.transcribe,
+    analysisMode: input.analysisMode, scriptFormat: input.scriptFormat,
     pipelineProject: input.through && !['script', 'cuts'].includes(input.through) ? readPipelineProject(input.dramaId) : undefined }
   return publicValue(runner.start(value), preview)
 }
@@ -774,7 +914,11 @@ export async function controlStoryboardWorkflow(input: StoryboardWorkflowOperati
 }
 
 function resetPhysicalCuts(value: StoredWorkflow) {
+  const { dramaAnalysis, dramaArchive } = value
   restartPipeline(value, 'script')
+  // The archived result describes the same original video and can be remapped to new cuts.
+  value.dramaAnalysis = dramaAnalysis
+  value.dramaArchive = dramaArchive
   for (const stage of value.stages) {
     if (stage.key === 'source' || pipelineStages.some(([key]) => key === stage.key)) continue
     stage.state = 'pending'
@@ -926,6 +1070,9 @@ function restartPipeline(value: StoredWorkflow, target: NonNullable<StoryboardWo
     value.analyzed = []
     value.script = ''
     value.reverseScript = undefined
+    value.dramaAnalysis = undefined
+    value.dramaArchive = undefined
+    value.dramaMapped = undefined
     value.dialogueEvidence = undefined
     value.transcribe = undefined
     value.characters = []
@@ -937,6 +1084,7 @@ function restartPipeline(value: StoredWorkflow, target: NonNullable<StoryboardWo
       shot.startsScene = undefined
       shot.viewsMatchFrames = undefined
       shot.dialogue = undefined
+      shot.dramaEvidence = undefined
     }
   }
   if (affected.includes('adaptation')) value.adaptationInput = undefined
@@ -960,6 +1108,27 @@ function restartPipeline(value: StoredWorkflow, target: NonNullable<StoryboardWo
   if (affected.includes('pipelineExport')) value.pipeline.preview = undefined
 }
 
+function validDramaFormat(value: DramaScriptFormat) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  function valid(text: unknown, max: number) {
+    return text === undefined || typeof text === 'string' && (text === '' || !!text.trim()) && !text.includes('\0') && [...text].length <= max
+  }
+  return Boolean(value.instructions || value.example) && valid(value.instructions, 4096) && valid(value.example, 16384)
+}
+
+export async function exportDramaAnalysis(window: BrowserWindow, input: OutputEpisodeSelection) {
+  const value = load(input)
+  if (!value?.dramaArchive) throw new Error('当前分集暂无剧情解析产物')
+  const name = path.parse(value.episode).name.replace(/[<>:"/\\|?*\p{Cc}]/gu, '_')
+  const destination = await dialog.showSaveDialog(window, { title: '导出剧情解析资料', defaultPath: name + '-剧情解析.tar.gz',
+    filters: [{ name: '剧情解析压缩包', extensions: ['gz'] }] })
+  if (destination.canceled || !destination.filePath) return false
+  const current = load(input)
+  if (!current || current.license !== value.license || current.dramaArchive !== value.dramaArchive) throw new Error('剧情解析资料已更新，请重新导出')
+  await copyFile(path.join(rootFor(current), current.dramaArchive), destination.filePath)
+  return true
+}
+
 export async function exportPipelineVideo(window: BrowserWindow, input: OutputEpisodeSelection) {
   const value = load(input)
   if (!value?.pipeline?.preview || input.outputId !== storyboardOriginal || runner.current(value.id)) throw new Error('请先完成成片合成')
@@ -981,7 +1150,9 @@ export async function exportPipelineVideo(window: BrowserWindow, input: OutputEp
 
 function clearFailedJobs(value: StoredWorkflow, prefix?: string) {
   for (const [key, work] of Object.entries(value.cloud)) {
-    if (work.failed && (prefix ? key.startsWith(prefix) : !key.startsWith('white-model:'))) delete value.cloud[key]
+    if (!(prefix ? key.startsWith(prefix) : !key.startsWith('white-model:'))) continue
+    if (work.failed) delete value.cloud[key]
+    else if (work.observationStopped) work.resumeObservation = true
   }
 }
 

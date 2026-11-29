@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { copyFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import Module, { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import ts from 'typescript'
+import { create as packTar } from 'tar'
 
 assert.equal(process.platform, 'win32')
 assert.equal(process.arch, 'x64')
@@ -62,14 +63,26 @@ const stubs = {
   './cloud': { CloudError: class extends Error {} },
   './material-cloud': {
     createMaterialQuote: async (kind, _title, _duration, assets, input) => {
-      assert.equal(kind, 'storyboard', '测试素材不应上传音轨')
+      assert.ok(kind === 'storyboard' || kind === 'drama_analysis', '测试素材不应上传音轨')
+      if (kind === 'drama_analysis') {
+        assert.equal(assets.length, 1)
+        assert.equal(assets[0].purpose, 'source_video')
+        const bytes = await readFile(assets[0].file)
+        assert.equal(assets[0].size, bytes.length)
+        assert.equal(assets[0].sha256, createHash('sha256').update(bytes).digest('hex'))
+        assert.ok(input.provider === 'aliyun' || input.provider === 'volc')
+      }
       const taskId = randomUUID()
-      quotes.set(taskId, { assets, input })
+      quotes.set(taskId, { assets, input, kind })
       return { taskId, quoteId: randomUUID(), amount: 100, expiresAt: new Date(Date.now() + 60_000).toISOString() }
     },
     submitMaterialQuote: async ({ taskId }) => taskId,
-    readMaterialJob: async (id) => {
-      const { assets, input } = quotes.get(id)
+    readMaterialJob: async (id, _download, _maxBytes, _license, destination) => {
+      const { assets, input, kind } = quotes.get(id)
+      if (kind === 'drama_analysis') {
+        await copyFile(sourceFile(input.provider + '.tar.gz'), destination)
+        return { state: 'succeeded', savedFile: destination, settledAmount: 75 }
+      }
       if (input.timestamps) {
         assert.equal(assets.length, 5)
         const location = input.timestamps[0] < 4 ? '家中' : '排练室'
@@ -82,7 +95,8 @@ const stubs = {
       const writing = input.instruction.startsWith('你是编剧')
       if (writing) return artifact({ rows: original.map(({ shotId }) => ({ shotId, beat: '保留动作' })), continuity: '保持人物关系' })
       const directed = original.map(({ shotId, startMs, endMs }, index) => ({
-        shotId, description: '改写原片动作', camera: '固定', dialogue: '改编对白', prompt: '保留原构图和人物', actionIndex: 1,
+        shotId, description: '改写原片动作', camera: '固定', dialogue: '改编对白', prompt: '保留原构图和人物',
+        actionIndex: Math.min(1, original[index].actions.length - 1),
         issue: index === 0 ? directorIssue : '', durationMs: endMs - startMs,
       }))
       return artifact({ rows: returnReversedShots ? directed.reverse() : directed })
@@ -172,7 +186,7 @@ try {
     }
     throw new Error('Workflow timed out: ' + input.episode)
   }
-  async function start(input, through = 'script') {
+  async function start(input, through = 'script', options = {}) {
     if (through === 'script' && !(await readStoryboardWorkflow(input, preview))?.physicalCuts?.confirmed) {
       const priorQuotes = quotes.size
       await startStoryboardWorkflow({ ...input, style: 'source', budget: 0, through: 'cuts' }, preview)
@@ -181,7 +195,7 @@ try {
       assert.ok(result.shots.every(({ sourceClip }) => !!sourceClip))
       savePhysicalCuts({ ...input, revision: result.revision }, preview)
     }
-    await startStoryboardWorkflow({ ...input, style: 'source', budget: 10_000, through }, preview)
+    await startStoryboardWorkflow({ ...input, style: 'source', budget: 10_000, through, ...options }, preview)
     return settled(input, through === 'script' ? 'paused' : returnReversedShots ? 'failed' : 'done')
   }
 
@@ -248,6 +262,24 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
   assert.equal(second.state, 'done')
   console.log('Global FIFO, queue pause and rejoin, duplicate submission, live concurrency and failed-slot release: passed')
 
+  let finishRemote
+  const awaitingRemote = new Promise((resolve) => { finishRemote = resolve })
+  const parked = new StoryboardRunner(() => undefined, async (_stage, value) => {
+    if (value.id === 'remote') await parked.waitForRemote(value, () => awaitingRemote)
+  })
+  parked.setConcurrency(1)
+  const remote = localJob('remote', 'cloud')
+  const follow = localJob('follow', 'cloud')
+  parked.start(remote)
+  await tick()
+  parked.start(follow)
+  await tick()
+  assert.equal(remote.state, 'running')
+  assert.equal(follow.state, 'done', 'waiting on a remote task must release local capacity')
+  finishRemote()
+  await tick()
+  assert.equal(remote.state, 'done')
+
   const recovered = [
     { state: 'queued', order: 30, dramaId: 'recovery-2' },
     { state: 'pausing', order: 15, dramaId: 'recovery-2' },
@@ -269,6 +301,198 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
   await settled(recovered[0], 'done')
   assert.equal((await readStoryboardWorkflow(recovered[2], preview)).state, 'done')
   console.log('Persisted queue recovery across projects, using bundled FFmpeg: passed')
+
+  const camera = { Angle: '平视', Height: '平角', Direction: '侧面', LensFocalLength: '标准', ShotSize: '近景', Movement: '推镜' }
+  const visual = { BackgroundBlur: '虚化', ColorTone: '暖色', Style: '写实', Lighting: '柔光' }
+  const volc = {
+    Plot: '寻找排练室钥匙', Videos: [{ Vid: 'vid-1', Index: 0, Width: 360, Height: 640, DurationInMillis: 8000, Size: 10,
+      StoreUri: 'provider-store', Plot: '单集剧情', SpeechAudioFile: 'speech.mp3', BackgroundAudioFile: 'bg.mp3' }],
+    People: [{ Id: 'p1', Name: '来客', Names: ['小客'], Looks: '短发', Desc: '来排练的人', Gender: '女', Age: '青年',
+      RealName: '演员甲', Position: '靠左', Expression: '惊讶', MicroExpression: '皱眉', Action: '伸手' }],
+    Scenes: [{ Id: 0, Start: 0, End: 1, Title: '门口', StartTime: 0, EndTime: 4000, Desc: '走廊', Plot: '寻找钥匙',
+      Segments: [[0, 2000], [2000, 4000]].map(([Start, End], Id) => ({ Id, Vid: 'vid-1', Start, End, StartInVideo: Start,
+        EndInVideo: End, Plot: Id ? '来客握住钥匙' : '来客靠近门口', AudioDesc: '脚步声', Camera: camera, Visual: visual })) },
+    { Id: 1, Title: '排练室', StartTime: 4000, EndTime: 8000, Segments: [{ Id: 0, Start: 4000, End: 8000, Plot: '演员走进排练室' }] }],
+    Dialogues: [{ Id: 4, Start: '00:00:01.800', End: '00:00:02.800', StartInVideoMillis: 1800, EndInVideoMillis: 2800,
+      StartInMillis: 1800, EndInMillis: 2800, SegStart: 0, SegEnd: 1, VideoIndex: 0, Vid: 'vid-1',
+      Content: '钥匙找到了', People: '来客', PeopleId: 'p1', Emotion: '惊喜', EmotionId: 'happy', Second: '', VoiceDesc: '轻声',
+      HasOnlyToneWords: null }],
+    FutureField: { additional: [1, null, false] },
+  }
+  const aliyun = {
+    task_id: 'ali-test', storyboard: { clips: [
+      { clip_idx: 0, time_range: [0, 2], vl_description: '走近桌子', scene_ids: [1], vl_status: 'ok', lines: [] },
+      { clip_idx: 1, time_range: [2, 4], vl_description: '翻开剧本', scene_ids: [1], vl_status: 'ok', lines: [
+        { rel_start: .25, rel_end: 1.8, source_text: '翻开剧本', translated_text: 'Open the script' },
+      ] },
+      { clip_idx: 2, time_range: [4, 8], scene_ids: [1], vl_status: 'failed', vl_error: '画面理解缺失', lines: [] },
+    ] }, assets: { scenes: [{ scene_id: 1, location: '书房', description: '有书柜的房间' }], visual_assets: [
+      { asset_id: 'prop-1', name: '剧本', states: [{ description: '蓝色封皮', time_range: ['2.0-8.0'] }] },
+    ] },
+  }
+  for (const [provider, data] of Object.entries({ volc, aliyun })) {
+    await copyFile(sourceFile('sidecar.mp4'), sourceFile(provider + '.mp4'))
+    const content = sourceFile(provider + '-fixture')
+    await mkdir(content)
+    await writeFile(path.join(content, 'result.json'), JSON.stringify(data))
+    const warning = { code: 'missing_source_field', scope: '/Scenes/0', field: 'location', message: '地点缺失' }
+    await writeFile(path.join(content, '_workbench_receipt.json'), JSON.stringify({ provider, task_id: 'volc-test', result: { script_warnings: [warning] } }))
+    const entries = ['result.json', '_workbench_receipt.json']
+    if (provider === 'volc') {
+      for (const [name, contents] of Object.entries({ 'faces/来客/12.jpg': 'portrait', 'scene_frames/000/0001.jpg': 'scene',
+        'script.md': '# 火山 Markdown', 'speech.mp3': 'speech', 'bg.mp3': 'background' })) {
+        await mkdir(path.dirname(path.join(content, name)), { recursive: true })
+        await writeFile(path.join(content, name), contents)
+        entries.push(name)
+      }
+    }
+    await packTar({ cwd: content, gzip: true, file: sourceFile(provider + '.tar.gz') }, entries)
+    const input = selection(provider + '.mp4')
+    const priorQuotes = quotes.size
+    const cloud = await start(input, 'script', { analysisMode: provider, ...(provider === 'volc' ? { scriptFormat: { instructions: '按集分组' } } : {}) })
+    assert.equal([...quotes.values()].slice(priorQuotes).filter(({ kind }) => kind === 'drama_analysis').length, 1)
+    assert.equal(quotes.size, priorQuotes + (provider === 'volc' ? 1 : 2), '缺少画面描述时仅分析未覆盖镜头')
+    assert.equal(cloud.reserved, provider === 'volc' ? 75 : 175)
+    assert.equal(cloud.dramaAnalysis.provider, provider)
+    assert.equal(cloud.reverseScript.dialogueSource.kind, 'drama_analysis')
+    assert.deepEqual(cloud.shots.map(({ beginSeconds }) => beginSeconds), [0, 2, 4])
+    if (provider === 'volc') {
+      assert.match(cloud.script, /寻找排练室钥匙/)
+      assert.match(cloud.script, /来客 · 惊喜：钥匙找到了/)
+      assert.equal(cloud.reverseScript.cues[0].shotIds.length, 2)
+      assert.equal(cloud.reverseScript.cues[0].evidence.voice, '轻声')
+      assert.equal(cloud.dramaAnalysis.scenes[0].segments[0].camera.lens, '标准')
+      assert.equal(cloud.dramaAnalysis.people[0].microExpression, '皱眉')
+      assert.equal(cloud.dramaAnalysis.warnings[0].field, 'location')
+      assert.equal(await readFile(cloud.characters[0].reference, 'utf8'), 'portrait')
+      assert.equal(await readFile(cloud.dramaAnalysis.videos[0].speech, 'utf8'), 'speech')
+      const packageRoot = path.dirname(path.dirname(path.dirname(cloud.characters[0].reference)))
+      assert.deepEqual(JSON.parse(await readFile(path.join(packageRoot, 'result.json'), 'utf8')), data)
+      assert.equal(await readFile(path.join(packageRoot, 'script.md'), 'utf8'), '# 火山 Markdown')
+    } else {
+      assert.equal(cloud.reverseScript.cues[0].startMs, 2250)
+      assert.equal(cloud.reverseScript.cues[0].evidence.translated, 'Open the script')
+      assert.equal(cloud.dramaAnalysis.props[0].description, '蓝色封皮')
+      assert.ok(cloud.dramaAnalysis.warnings.some(({ message }) => message === '画面理解缺失'))
+      assert.equal(cloud.shots.at(-1).description, '可见动作')
+    }
+    const adaptation = await start(input, 'adaptation')
+    assert.deepEqual(adaptation.pipeline.boards.map(({ id }) => id), cloud.shots.map(({ id }) => id))
+    if (provider === 'volc') {
+      assert.equal(await readFile(adaptation.pipeline.assets.find(({ kind }) => kind === '人物').sourceImage, 'utf8'), 'portrait')
+      assert.equal(await readFile(adaptation.pipeline.assets.find(({ kind }) => kind === '场景').sourceImage, 'utf8'), 'scene')
+      const beforeRecut = quotes.size
+      savePhysicalCuts({ ...input, revision: adaptation.revision, cuts: [2100, 4000] }, preview)
+      const recut = await settled(input, 'done')
+      savePhysicalCuts({ ...input, revision: recut.revision }, preview)
+      const remapped = await start(input)
+      assert.equal(quotes.size, beforeRecut, '同原片重新切镜应复用解析档案')
+      assert.equal(remapped.shots[1].beginSeconds, 2.1)
+      assert.equal(remapped.dramaAnalysis.taskId, cloud.dramaAnalysis.taskId)
+    } else {
+      assert.ok(adaptation.pipeline.boards[1].assets.includes('剧本'))
+      assert.ok(adaptation.pipeline.assets.some(({ kind, name }) => kind === '道具' && name === '剧本'))
+    }
+  }
+  console.log('Cloud drama archive, native fields, shot alignment, asset handoff and recut reuse with mock cloud: passed')
+
+  // Exercise the real Electron transfer client with a private, versioned object-store grant.
+  const transferAsset = sourceFile('volc.mp4')
+  const transferVideo = await readFile(transferAsset)
+  const transferArchive = await readFile(sourceFile('volc.tar.gz'))
+  const transferHash = (value) => createHash('sha256').update(value).digest('hex')
+  const [taskId, episodeId, assetId, quoteId, jobId] = Array.from({ length: 5 }, () => randomUUID())
+  const transferRoutes = []
+  const storageOrigin = 'https://objects.example.test'
+  let localGrant = false
+  let directGrant = false
+  stubs['./production-cloud'] = { productionRequest: (_license, route, input) => {
+    transferRoutes.push(route)
+    switch (route) {
+      case 'tasks':
+        assert.equal(input.episodes[0].input_fingerprint, transferHash(transferVideo))
+        return { task_id: taskId, episodes: [{ episode_id: episodeId }] }
+      case 'uploads':
+        assert.deepEqual(input, { task_id: taskId, purpose: 'source_video', content_type: 'video/mp4', sha256: transferHash(transferVideo),
+          size_bytes: transferVideo.length, consented: true })
+        return { asset_id: assetId }
+      case 'uploads/' + assetId + '/transfer-grants':
+        return { url: localGrant ? 'https://api.example.test/api/v1/file-transfer?token=fake' : storageOrigin + '/source?X-Amz-Signature=fixture',
+          method: 'PUT', size_bytes: transferVideo.length, headers: { 'content-type': ['video/mp4'] } }
+      case 'uploads/' + assetId + '/completion':
+        assert.equal(input.sha256, transferHash(transferVideo))
+        return {}
+      case 'tasks/' + taskId + '/ai-quotes':
+        assert.deepEqual(input.asset_ids, [assetId])
+        return { quote_id: quoteId, amount: 75, unit: 'cny_micros', expires_at: new Date(Date.now() + 60000).toISOString() }
+      case 'tasks/' + taskId:
+        return { revision: 1 }
+      case 'tasks/' + taskId + '/cancellations':
+        return {}
+      case 'ai-jobs/' + jobId:
+        return { state: 'succeeded', settled_amount: 75, unit: 'cny_micros' }
+      case 'ai-job-statuses':
+        return input.job_ids.map((id) => ({ job_id: id, state: 'succeeded', settled_amount: 75, unit: 'cny_micros' }))
+      case 'artifacts/' + jobId + '/download-grants':
+        if (directGrant) return { delivery: 'mediakit', url: 'https://results.example.test/archive', method: 'GET',
+          expires_at: new Date(Date.now() + 60_000).toISOString(), receipt: { provider: 'volc', task_id: 'direct-fixture' } }
+        return { url: storageOrigin + '/archive?versionId=fixture&X-Amz-Signature=fixture',
+          method: 'GET', size_bytes: transferArchive.length, sha256: transferHash(transferArchive) }
+      default:
+        throw new Error('Unexpected transfer API ' + route)
+    }
+  } }
+  const fetchTransfers = []
+  const fetchBeforeTransfer = globalThis.fetch
+  globalThis.fetch = async (target, options) => {
+    assert.equal(target.origin, storageOrigin)
+    fetchTransfers.push(target.pathname)
+    if (target.pathname === '/source') {
+      assert.equal(options.method, 'PUT')
+      const response = new Response(options.body)
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), transferVideo)
+      return new Response(null, { status: 200 })
+    }
+    return new Response(transferArchive)
+  }
+  try {
+    const { createMaterialQuote, readMaterialJob } = require(path.join(project, 'electron/service/material-cloud.ts'))
+    const sourceAsset = { file: transferAsset, size: transferVideo.length, sha256: transferHash(transferVideo), mime: 'video/mp4', purpose: 'source_video' }
+    const quote = await createMaterialQuote('drama_analysis', '测试剧集', 8, [sourceAsset], { provider: 'volc' }, 'script-runtime-test')
+    assert.equal(quote.quoteId, quoteId)
+    const destination = sourceFile('transfer-result.tar.gz')
+    const result = await readMaterialJob(jobId, true, 1024 ** 3, 'script-runtime-test', destination)
+    assert.equal(result.savedFile, destination)
+    assert.deepEqual(await readFile(destination), transferArchive)
+    localGrant = true
+    await assert.rejects(createMaterialQuote('drama_analysis', '代理拒绝测试', 8, [sourceAsset], { provider: 'volc' }, 'script-runtime-test'), /直传私有对象存储/)
+    assert.deepEqual(fetchTransfers, ['/source', '/archive'])
+    directGrant = true
+    // A provider archive has no Workbench receipt before the desktop downloads it.
+    const vendorPackage = sourceFile('volc-provider.tar.gz')
+    await packTar({ cwd: sourceFile('volc-fixture'), gzip: true, file: vendorPackage }, ['result.json', 'script.md'])
+    const providerBytes = await readFile(vendorPackage)
+    globalThis.fetch = async (target) => {
+      assert.equal(target.origin, 'https://results.example.test')
+      fetchTransfers.push('mediakit')
+      return new Response(providerBytes)
+    }
+    const directFile = sourceFile('direct-result.tar.gz')
+    assert.equal((await readMaterialJob(jobId, true, 1024 ** 3, 'script-runtime-test', directFile)).savedFile, directFile)
+    const { list: listTar } = await import('tar')
+    const packaged = []
+    await listTar({ file: directFile, onReadEntry: ({ path }) => packaged.push(path) })
+    assert.deepEqual(packaged, ['_workbench_receipt.json', 'result.json', 'script.md'])
+    assert.deepEqual(fetchTransfers, ['/source', '/archive', 'mediakit'])
+    const beforeBatch = transferRoutes.length
+    await Promise.all(Array.from({ length: 50 }, () => readMaterialJob(randomUUID(), false, 1024, 'script-runtime-test', 'unused')))
+    assert.deepEqual(transferRoutes.slice(beforeBatch), ['ai-job-statuses'])
+    assert.ok(transferRoutes.indexOf('uploads/' + assetId + '/completion') < transferRoutes.indexOf('tasks/' + taskId + '/ai-quotes'))
+    console.log('Desktop streams upload and verified archive through signed object-store URLs: passed')
+  } finally {
+    globalThis.fetch = fetchBeforeTransfer
+    delete stubs['./production-cloud']
+  }
 
   const audioInput = selection('audio.mp4')
   const audioTime = performance.now()

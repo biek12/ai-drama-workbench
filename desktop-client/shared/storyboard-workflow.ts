@@ -1,4 +1,5 @@
 import type { OutputEpisodeSelection } from './production'
+import type { DramaAnalysis, DramaAnalysisDialogue, DramaAnalysisMode, DramaAnalysisSegment, DramaScriptFormat } from './drama-analysis'
 import type { StoryboardCharacter, StoryboardShot, StoryboardStill } from './materials'
 import type { StylePreset, StyleVersion } from './style-presets'
 
@@ -74,6 +75,8 @@ export interface PipelineAsset {
   name: string
   description: string
   image?: string
+  /** Episode-local reference extracted by the drama analysis provider. */
+  sourceImage?: string
 }
 export interface PipelineBoard {
   id: string
@@ -157,6 +160,9 @@ export interface WorkflowShot extends StoryboardShot {
   dialogue?: string
   ambience?: string
   bgm?: string
+  /** Provider evidence joined to this physical cut by time overlap. */
+  dramaEvidence?: { sceneId: string; sceneTitle?: string; plot?: string; segmentIds: string[]; actions: string[];
+    camera?: DramaAnalysisSegment['camera']; visual?: DramaAnalysisSegment['visual']; image?: string }
   characters: string[]
   characterEvidence?: { characterId: string; frame?: number; wardrobe: string }[]
   sourceClip?: string
@@ -169,12 +175,15 @@ export interface WorkflowShot extends StoryboardShot {
   quality?: { technical: boolean; screened?: boolean; message: string; checks: Partial<Record<typeof qualityLabels[number], boolean>>; consistency?: number }
 }
 
-export type DialogueKind = 'sidecar' | 'embedded' | 'ocr' | 'local_speech' | 'cloud_speech'
-export interface TimedDialogue { startMs: number; endMs: number; text: string; kind?: DialogueKind }
+export type DialogueKind = 'sidecar' | 'embedded' | 'ocr' | 'local_speech' | 'cloud_speech' | 'drama_analysis'
+export interface TimedDialogue {
+  startMs: number; endMs: number; text: string; kind?: DialogueKind
+  evidence?: Pick<DramaAnalysisDialogue, 'id' | 'speaker' | 'speakerId' | 'emotion' | 'emotionId' | 'voice' | 'translated'>
+}
 export interface ReverseScript {
   sourceHash?: string
   dialogueSource: { kind: DialogueKind | 'mixed' | 'unavailable'; label: string; speechDevice?: 'cuda' | 'cpu' }
-  scenes: { id: string; location: string; shotIds: string[] }[]
+  scenes: { id: string; location: string; shotIds: string[]; title?: string; plot?: string }[]
   cues: (TimedDialogue & { shotIds: string[]; primaryShotId: string })[]
 }
 
@@ -196,6 +205,10 @@ export interface StoryboardWorkflow extends OutputEpisodeSelection {
   characters: StoryboardCharacter[]
   script: string
   reverseScript?: ReverseScript
+  dramaAnalysis?: DramaAnalysis
+  /** Last observed state of a submitted episode analysis. */
+  cloudState?: 'queued' | 'running'
+  analysisMode?: DramaAnalysisMode
   physicalCuts?: PhysicalCuts
   whiteModelMode?: WhiteModelMode
   preview?: string
@@ -205,7 +218,8 @@ export interface StoryboardWorkflow extends OutputEpisodeSelection {
 export interface StoryboardWorkflowOperations {
   'controller/materials/listWorkflows': [{ dramaId: string }, WorkflowSummary[]]
   'controller/materials/readWorkflow': [OutputEpisodeSelection, StoryboardWorkflow | null]
-  'controller/materials/startWorkflow': [OutputEpisodeSelection & { style: StoryboardStyle; budget: number; through?: WorkflowLimit; restart?: boolean; transcribe?: boolean; whiteModel?: WhiteModelRunOptions }, StoryboardWorkflow]
+  'controller/materials/startWorkflow': [OutputEpisodeSelection & { style: StoryboardStyle; budget: number; through?: WorkflowLimit; restart?: boolean; transcribe?: boolean; whiteModel?: WhiteModelRunOptions;
+    analysisMode?: DramaAnalysisMode; scriptFormat?: DramaScriptFormat }, StoryboardWorkflow]
   'controller/materials/controlWorkflow': [OutputEpisodeSelection & { action: 'pause' | 'resume' | 'retry'; through?: WorkflowLimit }, StoryboardWorkflow]
   'controller/materials/savePhysicalCuts': [OutputEpisodeSelection & { revision: number; cuts?: number[] }, StoryboardWorkflow]
   'controller/materials/whiteModelRuntime': [undefined, WhiteModelRuntimeStatus]
@@ -218,8 +232,10 @@ export interface StoryboardWorkflowOperations {
   'controller/materials/listPipelineTitles': [undefined, Record<string, string>]
   'controller/materials/savePipelineProject': [{ dramaId: string; project: PipelineProject; styleSelection?: StyleVersion }, PipelineProject]
   'controller/materials/exportPipelineVideo': [OutputEpisodeSelection, number | null]
+  'controller/materials/exportDramaAnalysis': [OutputEpisodeSelection, boolean]
 }
 export type WorkflowSummary = OutputEpisodeSelection & Pick<StoryboardWorkflow, 'state' | 'updatedAt'> & {
+  cloudState?: StoryboardWorkflow['cloudState']
   queuePosition?: number
   stage?: string
   shotCount: number
@@ -229,6 +245,7 @@ export type WorkflowSummary = OutputEpisodeSelection & Pick<StoryboardWorkflow, 
   generated: number
   scriptReady?: boolean
   scriptLength?: number
+  analysisMode?: DramaAnalysisMode
   style?: StoryboardStyle
   through?: WorkflowLimit
   budget?: number
@@ -239,7 +256,8 @@ export type WorkflowSummary = OutputEpisodeSelection & Pick<StoryboardWorkflow, 
 
 export function summarizeWorkflow(value: StoryboardWorkflow): WorkflowSummary {
   const { dramaId, outputId, episode, state, updatedAt, stages, shots, pipeline, through, budget, style, error } = value
-  return { dramaId, outputId, episode, state, queuePosition: value.queuePosition, updatedAt, through, budget, style, error,
+  return { dramaId, outputId, episode, state, queuePosition: value.queuePosition, updatedAt, through, budget, style, error, analysisMode: value.analysisMode,
+    cloudState: value.cloudState,
     shotCount: shots.length, generated: shots.filter((shot) => shot.video).length,
     physicalCuts: value.physicalCuts && { confirmed: value.physicalCuts.confirmed }, characterCount: value.characters.length,
     whiteModels: value.physicalCuts && { generated: shots.filter(({ whiteModel }) => whiteModel).length,

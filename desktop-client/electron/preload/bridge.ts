@@ -102,6 +102,7 @@ const channels = new Set([
   'controller/materials/listPipelineTitles',
   'controller/materials/savePipelineProject',
   'controller/materials/exportPipelineVideo',
+  'controller/materials/exportDramaAnalysis',
   'controller/materials/getStoryboardProject',
   'controller/materials/saveStoryboardProject',
   'controller/materials/quoteShotVideo',

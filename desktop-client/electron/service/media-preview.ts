@@ -7,7 +7,8 @@ import type { BrowserWindow } from 'electron'
 export const mediaPreviewScheme = 'workbench-video'
 
 const videoTypes = new Map([
-  ['.png', 'image/png'],
+  ['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'], ['.webp', 'image/webp'],
+  ['.mp3', 'audio/mpeg'], ['.wav', 'audio/wav'], ['.m4a', 'audio/mp4'],
   ['.mp4', 'video/mp4'], ['.m4v', 'video/mp4'], ['.mov', 'video/quicktime'],
   ['.webm', 'video/webm'], ['.mkv', 'video/x-matroska'],
   ['.avi', 'video/x-msvideo'], ['.wmv', 'video/x-ms-wmv'], ['.flv', 'video/x-flv'], ['.ts', 'video/mp2t'],

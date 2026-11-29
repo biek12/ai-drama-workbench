@@ -37,15 +37,20 @@ func (f *fileService) register(tx *gorm.DB, file CloudAsset) (CloudAsset, error)
 	if err != nil {
 		return file, err
 	}
-	file.ID, file.StorageProfileID = newID(), profileID
+	file.StorageProfileID = profileID
 	if f.localDefault {
 		file.StorageBackend = localAssetBackend
 	}
+	return createFileRecord(tx, file)
+}
+
+func createFileRecord(tx *gorm.DB, file CloudAsset) (CloudAsset, error) {
+	file.ID = newID()
 	if file.State == "" {
 		file.State = "pending"
 		file.ExpiresAt = time.Now().UTC().Add(time.Hour)
 	}
-	err = tx.Create(&file).Error
+	err := tx.Create(&file).Error
 	return file, err
 }
 

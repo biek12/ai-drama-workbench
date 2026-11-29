@@ -70,6 +70,16 @@ var officialTariffSources = []tariffSource{
 			}
 			return "", "", ""
 		}},
+		{officialTariffKey{volcMediaKit, "drama-script"}, aiDurationMeter, "minute", func(rows [][]string) (string, string, string) {
+			for _, row := range rows {
+				if len(row) == 2 && row[0] == "计费公式" {
+					if match := mediaDramaFormula.FindStringSubmatch(strings.ReplaceAll(row[1], " ", "")); match != nil {
+						return match[1], "", ""
+					}
+				}
+			}
+			return "", "", ""
+		}},
 	}},
 	{voicePriceURL, []tariffRule{
 		voiceTariff("volc.seedasr.auc", "豆包录音文件识别模型2.0"),
@@ -90,6 +100,7 @@ func initialOfficialTariffs() officialTariffs {
 		{volcMediaKit, "standard"}:       {AIModelCost{Meter: aiDurationMeter, RateMicros: 400000, RateUnit: "minute", SourceURL: mediaPriceURL}, at},
 		{volcMediaKit, "refined"}:        {AIModelCost{Meter: aiDurationMeter, RateMicros: 1000000, RateUnit: "minute", SourceURL: mediaPriceURL}, at},
 		{volcMediaKit, "asr-subtitles"}:  {AIModelCost{Meter: aiDurationMeter, RateMicros: 30000, RateUnit: "minute", SourceURL: mediaPriceURL}, at},
+		{volcMediaKit, "drama-script"}:   {AIModelCost{Meter: aiDurationMeter, RateMicros: 3000000, RateUnit: "minute", SourceURL: mediaPriceURL}, time.Date(2026, time.November, 29, 0, 0, 0, 0, time.UTC)},
 		{volcASR, "volc.seedasr.auc"}:    {AIModelCost{Meter: aiDurationMeter, RateMicros: 800000, RateUnit: "hour", SourceURL: voicePriceURL}, at},
 		{volcASR, "volc.bigasr.auc"}:     {AIModelCost{Meter: aiDurationMeter, RateMicros: 2300000, RateUnit: "hour", SourceURL: voicePriceURL}, at},
 		{volcVisual, volcTextToImage}:    {AIModelCost{Meter: aiRequestMeter, RateMicros: 200000, SourceURL: drawingPriceURL}, at},
@@ -139,6 +150,7 @@ func mediaEraseTariff(model, label string) tariffRule {
 }
 
 var mediaASRFormula = regexp.MustCompile(`^语音转字幕费用=输入文件时长（分钟）×([0-9.]+)元/分钟$`)
+var mediaDramaFormula = regexp.MustCompile(`^剧本还原费用=输入视频时长（分钟）×([0-9.]+)元/分钟$`)
 
 func voiceTariff(model, label string) tariffRule {
 	return tariffRule{officialTariffKey{volcASR, model}, aiDurationMeter, "hour", func(rows [][]string) (string, string, string) {

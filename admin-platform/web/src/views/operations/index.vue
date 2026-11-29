@@ -264,6 +264,7 @@ const modelKey = row => JSON.stringify([row.capability, row.model, row.version])
 const costFields = meter => meter === 'receipt' ? ['maximum_cost_micros'] : meter === 'tokens' ? rateKeys.slice(0, 2) : ['rate_micros']
 
 function modelCostOptions(capability) {
+    if (record.value?.adapter === 'ARGOLINK') return options(['duration'])
     const modes = new Set([...standardMeterOptions(capability).map(option => option.value), 'request'])
     if (!findProviderPreset(record.value?.adapter)?.native) modes.add('receipt')
     return options([...modes])
@@ -415,12 +416,17 @@ function usesField(field) {
 
 function operationLabel(field) {
     if (field.key === 'token' && nativeProvider.value) {
+        if (fields.adapter === 'ARGOLINK') return 'ArgoLink API Key'
+        if (fields.adapter === 'ALIYUN_DRAMA') return 'ADB 多模创作 API Key'
         return isVolcProvider(fields.adapter) || fields.adapter === 'VOLC_ASR' ? '火山引擎统一 API Key Secret' : 'API Key Secret'
     }
     return field.label || titleFor(field.key)
 }
 
 function operationExtra(field) {
+    if (field.key === 'token' && fields.adapter === 'ARGOLINK') {
+        return '在 ArgoLink 控制台创建可调用 MAGI-2 的标准 API Key。'
+    }
     if (field.key === 'token' && fields.adapter === 'VOLC_VISUAL') {
         return '填写火山引擎「访问控制 → API 访问密钥」中的 API Key Secret，须具备智能视觉（cv）权限。'
     }
@@ -442,7 +448,7 @@ function changeProviderAdapter(value) {
         fields.concurrency = 1
         fields.timeout_seconds = 300
     } else if (nativeProvider.value && fields.timeout_seconds === 300) {
-        fields.timeout_seconds = isVolcProvider(value) ? 7200 : 10800
+        fields.timeout_seconds = value === 'ARGOLINK' ? 1200 : isVolcProvider(value) ? 7200 : 10800
     }
 }
 

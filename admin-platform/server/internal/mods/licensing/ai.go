@@ -116,7 +116,7 @@ func aiRequestDigest(input json.RawMessage, assetIDs []string) string {
 func validateJobAssets(capability, fingerprint string, assets []CloudAsset) error {
 	var required string
 	switch capability {
-	case "erase", "subtitle_detect":
+	case "erase", "subtitle_detect", dramaAnalysis:
 		required = "source_video"
 	case "speech_to_text", "vocal_separation":
 		required = "source_audio"
@@ -207,8 +207,12 @@ func (s *Service) quoteCapability(tx *gorm.DB, p principal, taskID string, input
 	}
 	if task.Kind == "materials" && input.Capability != "title" && input.Capability != "synopsis" && input.Capability != assetPolish &&
 		input.Capability != "poster" && input.Capability != "storyboard" && input.Capability != "image_effects" &&
-		input.Capability != "image_generation" && input.Capability != "video_generation" && input.Capability != "speech_to_text" {
+		input.Capability != "image_generation" && input.Capability != "video_generation" && input.Capability != "speech_to_text" &&
+		input.Capability != dramaAnalysis {
 		return quote, bad("该材料任务不支持此 AI 用途")
+	}
+	if input.Capability == dramaAnalysis && task.Kind != "materials" {
+		return quote, bad("剧情解析仅用于分集材料任务")
 	}
 	if task.Kind == "draft" {
 		if (input.Capability != "erase" && input.Capability != "speech_to_text") || len(input.AssetIDs) != 1 {
@@ -218,8 +222,10 @@ func (s *Service) quoteCapability(tx *gorm.DB, p principal, taskID string, input
 		input.Input = json.RawMessage(`{"workflow":"draft"}`)
 	}
 	input.Input = standardAIInput(input.Capability, input.Input)
-	if _, err := s.files.defaultStorage(tx); err != nil {
-		return quote, err
+	if input.Capability != dramaAnalysis {
+		if _, err := s.files.defaultStorage(tx); err != nil {
+			return quote, err
+		}
 	}
 	assets, err := s.files.readyInputs(tx, task.ID, p.card.ID, input.AssetIDs)
 	if err != nil {
@@ -231,6 +237,12 @@ func (s *Service) quoteCapability(tx *gorm.DB, p principal, taskID string, input
 	if err := validateCapabilityRequest(input.Capability, input.Input, assets); err != nil {
 		return quote, err
 	}
+	if input.Capability == dramaAnalysis {
+		link, err := s.files.signedRead(tx, tx.Statement.Context, assets[0], time.Minute)
+		if err != nil || assets[0].StorageBackend != "" || !validDramaSourceURL(link) {
+			return quote, errDramaObjectStorage
+		}
+	}
 	now := time.Now().UTC()
 	price, err := effectiveAIPrice(tx, input.Capability, now)
 	if err != nil {
@@ -241,7 +253,7 @@ func (s *Service) quoteCapability(tx *gorm.DB, p principal, taskID string, input
 		return quote, err
 	}
 	if _, _, _, err := s.selectProvider(tx, input.Capability, aiRoutingRequest{
-		budget: &budget, assets: assets,
+		budget: &budget, assets: assets, input: input.Input,
 	}); err != nil {
 		return quote, err
 	}
@@ -256,6 +268,7 @@ func (s *Service) quoteCapability(tx *gorm.DB, p principal, taskID string, input
 type aiRoutingRequest struct {
 	budget   *AIBillingBudget
 	assets   []CloudAsset
+	input    json.RawMessage
 	dispatch bool
 }
 
@@ -289,6 +302,7 @@ func (s *Service) selectProvider(tx *gorm.DB, capability string, request aiRouti
 	var selectedCost AIModelCost
 	var selectedLoad int64
 	var available bool
+	var incompatible error
 	for _, provider := range providers {
 		models := providerModelsFor(provider, capability)
 		if len(models) == 0 || s.providerRoutingState(provider) != "ready" {
@@ -298,8 +312,17 @@ func (s *Service) selectProvider(tx *gorm.DB, capability string, request aiRouti
 			if manual && !slices.Contains(policy.Routes, routeForModel(provider, model)) {
 				continue
 			}
+			if capability == dramaAnalysis && !acceptsDramaAnalysis(provider, model, request.input, request.assets) {
+				continue
+			}
 			var cost AIModelCost
 			if request.budget != nil {
+				if provider.Adapter == argoLink {
+					if _, err := newMagi2Request(request.input, request.assets); err != nil {
+						incompatible = err
+						continue
+					}
+				}
 				if native, ok := nativeModelRoute(provider.Adapter, model); ok && !native.acceptsAssets(request.assets) {
 					continue
 				}
@@ -336,6 +359,9 @@ func (s *Service) selectProvider(tx *gorm.DB, capability string, request aiRouti
 		}
 		return AIProvider{}, ProviderModel{}, AIModelCost{}, &fault{503, "AI_BUDGET_UNAVAILABLE", "此能力暂无符合成本预算的模型"}
 	}
+	if incompatible != nil {
+		return AIProvider{}, ProviderModel{}, AIModelCost{}, incompatible
+	}
 	if manual {
 		return AIProvider{}, ProviderModel{}, AIModelCost{}, &fault{503, "PROVIDER_UNAVAILABLE", "此能力手动指定的供应商模型暂不可用，请联系管理员检查能力中心"}
 	}
@@ -356,6 +382,8 @@ func betterAIRoute(candidate AIProvider, load int64, current AIProvider, current
 
 func validateCapabilityRequest(capability string, raw json.RawMessage, assets []CloudAsset) error {
 	switch capability {
+	case dramaAnalysis:
+		return validateDramaAnalysisInput(raw, assets)
 	case "title", "synopsis", assetPolish:
 		return validateArkQuote(capability, raw, assets)
 	case "storyboard":
@@ -399,10 +427,12 @@ func standardAIInput(capability string, raw json.RawMessage) json.RawMessage {
 		keys = []string{"template_id"}
 	case "storyboard":
 		keys = []string{"title", "episode", "timestamps", "instruction"}
+	case dramaAnalysis:
+		keys = []string{"provider", "script_format", "direct_result"}
 	case "image_generation":
 		keys = []string{"prompt", "aspect_ratio"}
 	case "video_generation":
-		keys = []string{"prompt", "duration_ms", "aspect_ratio"}
+		keys = []string{"prompt", "duration_ms", "aspect_ratio", "generate_audio"}
 	}
 	standard := make(map[string]json.RawMessage)
 	for _, key := range keys {
@@ -492,12 +522,22 @@ func (s *Service) submitCapability(tx *gorm.DB, p principal, taskID string, inpu
 		return job, &fault{409, "AI_ALREADY_EXISTS", "该分集已有同用途作业，请先查看原结果"}
 	}
 	provider, model, rate, err := s.selectProvider(tx, quote.Capability, aiRoutingRequest{
-		budget: quote.Billing, assets: assets, dispatch: true,
+		budget: quote.Billing, assets: assets, input: payload, dispatch: true,
 	})
 	if err != nil {
 		return job, err
 	}
-	file, err := s.files.register(tx, CloudAsset{TaskID: &task.ID, LicenseID: &p.card.ID, Purpose: "ai_result", State: "reserved"})
+	file := CloudAsset{TaskID: &task.ID, LicenseID: &p.card.ID, Purpose: "ai_result", State: "reserved"}
+	if quote.Capability == dramaAnalysis {
+		if len(assets) != 1 || assets[0].StorageBackend != "" {
+			return job, errDramaObjectStorage
+		}
+		// The archive uses the source's checked object-storage profile even if the default changes.
+		file.StorageProfileID = assets[0].StorageProfileID
+		file, err = createFileRecord(tx, file)
+	} else {
+		file, err = s.files.register(tx, file)
+	}
 	if err != nil {
 		return job, err
 	}
@@ -578,8 +618,10 @@ func moveJobQuota(tx *gorm.DB, job *AIJob, kind string) error {
 
 type jobDetails struct {
 	AIJob
-	Attempts         []AIAttempt `json:"attempts"`
-	ReconciliationID *string     `json:"case_id,omitempty"`
+	Attempts         []AIAttempt  `json:"attempts"`
+	ReconciliationID *string      `json:"case_id,omitempty"`
+	Files            []CloudAsset `json:"files,omitempty"`
+	InputFileBytes   int64        `json:"input_file_bytes,omitempty"`
 }
 
 func (s *Service) jobDetail(tx *gorm.DB, job AIJob) (jobDetails, error) {
@@ -610,6 +652,19 @@ func (s *Service) adminAIJob(c *gin.Context) {
 		return
 	}
 	result, err := s.jobDetail(db, job)
+	if err == nil && job.Capability == dramaAnalysis {
+		ids := append([]string(nil), job.AssetIDs...)
+		if job.ResultFileID != nil {
+			ids = append(ids, *job.ResultFileID)
+		}
+		err = db.Where("id IN ? AND task_id = ? AND license_id = ?", ids, job.TaskID, job.LicenseID).
+			Order("created_at, id").Find(&result.Files).Error
+		for _, item := range result.Files {
+			if item.Purpose == "source_video" && item.State == "ready" {
+				result.InputFileBytes += item.SizeBytes
+			}
+		}
+	}
 	result.AIJob = result.AIJob.withCostEvidence()
 	complete(c, result, err)
 }
@@ -631,6 +686,36 @@ func (s *Service) desktopAIJob(c *gin.Context) {
 		return err
 	})
 	complete(c, result, err)
+}
+
+func (s *Service) desktopAIJobStatuses(c *gin.Context) {
+	var input struct {
+		IDs []string `json:"job_ids"`
+	}
+	if !body(c, &input) {
+		return
+	}
+	if len(input.IDs) == 0 || len(input.IDs) > 50 || slices.ContainsFunc(input.IDs, func(id string) bool { return !validID(id) }) {
+		fail(c, bad("每次可查询 1 至 50 个有效的 AI 作业编号"))
+		return
+	}
+	type jobStatus struct {
+		JobID         string     `json:"job_id"`
+		State         string     `json:"state"`
+		Unit          string     `json:"unit"`
+		SettledAmount *int64     `json:"settled_amount,omitempty"`
+		LastError     *string    `json:"last_error,omitempty"`
+		NextCheck     *time.Time `json:"next_check_at,omitempty"`
+	}
+	items := []jobStatus{}
+	err := s.withPrincipal(c, func(tx *gorm.DB, p principal) error {
+		jobTable := tx.NamingStrategy.TableName("AIJob")
+		attemptTable := tx.NamingStrategy.TableName("AIAttempt")
+		return tx.Table(jobTable+" AS j").Select("j.id AS job_id, j.state, j.unit, j.settled_amount, a.last_error, a.next_check").
+			Joins("LEFT JOIN "+attemptTable+" AS a ON a.job_id = j.id AND a.number = (SELECT MAX(n.number) FROM "+attemptTable+" AS n WHERE n.job_id = j.id)").
+			Where("j.license_id = ? AND j.id IN ?", p.card.ID, input.IDs).Scan(&items).Error
+	})
+	complete(c, items, err)
 }
 
 func (s *Service) cancelAIJob(tx *gorm.DB, job AIJob) error {
@@ -689,5 +774,54 @@ func (s *Service) desktopCancelAI(c *gin.Context) {
 		}
 		job, err = findRecord[AIJob](tx, c)
 		return job.desktopView(), err
+	})
+}
+
+func (s *Service) desktopResumeAIObservation(c *gin.Context) {
+	desktopMutation(s, c, "resume_ai_observation", func(tx *gorm.DB, p principal, _ struct{}) (gin.H, error) {
+		job, err := findRecord[AIJob](tx.Where("license_id = ?", p.card.ID), c)
+		if err != nil {
+			return nil, err
+		}
+		task, err := loadTask(tx, job.TaskID, p.card.ID, true)
+		if err != nil {
+			return nil, err
+		}
+		if task.DeviceID != p.device.ID {
+			return nil, errNotFound
+		}
+		job, err = findRecord[AIJob](tx.Where("license_id = ?", p.card.ID), c)
+		if err != nil {
+			return nil, err
+		}
+		if job.State == "running" || job.State == "succeeded" {
+			return gin.H{"state": job.State}, nil
+		}
+		if job.State != "reconciling" {
+			return nil, errConflict
+		}
+		var attempt AIAttempt
+		if err := tx.Where("job_id = ?", job.ID).Order("number DESC").Take(&attempt).Error; err != nil {
+			return nil, err
+		}
+		switch attempt.LastError {
+		case "provider_status_unknown", "provider_unreachable", "provider_http_error", "invalid_provider_response",
+			"configuration_missing", "artifact_transfer_failed", "output_storage_unavailable":
+		default:
+			return nil, &fault{409, "AI_REQUIRES_RECONCILIATION", "该作业需要核对供应商状态或费用"}
+		}
+		if !artifactReference.MatchString(attempt.ProviderJobID) {
+			return nil, &fault{409, "AI_RECEIPT_MISSING", "供应商受理状态不确定，请核对原作业"}
+		}
+		now := time.Now().UTC()
+		// Give this existing receipt one observation. A positive heartbeat then
+		// renews its window and the worker continues monitoring without a new submit.
+		if err := tx.Model(&attempt).Updates(map[string]any{"state": "running", "next_check": now, "deadline": now, "poll_count": 0}).Error; err != nil {
+			return nil, err
+		}
+		if err := saveRevision(tx, &job, job.Revision, map[string]any{"state": "running"}); err != nil {
+			return nil, err
+		}
+		return gin.H{"state": "running"}, refreshTask(tx, task)
 	})
 }

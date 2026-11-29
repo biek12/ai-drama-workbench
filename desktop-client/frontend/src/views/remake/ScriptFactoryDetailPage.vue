@@ -11,6 +11,7 @@ import EpisodeStoryboardReview from './EpisodeStoryboardReview.vue'
 import { useScriptFactoryDetailPage } from './useScriptFactoryDetailPage'
 
 const {
+  analysisSettings,
   adding,
   addEpisodes,
   assetPanel,
@@ -353,9 +354,30 @@ function playSourceShot(shot: WorkflowShot) {
       <a-form-item v-if="target !== 'pipelineExport' && needsStageBudget" label="每集累计报价预算（元）">
         <a-input-number v-model:value="budget" aria-label="每集累计报价预算（元）" :min="minBudget" :max="10000" :precision="2" />
       </a-form-item>
-      <a-form-item v-if="target === 'script' && !demo">
-        <a-checkbox v-model:checked="transcribe">本地未取得对白时，允许上传音轨进行云端转写</a-checkbox>
-      </a-form-item>
+      <template v-if="target === 'script' && !demo">
+        <a-form-item label="剧情解析方式">
+          <a-select v-model:value="analysisSettings.mode" aria-label="剧情解析方式" :disabled="running"
+            :options="[{ value: 'previous', label: '沿用各集的上次选择' }, { value: 'frames', label: '逐镜画面分析' },
+              { value: 'volc', label: '火山 AI MediaKit · 剧本还原' }, { value: 'aliyun', label: '阿里云 ADB · 视频分镜' }]" />
+        </a-form-item>
+        <template v-if="analysisSettings.mode === 'volc' || analysisSettings.mode === 'aliyun'">
+          <p class="pipeline-muted">启动后将上传所选分集的完整 MP4 或 MOV 原片，按视频时长报价。解析未覆盖的镜头会补做逐镜画面分析，费用计入同一预算。</p>
+          <p v-if="analysisSettings.mode === 'volc'" class="pipeline-muted">火山剧本还原适用于真人实拍原片，画面须带清晰的硬字幕。</p>
+          <details v-if="analysisSettings.mode === 'volc'">
+            <summary>自定义火山 Markdown 剧本格式</summary>
+            <a-form-item label="排版要求">
+              <a-textarea v-model:value="analysisSettings.instructions" :maxlength="4096" :rows="2" aria-label="排版要求" />
+            </a-form-item>
+            <a-form-item label="版式样例">
+              <a-textarea v-model:value="analysisSettings.example" :maxlength="16384" :rows="3" aria-label="版式样例" />
+            </a-form-item>
+          </details>
+        </template>
+        <p v-else-if="analysisSettings.mode === 'previous'" class="pipeline-muted">已选择云端服务的分集会沿用该服务，首次处理的分集使用逐镜画面分析。</p>
+        <a-form-item v-if="analysisSettings.mode === 'frames'">
+          <a-checkbox v-model:checked="transcribe">本地未取得对白时，允许上传音轨进行云端转写</a-checkbox>
+        </a-form-item>
+      </template>
       <a-checkbox v-if="target && !whiteModelShot && !['cuts', 'adaptation', 'pipelineExport'].includes(target)" v-model:checked="repeat">重新处理已完成分集</a-checkbox>
     </a-form>
     <p v-if="target === 'cuts'" class="pipeline-muted">在本机生成 MP4 片段。已有反推结果的分集切割后需要重新反推。</p>
@@ -477,11 +499,12 @@ function playSourceShot(shot: WorkflowShot) {
       <strong>{{ episodeLabel(run.episode) }}</strong>
       <p>{{ run.stage || (run.through && labels[run.through]) || '逆向流水线' }} · {{ run.state === 'paused' && run.scriptReady && run.through === 'script' ? '已完成' : workflowLabels[run.state] }}
         <template v-if="run.queuePosition"> · 总队列第 {{ run.queuePosition }} 位</template>
+        <template v-if="run.state === 'running' && run.cloudState"> · {{ run.cloudState === 'queued' ? '云端排队' : '云端解析中' }}</template>
       </p>
       <small>{{ new Date(run.updatedAt).toLocaleString('zh-CN') }}</small>
       <a-alert v-if="run.error" type="error" show-icon :message="run.error" />
       <a-space v-if="run.through" wrap>
-        <a-button v-if="working(run)" size="small" :disabled="run.state === 'pausing' || running" @click="control(run, 'pause')">{{ run.state === 'queued' ? '暂停排队' : '暂停' }}</a-button>
+        <a-button v-if="working(run)" size="small" :disabled="run.state === 'pausing' || running" @click="control(run, 'pause')">{{ run.state === 'queued' ? '暂停本机排队' : run.cloudState ? '暂停本机等待' : '暂停' }}</a-button>
         <a-button v-if="run.state === 'paused' && !(run.scriptReady && run.through === 'script')" size="small" :disabled="running" @click="control(run, 'resume')">继续</a-button>
         <a-button v-if="run.state === 'failed'" size="small" :disabled="running" @click="control(run, 'retry')">重试当前步骤</a-button>
       </a-space>

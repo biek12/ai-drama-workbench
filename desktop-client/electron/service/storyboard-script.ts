@@ -51,7 +51,7 @@ export function buildReverseScript(
     const key = location.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
     let scene = scenes.at(-1)
     if (!scene || shot.startsScene || (key && locationKey && key !== locationKey)) {
-      scene = { id: 'scene-' + shot.id, location: '', shotIds: [] }
+      scene = { id: 'scene-' + shot.id, location: '', shotIds: [], title: shot.dramaEvidence?.sceneTitle, plot: shot.dramaEvidence?.plot }
       scenes.push(scene)
       locationKey = ''
     }
@@ -86,6 +86,7 @@ export function buildReverseScript(
 
 const dialogueNames: Record<DialogueKind, string> = {
   sidecar: '同名字幕', embedded: '内嵌字幕', ocr: '画面识别', local_speech: '本地音频识别', cloud_speech: '云端音频识别',
+  drama_analysis: '剧情解析',
 }
 
 export function mergeRecognizedDialogue(ocr: TimedDialogue[], speech: TimedDialogue[]): TimedDialogue[] {
@@ -112,23 +113,30 @@ export function renderReverseScript(script: ReverseScript, shots: WorkflowShot[]
     const entries = scene.shotIds.map((id) => {
       const { shot, index } = byId.get(id)!
       const time = [shot.beginSeconds!, shot.endSeconds!].map((at) => scriptTimecode(Math.round(at * 1000))).join('–')
-      const dialogue = dialogueByShot.get(id)?.map(({ startMs, endMs, text, kind, shotIds }) =>
-        `[${scriptTimecode(startMs)}–${scriptTimecode(endMs)}${kind ? ' · ' + dialogueNames[kind] : ''}${shotIds.length > 1 ? ' · 跨镜' : ''}] ${text}`)
+      const dialogue = dialogueByShot.get(id)?.map(({ startMs, endMs, text, kind, shotIds, evidence }) => {
+        const speaker = [evidence?.speaker, evidence?.emotion].filter(Boolean).join(' · ')
+        return `[${scriptTimecode(startMs)}–${scriptTimecode(endMs)}${kind ? ' · ' + dialogueNames[kind] : ''}${shotIds.length > 1 ? ' · 跨镜' : ''}] ${speaker ? speaker + '：' : ''}${text}`
+      })
       const frames = shot.views.flatMap((description, index) => {
         if (!description || description === shot.description) return []
         const frame = shot.viewsMatchFrames ? shot.grid[index] : undefined
         return [frame ? `[${scriptTimecode(Math.round(frame.atSeconds * 1000))}] ${description}` : description]
       })
+      const camera = Object.values(shot.dramaEvidence?.camera ?? {}).filter(Boolean).join(' · ')
+      const visual = Object.values(shot.dramaEvidence?.visual ?? {}).filter(Boolean).join(' · ')
       return [
         `镜头 ${index + 1} [${time}]`,
         shot.roles && '出场人物：' + shot.roles,
         shot.scene && '场景氛围：' + shot.scene,
         '动作：' + shot.description,
+        camera && '镜头语言：' + camera,
+        visual && '视觉：' + visual,
+        shot.ambience && '声音：' + shot.ambience,
         frames.length ? '画面细节：\n' + frames.join('\n') : '',
         dialogue?.length ? '对白记录：\n' + dialogue.join('\n') : '',
       ].filter(Boolean).join('\n')
     })
-    return [`第 ${index + 1} 场 · ${scene.location || '地点待确认'}`, ...entries].join('\n\n')
+    return [`第 ${index + 1} 场 · ${scene.location || scene.title || '地点待确认'}`, scene.plot, ...entries].filter(Boolean).join('\n\n')
   })
   return ['对白来源 · ' + script.dialogueSource.label, ...scenes].join('\n\n')
 }
@@ -218,7 +226,9 @@ export function sourceBoards(value: StoryboardWorkflow): PipelineBoard[] {
     if (!sceneId || !shot.sourceClip || !Number.isSafeInteger(endMs - startMs) || startMs >= endMs || !shot.description.trim()) {
       throw new Error('原片分镜缺少片段、场次、时间码或动作记录')
     }
-    const actions = [shot.description.slice(0, 320)]
+    const actions = shot.dramaEvidence?.actions.length
+      ? [...new Set(shot.dramaEvidence.actions.map((action) => action.slice(0, 320)))].slice(0, 6)
+      : [shot.description.slice(0, 320)]
     for (const [index, view] of shot.views.entries()) {
       if (!view || view === shot.description || !shot.viewsMatchFrames || !shot.grid[index]) continue
       actions.push(`[${scriptTimecode(Math.round(shot.grid[index]!.atSeconds * 1000))}] ${view.slice(0, 240)}`)

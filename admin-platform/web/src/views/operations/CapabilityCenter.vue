@@ -12,7 +12,7 @@ const router = useRouter()
 const { isPhone } = useResponsive()
 const { token } = theme.useToken()
 const groups = [
-    { name: '文本与分析', capabilities: ['title', 'synopsis', 'asset_polish', 'storyboard'] },
+    { name: '文本与分析', capabilities: ['title', 'synopsis', 'asset_polish', 'storyboard', 'drama_analysis'] },
     { name: '生成', capabilities: ['image_generation', 'video_generation', 'poster', 'image_effects'] },
     { name: '媒体处理', capabilities: ['erase', 'speech_to_text', 'subtitle_detect', 'vocal_separation', 'image_subtitle_erase'] },
 ]
@@ -25,7 +25,12 @@ const modelStates = {
     cost_blocked: { title: '模型成本已暂停', color: 'orange' },
     model_removed: { title: '模型已移除', color: 'red' },
 }
-const inputModes = { text: '文本', reference: '参考图', storyboard: '文本 / 关键帧' }
+const inputModes = {
+    text: '文本',
+    reference: '参考图',
+    storyboard: '文本 / 关键帧',
+    text_or_reference: '文本 / 参考图',
+}
 const rows = ref([])
 const loading = ref(false)
 const error = ref('')

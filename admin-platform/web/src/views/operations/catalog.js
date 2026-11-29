@@ -33,6 +33,8 @@ export const names = {
     release_notes: '版本说明', signature: '清单签名', revision: '修订号', config_hash: '配置 SHA-256',
     config_version: '配置版本', completed_count: '已完成集数', episode_count: '分集数', failed_stage: '异常阶段',
     artifact_sha256: '产物 SHA-256', artifact_ref: '产物引用', artifact_bytes: '产物字节数', provider_job_id: '供应商作业号',
+    input_file_bytes: '已核验原片字节数',
+    input_probe_bytes: '时长核验读取字节数',
     provider_cost_minor: '供应商成本（最小货币单位）', currency: '币种', attempt_id: '尝试编号',
     last_error: '诊断', next_check_at: '下次轮询', deadline_at: '处理期限', exported_at: '导出时间',
     provider_diagnostic: '供应商诊断', provider_http_status: '供应商 HTTP 状态',
@@ -48,7 +50,7 @@ export const terms = {
     published: '已发布', scheduled: '待生效', retired: '已停用', withdrawn: '已撤回', paused: '已暂停分发',
     pending_verification: '待验证', candidate: '候选版本', erase: '视频去字幕', transcode: '转码', title: '标题生成',
     synopsis: '简介生成', asset_polish: '资产设定润色', poster: '海报生成', image_effects: '图像特效', storyboard: '分镜', materials: '制作材料', probe: '素材探测',
-    subtitle_detect: '字幕区域检测', speech_to_text: '语音识别', vocal_separation: '人声与伴奏分离', image_subtitle_erase: '图片字幕擦除',
+    subtitle_detect: '字幕区域检测', speech_to_text: '语音识别', drama_analysis: '剧情解析', vocal_separation: '人声与伴奏分离', image_subtitle_erase: '图片字幕擦除',
     image_generation: '图片生成', video_generation: '视频生成',
     request: '按次', duration: '按时长（秒）', tokens: '按千 Token', receipt: '供应商回执',
     tariff: '实际用量 × 配置费率', invoice: '人工核验账单', not_submitted: '未派单',
@@ -121,9 +123,9 @@ const date = key => field(key, 'date', { optional: true })
 const reason = { ...area('reason'), label: '操作原因' }
 const states = (...keys) => select('state', keys)
 export const capabilities = ['erase', 'speech_to_text', 'title', 'synopsis', 'asset_polish', 'poster', 'image_generation', 'video_generation',
-    'storyboard', 'subtitle_detect', 'vocal_separation', 'image_subtitle_erase', 'image_effects']
+    'storyboard', 'drama_analysis', 'subtitle_detect', 'vocal_separation', 'image_subtitle_erase', 'image_effects']
 export function standardMeterOptions(capability) {
-    if (capability === 'erase' || capability === 'video_generation') return options(['duration'])
+    if (['erase', 'video_generation', 'drama_analysis'].includes(capability)) return options(['duration'])
     if (['title', 'synopsis', 'asset_polish'].includes(capability)) return options(['request', 'tokens'])
     if (['speech_to_text', 'vocal_separation', 'subtitle_detect'].includes(capability)) return options(['request', 'duration'])
     return options(['request'])
@@ -140,6 +142,7 @@ const providerConnectionFields = [field('adapter', 'provider-preset', { label: '
     placeholder: 'https://adapter.example.com/api',
     extra: '预设填入服务商 API 基址。实际作业连接须使用支持本项目适配器协议的 HTTPS 节点。',
 }),
+    field('endpoint', 'text', { label: 'ADB 多模创作服务域名', adapters: ['ALIYUN_DRAMA'], placeholder: 'https://您的服务域名' }),
     field('token', 'password', { label: '适配器访问令牌', exceptAdapters: ['ALIYUN_FILETRANS'] }),
     field('region', 'select', { label: '录音文件识别地域', adapters: ['ALIYUN_FILETRANS'], options: [
         { label: '华东 2（上海）', value: 'cn-shanghai' }, { label: '华北 2（北京）', value: 'cn-beijing' }, { label: '华南 1（深圳）', value: 'cn-shenzhen' },
@@ -153,6 +156,17 @@ const providerRoutingFields = [modelRoutesField,
 const providerFields = [...providerConnectionFields, ...providerRoutingFields]
 const modelCostField = field('model_costs', 'model-costs', { label: '模型成本（人民币）',
     extra: '火山引擎公开单价自动更新。手动费率按次、元/秒或元/千 Token 填写。' })
+
+function providerConnectivityAction(adapter) {
+    if (adapter === 'ARGOLINK') {
+        return state('test', '测试连通性', [], '向 ArgoLink 查询余额以验证 API Key。此操作不创建视频任务。')
+    }
+    if (findProviderPreset(adapter)?.native) {
+        return state('test', '检查配置', [], '检查本地凭证与参数是否完整。提交真实作业时会验证云服务权限。')
+    }
+    return state('test', '测试连通性', [], '测试结果和检查时间将保存在供应商详情。')
+}
+
 const retailFields = [
     field('meter', 'retail-meter', { label: '标准计量方式' }),
     field('price_micros', 'money', { label: '每计量单位价格（元）', extra: '按实际毫秒或 Token 数结算，时长类最低计 1 秒。' }),
@@ -199,8 +213,12 @@ export const catalog = {
                 select('cost_status',['pending','loss']),text('provider_id'),text('task_id'),text('episode_id'),text('license_id'),...updated],
             ['job_id','task_id','episode_id','provider_id','capability','state','model','model_version','execution_adapter','provider_revision','price_id','unit','amount',
                 'reservation_id','settled_amount','estimated_revenue_micros','estimated_cost_micros','usage_cost_micros','revenue_micros','cost_micros','margin_micros',
-                'cost_status','cost_source','input_tokens','output_tokens','duration_ms','artifact_ref','artifact_sha256','artifact_bytes','provider_cost_minor','currency','updated_at'],
-            [{key:'attempts',title:'执行尝试与轮询',columns:['number','attempt_id','state','provider_job_id','created_at','updated_at','last_error','provider_diagnostic','provider_http_status','next_check_at']}]),
+                'cost_status','cost_source','input_tokens','output_tokens','duration_ms','input_file_bytes','input_probe_bytes',
+                'artifact_ref','artifact_sha256','artifact_bytes','provider_cost_minor','currency','updated_at'],
+            [
+                {key:'attempts',title:'执行尝试与轮询',columns:['number','attempt_id','state','provider_job_id','created_at','updated_at','last_error','provider_diagnostic','provider_http_status','next_check_at']},
+                { key: 'files', title: '剧情解析关联文件', columns: ['asset_id', 'purpose', 'state', 'size_bytes', 'storage_profile_id'] },
+            ]),
         actions: row => available(
             row.state === 'running' && row.execution_adapter === 'VOLC_ARK_RESPONSES' && row.attempts?.[0]?.provider_job_id && row.attempts[0].last_error === 'configuration_missing' &&
                 op('poll_received','查询已受理结果','review','/reviews',[],'使用当前工作台查询已有方舟回执，不会重新提交模型作业。'),
@@ -240,7 +258,9 @@ export const catalog = {
                 ],'使用同一火山账号下具有费用中心只读权限的 Access Key。推理调用继续使用统一 API Key。'), requireReason:true },
             !row.enabled && state('edit','编辑配置',providerFields.map(item => item.type === 'password' ? {...item,optional:true} : item),
                 '保留原连接时可留空沿用凭证。变更服务商、地址或地域时须填写新凭证。'),
-            !row.enabled && (!row.endpoint || row.health === 'healthy') && state('enable','启用供应商',[],'后续报价可按优先级选择此供应商。'),
+            !row.enabled &&
+                (findProviderPreset(row.adapter)?.native || !row.endpoint || row.health === 'healthy') &&
+                state('enable', '启用供应商', [], '后续报价可按优先级选择此供应商。'),
             { ...state('set_model_costs','配置模型成本',[modelCostField],
                 '已核实成本且满足预算的模型可参与路由。保存会解除此供应商模型的预算暂停，请先核对预算差异。'), requireReason:true },
             state('set_model_routes','配置能力与模型',[modelRoutesField],
@@ -252,9 +272,7 @@ export const catalog = {
                 providerCapabilities(row).includes('speech_to_text') &&
                 state('prefer_speech','设为语音识别首选',[],'新语音识别报价优先使用此配置。'),
             row.enabled && state('disable','停用供应商',[],'后续报价停止选择此供应商，已受理作业继续处理。',true),
-            findProviderPreset(row.adapter)?.native
-                ? state('test','检查配置',[],'检查本地凭证与参数是否完整。提交真实作业时会验证云服务权限。')
-                : state('test','测试连通性',[],'测试结果和检查时间将保存在供应商详情。'),
+                providerConnectivityAction(row.adapter)
         ),
         related: row => [['ai-jobs','关联 AI 作业',null,{provider_id:row.provider_id}], ['billing-prices','标准能力与价格',null,{}]],
     },

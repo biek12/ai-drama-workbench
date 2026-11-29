@@ -9,6 +9,110 @@ import (
 	"github.com/LyricTian/gin-admin/v10/pkg/gormx"
 )
 
+func TestAIBatchQueueAdmissionAndExpiry(t *testing.T) {
+	db, err := gormx.New(gormx.Config{DBType: "sqlite3", DSN: filepath.Join(t.TempDir(), "batch.db"), MaxOpenConns: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := db.AutoMigrate(&AIJob{}, &AIAttempt{}, &AIProvider{}, &ProductionTask{}, &LicenseEvent{}, &ReconciliationCase{}, &CloudAsset{},
+		&LicenseWallet{}, &LicenseLedgerEntry{}, &AIBalanceGrant{}, &AIBalanceAllocation{}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	provider := AIProvider{ID: newID(), Name: "test MediaKit", Adapter: volcEngine, Enabled: true, Concurrency: 20, TimeoutSeconds: 120}
+	if err := db.Create(&provider).Error; err != nil {
+		t.Fatal(err)
+	}
+	var jobs []AIJob
+	var attempts []AIAttempt
+	for customer := range 10 {
+		task := ProductionTask{ID: newID(), LicenseID: newID(), DeviceID: newID(), BatchID: newID(), Kind: "materials", State: "waiting", Revision: 1}
+		if err := db.Create(&task).Error; err != nil {
+			t.Fatal(err)
+		}
+		for episode := range 50 {
+			job := AIJob{ID: newID(), LicenseID: task.LicenseID, TaskID: task.ID, EpisodeID: newID(), ProviderID: provider.ID,
+				PriceID: newID(), Capability: dramaAnalysis, Model: "drama-script", ModelVersion: "v1", ExecutionAdapter: volcMediaKit, State: "queued", Revision: 1}
+			since := now.Add(time.Duration(customer*50+episode-501) * time.Millisecond)
+			jobs = append(jobs, job)
+			attempts = append(attempts, AIAttempt{ID: newID(), JobID: job.ID, State: "queued", Number: 1, CreatedAt: since, NextCheck: since})
+		}
+	}
+	if err := db.CreateInBatches(jobs, 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateInBatches(attempts, 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	due, err := dueAIAttempts(db, now)
+	if err != nil || len(due) != 20 {
+		t.Fatalf("free slots: %d %v", len(due), err)
+	}
+	licenses := map[string]int{}
+	ctx := context.Background()
+	service := New(db, [32]byte{})
+	for _, candidate := range due {
+		claim, err := service.claimAttempt(ctx, candidate.ID, candidate.JobID)
+		if err != nil || claim.attempt.ID == "" || candidate.Poll {
+			t.Fatal("cannot claim a free lane", err)
+		}
+		licenses[claim.job.LicenseID]++
+	}
+	if len(licenses) != 10 {
+		t.Fatal("one customer's large batch blocked other customers", licenses)
+	}
+	for _, admitted := range licenses {
+		if admitted != 2 {
+			t.Fatal("uneven admission", licenses)
+		}
+	}
+	expiring := attempts[49]
+	expiringJob := jobs[49]
+	expiringJob.Unit, expiringJob.Amount = aiMoneyUnit, 90
+	wallet, err := aiWallet(db, expiringJob.LicenseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := creditAIBalance(db, wallet, "activation_grant", newID(), "test", 100, now.Add(time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := moveJobQuota(db, &expiringJob, "reserve"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&expiringJob).Updates(map[string]any{"unit": expiringJob.Unit, "amount": expiringJob.Amount,
+		"reservation_id": expiringJob.ReservationID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&expiring).Update("created_at", now.Add(-aiQueueMaxWait-time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+	due, err = dueAIAttempts(db, now)
+	if err != nil || len(due) != 1 || due[0].ID != expiring.ID {
+		t.Fatalf("expired queued attempt should surface even with full remote slots: %+v %v", due, err)
+	}
+	claim, err := service.claimAttempt(ctx, expiring.ID, expiring.JobID)
+	if err != nil || !claim.queueExpired || claim.job.State != "queued" {
+		t.Fatal("expiration was promoted to provider dispatch", err)
+	}
+	if err := service.checkAttempt(ctx, claim); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Take(&expiring, "id = ?", expiring.ID).Error; err != nil || expiring.State != "failed" || expiring.LastError != "queue_wait_expired" ||
+		expiring.SubmitStarted {
+		t.Fatalf("expired job did not return to the client: %+v %v", expiring, err)
+	}
+	var release LicenseLedgerEntry
+	if err := db.Take(&release, "source_id = ? AND kind = ?", expiring.JobID, "release").Error; err != nil ||
+		release.AvailableDelta != expiringJob.Amount || release.ReservedDelta != -expiringJob.Amount || release.ConsumedDelta != 0 {
+		t.Fatalf("expired job did not return its reserved funds: %+v %v", release, err)
+	}
+}
+
 func TestAIQueuesIsolateRoutesAndBalanceCompatibleProviders(t *testing.T) {
 	db, err := gormx.New(gormx.Config{DBType: "sqlite3", DSN: filepath.Join(t.TempDir(), "ai-queue.db"), TablePrefix: "ga_"})
 	if err != nil {

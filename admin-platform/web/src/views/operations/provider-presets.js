@@ -7,6 +7,8 @@ export const providerPresets = [
     { label: '火山引擎智能绘图 · 独立连接（旧配置）', value: 'VOLC_VISUAL', native: true, legacy: true },
     { label: '火山引擎豆包语音 · 独立连接（旧配置）', value: 'VOLC_ASR', native: true, legacy: true },
     { label: '阿里云 · 语音识别（可选）', value: 'ALIYUN_FILETRANS', native: true },
+    { label: '阿里云 ADB · 视频分镜', value: 'ALIYUN_DRAMA', native: true },
+    { label: 'ArgoLink · MAGI-2', value: 'ARGOLINK', native: true },
     { label: 'OpenAI', value: 'OPENAI', endpoint: 'https://api.openai.com/v1' },
     { label: 'Azure OpenAI', value: 'AZURE_OPENAI', endpoint: `https://${azureResourcePlaceholder}.openai.azure.com/openai/v1` },
     { label: 'Anthropic Claude', value: 'ANTHROPIC', endpoint: 'https://api.anthropic.com/v1' },
@@ -35,6 +37,8 @@ export const executionAdapterNames = {
     VOLC_ARK_RESPONSES: '火山方舟 Responses',
     VOLC_VISUAL: '火山智能视觉',
     ALIYUN_FILETRANS: '阿里云录音文件识别',
+    ALIYUN_DRAMA: '阿里云 ADB 视频分镜',
+    ARGOLINK: 'ArgoLink',
 }
 
 export function providerCapabilities(record) {

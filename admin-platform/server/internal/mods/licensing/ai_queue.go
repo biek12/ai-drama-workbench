@@ -3,6 +3,7 @@ package licensing
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -31,6 +32,21 @@ type dueAIAttempt struct {
 	ID          string
 	JobID       string
 	Concurrency int
+	Poll        bool
+}
+
+const (
+	aiQueueMaxWait  = 30 * time.Minute // Waiting for admission, before any provider submission.
+	aiPollSilence   = 5 * time.Minute  // Consecutive loss of remote status, independent of job runtime.
+	aiSubmitWorkers = 8
+	aiPollWorkers   = 12
+)
+
+func nextAIPoll(attempt AIAttempt, base time.Duration) time.Duration {
+	// Widen healthy and failed observations alike. A confirmed remote job stays
+	// queryable, and randomized intervals stagger a large simultaneous batch.
+	interval := min(60*time.Second, base*time.Duration(1<<min(attempt.PollCount, 4)))
+	return interval + time.Duration(rand.Int64N(int64(interval/4)+1))
 }
 
 func dueAIAttempts(db *gorm.DB, now time.Time) ([]dueAIAttempt, error) {
@@ -41,28 +57,58 @@ func dueAIAttempts(db *gorm.DB, now time.Time) ([]dueAIAttempt, error) {
 		Select("provider_id, capability, model, model_version, COUNT(*) AS total").
 		Where("state IN ?", []string{"running", "canceling"}).
 		Group("provider_id, capability, model, model_version")
-	candidates := db.Table(attemptTable+" AS a").
-		Select(`a.id, a.job_id, j.provider_id, j.capability, j.model, j.model_version, p.concurrency,
-			ROW_NUMBER() OVER (PARTITION BY j.provider_id, j.capability, j.model, j.model_version
-				ORDER BY CASE WHEN a.state = 'running' THEN 0 ELSE 1 END, a.next_check, a.id) AS queue_position`).
+	customers := db.Model(&AIJob{}).Select("provider_id, capability, model, model_version, license_id, COUNT(*) AS total").
+		Where("state IN ?", []string{"running", "canceling"}).Group("provider_id, capability, model, model_version, license_id")
+	mediaKit := db.Model(&AIJob{}).Select("provider_id, COUNT(*) AS total").
+		Where("execution_adapter = ? AND state IN ?", volcMediaKit, []string{"running", "canceling"}).Group("provider_id")
+	pending := db.Table(attemptTable+" AS a").
+		Select(`a.id, a.job_id, j.provider_id, j.capability, j.model, j.model_version, p.concurrency, a.next_check, a.created_at,
+			CASE WHEN j.execution_adapter = 'VOLC_MEDIAKIT' THEN COALESCE(m.total, 0) ELSE COALESCE(r.total, 0) END AS active,
+			COALESCE(l.total, 0) AS customer_active,
+			ROW_NUMBER() OVER (PARTITION BY j.provider_id, j.capability, j.model, j.model_version, j.license_id
+				ORDER BY a.created_at, a.id) AS customer_position`).
 		Joins("JOIN "+jobTable+" AS j ON j.id = a.job_id").
 		Joins("JOIN "+providerTable+" AS p ON p.id = j.provider_id").
 		Joins(`LEFT JOIN (?) AS r ON r.provider_id = j.provider_id AND r.capability = j.capability
 			AND r.model = j.model AND r.model_version = j.model_version`, running).
-		Where("a.next_check <= ?", now).
-		Where(`(a.state = 'running' AND j.state IN ('running', 'canceling'))
-			OR (a.state = 'queued' AND j.state = 'queued' AND COALESCE(r.total, 0) < p.concurrency)`)
+		Joins(`LEFT JOIN (?) AS l ON l.provider_id = j.provider_id AND l.capability = j.capability
+			AND l.model = j.model AND l.model_version = j.model_version AND l.license_id = j.license_id`, customers).
+		Joins("LEFT JOIN (?) AS m ON m.provider_id = j.provider_id", mediaKit).
+		Where("a.next_check <= ? AND a.state = 'queued' AND j.state = 'queued'", now)
+	ranked := db.Table("(?) AS pending", pending).Select(`pending.*,
+		ROW_NUMBER() OVER (PARTITION BY provider_id, capability, model, model_version
+			ORDER BY customer_active + customer_position, created_at, id) AS route_position`)
 	var attempts []dueAIAttempt
-	err := db.Table("(?) AS candidates", candidates).Where("queue_position <= concurrency").
-		Order("queue_position").Scan(&attempts).Error
-	return attempts, err
+	if err := db.Table("(?) AS admitted", ranked).
+		Where("route_position <= concurrency - active OR created_at <= ?", now.Add(-aiQueueMaxWait)).
+		Order("route_position, next_check, id").Limit(aiSubmitWorkers * 4).Scan(&attempts).Error; err != nil {
+		return nil, err
+	}
+	candidates := db.Table(attemptTable+" AS a").
+		Select(`a.id, a.job_id, j.provider_id, j.capability, j.model, j.model_version, p.concurrency, a.next_check,
+			CASE WHEN a.submit_started OR a.provider_job_id <> '' OR j.state = 'canceling' THEN true ELSE false END AS poll`).
+		Joins("JOIN "+jobTable+" AS j ON j.id = a.job_id").
+		Joins("JOIN "+providerTable+" AS p ON p.id = j.provider_id").
+		Where("a.next_check <= ? AND a.state = 'running' AND j.state IN ('running', 'canceling')", now)
+	var runningAttempts []dueAIAttempt
+	for _, poll := range []bool{true, false} {
+		var due []dueAIAttempt
+		if err := db.Table("(?) AS candidates", candidates).Where("poll = ?", poll).Order("next_check, id").
+			Limit(aiPollWorkers * 4).Scan(&due).Error; err != nil {
+			return nil, err
+		}
+		runningAttempts = append(runningAttempts, due...)
+	}
+	// Give admitted tasks priority to finish source verification and obtain a provider receipt.
+	return append(runningAttempts, attempts...), nil
 }
 
 func (s *Service) runAIQueue(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	var mu sync.Mutex
-	inFlight := make(map[aiQueueKey]map[string]struct{})
+	inFlight := make(map[string]struct{})
+	busy := map[bool]int{} // Active IO per lane, separate from remote model concurrency.
 	for {
 		select {
 		case <-ctx.Done():
@@ -75,25 +121,23 @@ func (s *Service) runAIQueue(ctx context.Context) {
 			}
 			for _, attempt := range attempts {
 				mu.Lock()
-				queue := inFlight[attempt.Queue]
-				_, busy := queue[attempt.ID]
-				if busy || len(queue) >= attempt.Concurrency {
+				_, duplicate := inFlight[attempt.ID]
+				limit := aiSubmitWorkers
+				if attempt.Poll {
+					limit = aiPollWorkers
+				}
+				if duplicate || busy[attempt.Poll] >= limit {
 					mu.Unlock()
 					continue
 				}
-				if queue == nil {
-					queue = make(map[string]struct{})
-					inFlight[attempt.Queue] = queue
-				}
-				queue[attempt.ID] = struct{}{}
+				inFlight[attempt.ID] = struct{}{}
+				busy[attempt.Poll]++
 				mu.Unlock()
 				go func() {
 					defer func() {
 						mu.Lock()
-						delete(queue, attempt.ID)
-						if len(queue) == 0 {
-							delete(inFlight, attempt.Queue)
-						}
+						delete(inFlight, attempt.ID)
+						busy[attempt.Poll]--
 						mu.Unlock()
 					}()
 					claim, err := s.claimAttempt(ctx, attempt.ID, attempt.JobID)

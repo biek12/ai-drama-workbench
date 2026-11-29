@@ -49,6 +49,7 @@ func (s *Service) adapterSettings(provider AIProvider) (*url.URL, string, bool) 
 }
 
 type providerReply struct {
+	directDrama     *dramaDownloadReceipt
 	State           string   `json:"state"`
 	ProviderJobID   string   `json:"provider_job_id"`
 	ArtifactRef     string   `json:"artifact_ref"`
@@ -261,7 +262,7 @@ func (s *Service) changeProvider(c *gin.Context) {
 			if _, _, ok := s.adapterSettings(item); !ok {
 				return item, &fault{409, "PROVIDER_CONFIG_MISSING", "请先配置适配器地址与访问凭证"}
 			}
-			if item.Endpoint != "" && item.Health != "healthy" {
+			if !nativeAdapter(item.Adapter) && item.Endpoint != "" && item.Health != "healthy" {
 				return item, &fault{409, "PROVIDER_TEST_REQUIRED", "请先通过当前配置的连通性测试"}
 			}
 			item.Enabled = true
@@ -340,8 +341,11 @@ func (s *Service) changeProvider(c *gin.Context) {
 			item.CheckedAt = &now
 			if nativeAdapter(item.Adapter) {
 				item.Health = "configuration_missing"
-				if _, _, ok := s.nativeSettings(item); ok {
+				if endpoint, credentials, ok := s.nativeSettings(item); ok {
 					item.Health = "configured"
+					if item.Adapter == argoLink {
+						item.Health = s.testArgolink(c.Request.Context(), endpoint, credentials.APIKey)
+					}
 				}
 			} else {
 				result, diagnostic := s.callAdapter(c.Request.Context(), item, "health", nil)
@@ -419,9 +423,10 @@ func (s *Service) changeProvider(c *gin.Context) {
 }
 
 type claimedAttempt struct {
-	attempt  AIAttempt
-	job      AIJob
-	provider AIProvider
+	attempt      AIAttempt
+	job          AIJob
+	provider     AIProvider
+	queueExpired bool
 }
 
 func (s *Service) claimAttempt(ctx context.Context, id, jobID string) (claimedAttempt, error) {
@@ -442,6 +447,11 @@ func (s *Service) claimAttempt(ctx context.Context, id, jobID string) (claimedAt
 		}
 		providerQuery := tx
 		if claim.job.State == "queued" {
+			claim.queueExpired = !claim.attempt.CreatedAt.IsZero() && now.Sub(claim.attempt.CreatedAt) >= aiQueueMaxWait
+			if claim.queueExpired {
+				claim.attempt.NextCheck = now.Truncate(time.Millisecond).Add(45 * time.Second)
+				return tx.Model(&claim.attempt).Update("next_check", claim.attempt.NextCheck).Error
+			}
 			providerQuery = lock(tx)
 		}
 		if err := providerQuery.Where("id = ?", claim.job.ProviderID).Take(&claim.provider).Error; err != nil {
@@ -449,7 +459,11 @@ func (s *Service) claimAttempt(ctx context.Context, id, jobID string) (claimedAt
 		}
 		if claim.job.State == "queued" {
 			var running int64
-			if err := claim.job.queueKey().jobs(tx).Where("state IN ?", []string{"running", "canceling"}).Count(&running).Error; err != nil {
+			active := claim.job.queueKey().jobs(tx)
+			if claim.job.ExecutionAdapter == volcMediaKit {
+				active = tx.Model(&AIJob{}).Where("provider_id = ? AND execution_adapter = ?", claim.provider.ID, volcMediaKit)
+			}
+			if err := active.Where("state IN ?", []string{"running", "canceling"}).Count(&running).Error; err != nil {
 				return err
 			}
 			if running >= int64(claim.provider.Concurrency) {
@@ -481,7 +495,7 @@ func (s *Service) markAISubmitted(ctx context.Context, attempt AIAttempt) bool {
 	return marked.Error == nil && marked.RowsAffected == 1
 }
 
-func (s *Service) adapterInputs(ctx context.Context, job AIJob, inlineSeedEditReference bool) ([]gin.H, error) {
+func (s *Service) adapterInputs(ctx context.Context, job AIJob, inlineSeedEditReference bool, ttl time.Duration) ([]gin.H, error) {
 	assets, err := s.files.readyInputs(s.db.WithContext(ctx), job.TaskID, job.LicenseID, job.AssetIDs)
 	if err != nil {
 		return nil, err
@@ -507,7 +521,7 @@ func (s *Service) adapterInputs(ctx context.Context, job AIJob, inlineSeedEditRe
 			links = append(links, gin.H{"purpose": asset.Purpose, "image_bytes": data})
 			continue
 		}
-		link, err := s.files.signedRead(s.db.WithContext(ctx), ctx, asset, 10*time.Minute)
+		link, err := s.files.signedRead(s.db.WithContext(ctx), ctx, asset, ttl)
 		if err != nil {
 			return nil, err
 		}
@@ -527,6 +541,7 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 	}
 	var reply providerReply
 	diagnostic := ""
+	var failedProbeBytes int64
 	newDispatch := !claim.attempt.SubmitStarted && claim.attempt.ProviderJobID == ""
 	log := zap.L().With(zap.String("task_id", claim.job.TaskID), zap.String("job_id", claim.job.ID),
 		zap.String("attempt_id", claim.attempt.ID), zap.String("capability", claim.job.Capability),
@@ -534,16 +549,20 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 	if route == "ensure" && newDispatch && claim.attempt.LastError == "" {
 		log.Info("AI dispatch started")
 	}
-	if claim.job.Billing != nil && newDispatch && !s.unchangedCostRate(claim.job, claim.provider) {
+	if claim.queueExpired {
+		reply = providerReply{State: "failed", notSubmitted: true, rejection: "queue_wait_expired"}
+	} else if newDispatch && !time.Now().Before(claim.attempt.Deadline) {
+		reply = providerReply{State: "failed", notSubmitted: true, rejection: "dispatch_wait_expired"}
+	} else if claim.job.Billing != nil && newDispatch && !s.unchangedCostRate(claim.job, claim.provider) {
 		reply = providerReply{State: "failed", notSubmitted: true, rejection: "model_cost_changed"}
 	}
 	if reply.State == "" && claim.job.needsInputDuration() && newDispatch {
 		rejection := ""
 		if claim.job.State == "running" {
 			var duration int64
-			duration, rejection = s.probeAIInput(ctx, claim.job)
+			duration, failedProbeBytes, rejection = s.probeAIInput(ctx, claim.job)
 			if rejection == "" {
-				return s.saveAIInputDuration(ctx, claim, duration)
+				return s.saveAIInputDuration(ctx, claim, duration, failedProbeBytes)
 			}
 		}
 		reply = providerReply{State: "failed", notSubmitted: true, rejection: rejection}
@@ -552,6 +571,7 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 		}
 	}
 	native := nativeAdapter(claim.provider.Adapter)
+	protocol := claim.job.executionAdapter(claim.provider)
 	var links []gin.H
 	payload := gin.H{"job_id": claim.job.ID, "attempt_id": claim.attempt.ID, "provider_job_id": claim.attempt.ProviderJobID}
 	if claim.job.Billing != nil && !native && route == "ensure" {
@@ -560,10 +580,15 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 		payload["output_count"] = 1
 	}
 	if reply.State == "" && route == "ensure" && (!native ||
-		!claim.attempt.SubmitStarted && claim.job.executionAdapter(claim.provider) != volcArkResponses) {
+		!claim.attempt.SubmitStarted && protocol != volcArkResponses && protocol != argoLink) {
 		var err error
-		inlineSeedEditReference := native && claim.job.executionAdapter(claim.provider) == volcVisual && claim.job.Model == volcImageToImage
-		links, err = s.adapterInputs(ctx, claim.job, inlineSeedEditReference)
+		inlineSeedEditReference := native && protocol == volcVisual && claim.job.Model == volcImageToImage
+		ttl := 10 * time.Minute
+		if claim.job.Capability == dramaAnalysis {
+			// The service can fetch the source after accepting the asynchronous job.
+			ttl = min(24*time.Hour, time.Duration(claim.provider.TimeoutSeconds)*time.Second+ttl)
+		}
+		links, err = s.adapterInputs(ctx, claim.job, inlineSeedEditReference, ttl)
 		if err != nil {
 			diagnostic = "input_storage_unavailable"
 		} else {
@@ -590,6 +615,7 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 		validReceipt = false
 	}
 	var storageVersion string
+	var directResult []byte
 	billable := claim.job.Amount
 	var settlement aiSettlement
 	terminalReply := validReceipt && (reply.State == "succeeded" || reply.State == "failed" || reply.State == "canceled")
@@ -607,6 +633,12 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 	}
 	if diagnostic == "" && reply.State == "succeeded" {
 		switch {
+		case reply.directDrama != nil:
+			var err error
+			directResult, err = s.sealConnection("drama-result", claim.job.ID, reply.directDrama)
+			if err != nil {
+				diagnostic = "output_storage_unavailable"
+			}
 		case !artifactReference.MatchString(reply.ArtifactRef) || !validSHA(reply.SHA256) || reply.SizeBytes <= 0 || reply.SizeBytes > 2<<30 ||
 			(claim.job.Billing == nil && reply.CostMinor != nil && (*reply.CostMinor < 0 || !currencyCode.MatchString(reply.Currency))):
 			diagnostic = "artifact_validation_failed"
@@ -656,7 +688,9 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 		if err := tx.Where("id = ?", claim.attempt.ID).Take(&attempt).Error; err != nil {
 			return err
 		}
-		if attempt.State != "running" || !attempt.NextCheck.Equal(claim.attempt.NextCheck) || (job.State != "running" && job.State != "canceling") {
+		expiring := claim.queueExpired && job.State == "queued" && attempt.State == "queued"
+		checking := attempt.State == "running" && (job.State == "running" || job.State == "canceling")
+		if (!checking && !expiring) || !attempt.NextCheck.Equal(claim.attempt.NextCheck) {
 			return nil
 		}
 		now := time.Now().UTC()
@@ -693,7 +727,12 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 				if reply.CostMinor != nil {
 					job.Currency = reply.Currency
 				}
-				if job.ResultFileID == nil {
+				if len(directResult) > 0 {
+					job.ArtifactRef = "mediakit-direct"
+					if err := s.files.cancelResult(tx, job.ResultFileID); err != nil {
+						return err
+					}
+				} else if job.ResultFileID == nil {
 					job.ArtifactSHA256, job.ArtifactBytes = reply.SHA256, reply.SizeBytes
 					job.StorageVersion, job.ResultAttemptID = storageVersion, attempt.ID
 				} else {
@@ -705,9 +744,13 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 				diagnostic = "invalid_provider_state"
 			}
 		}
+		// A positive remote heartbeat renews the observation window. It is not a runtime deadline.
+		if diagnostic == "" && (reply.State == "running" || reply.State == "queued") && attempt.ProviderJobID != "" {
+			attempt.Deadline = now.Add(aiPollSilence)
+		}
 		if state == previousState && (!now.Before(attempt.Deadline) || diagnostic == "provider_submission_unknown" || diagnostic == "provider_job_mismatch" ||
 			diagnostic == "artifact_validation_failed" || diagnostic == "metering_mismatch" || diagnostic == "provider_cost_missing" ||
-			diagnostic == "provider_cost_invalid" || diagnostic == "provider_budget_exceeded") {
+			diagnostic == "provider_cost_invalid" || diagnostic == "provider_budget_exceeded" || diagnostic == "drama_result_expired") {
 			state = "reconciling"
 			if diagnostic == "" {
 				diagnostic = "provider_status_unknown"
@@ -717,7 +760,15 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 			}
 		}
 		lastError, providerDiagnostic, providerHTTPStatus := attempt.LastError, attempt.ProviderDiagnostic, attempt.ProviderHTTPStatus
-		attempt.LastError, attempt.NextCheck = diagnostic, now.Add(5*time.Second)
+		pollInterval := 5 * time.Second
+		if protocol == argoLink {
+			pollInterval = argolinkPollInterval
+		}
+		if attempt.ProviderJobID != "" {
+			pollInterval = nextAIPoll(attempt, pollInterval)
+			attempt.PollCount = min(attempt.PollCount+1, 30)
+		}
+		attempt.LastError, attempt.NextCheck = diagnostic, now.Add(pollInterval)
 		if diagnostic == "" && reply.rejection != "" {
 			attempt.LastError = reply.rejection
 		}
@@ -748,6 +799,13 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 			job.applyAISettlement(settlement, state == "succeeded")
 		}
 		updates := job.financeUpdates()
+		if state == "succeeded" && len(directResult) > 0 {
+			updates["provider_result"] = directResult
+			updates["result_file_id"] = nil
+		}
+		if job.Capability == dramaAnalysis && failedProbeBytes > 0 {
+			updates["input_probe_bytes"] = failedProbeBytes
+		}
 		updates["state"], updates["artifact_ref"], updates["artifact_sha256"] = state, job.ArtifactRef, job.ArtifactSHA256
 		updates["artifact_bytes"], updates["cost_minor"], updates["settled_amount"] = job.ArtifactBytes, job.CostMinor, job.SettledAmount
 		updates["storage_version"], updates["result_attempt_id"] = job.StorageVersion, job.ResultAttemptID
