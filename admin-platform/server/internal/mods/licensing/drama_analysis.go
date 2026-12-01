@@ -157,12 +157,16 @@ func (s *Service) volcDramaAnalysis(ctx context.Context, endpoint *url.URL, key 
 	}
 	switch response.Status {
 	case "queued", "running", "pending", "processing":
+		out.providerState = &response.Status
 		return out, ""
 	case "failed":
+		out.providerState = &response.Status
 		out.State, out.rejection = "failed", "drama_provider_failed"
 	case "cancelled", "canceled":
+		out.providerState = &response.Status
 		out.State = "canceled"
 	case "completed":
+		out.providerState = &response.Status
 		var result struct {
 			URL      string  `json:"result_url"`
 			Script   string  `json:"script_url"`
@@ -183,7 +187,8 @@ func (s *Service) volcDramaAnalysis(ctx context.Context, endpoint *url.URL, key 
 		if out.DurationMS == 0 {
 			out.DurationMS = claim.job.InputDurationMS
 		}
-		if input.DirectResult {
+		// Only jobs accepted before archival became mandatory keep direct delivery.
+		if input.DirectResult && claim.job.DramaCacheKey == "" {
 			if !validDramaSourceURL(result.URL) || result.Script != "" && !validDramaSourceURL(result.Script) {
 				return out, "artifact_validation_failed"
 			}
@@ -206,6 +211,13 @@ func (s *Service) volcDramaAnalysis(ctx context.Context, endpoint *url.URL, key 
 		}
 		client := *s.externalHTTP
 		client.Timeout = 3 * time.Minute
+		// The provider is done. Publish this before downloading or storing a potentially large package.
+		if s.db != nil && !claim.attempt.NextCheck.IsZero() {
+			if err := s.db.WithContext(ctx).Model(&AIAttempt{}).Where("id = ? AND next_check = ? AND state = 'running'",
+				claim.attempt.ID, claim.attempt.NextCheck).Update("provider_state", response.Status).Error; err != nil {
+				return out, "output_storage_unavailable"
+			}
+		}
 		out.archive, diagnostic = downloadDramaArchive(ctx, &client, result.URL, result.Script, receipt)
 		if diagnostic != "" {
 			var expiresAt int64

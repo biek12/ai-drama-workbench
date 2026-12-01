@@ -2,7 +2,7 @@
 import { ArrowLeftOutlined, ArrowRightOutlined, DownloadOutlined, FileTextOutlined, MinusOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { Drawer as ADrawer } from 'ant-design-vue'
 import { computed } from 'vue'
-import { workflowLabels, type PipelineProject, type WorkflowShot } from '../../../../shared/storyboard-workflow'
+import { workflowLabels, type PipelineProject, type WorkflowShot, type WorkflowSummary } from '../../../../shared/storyboard-workflow'
 import RouteButton from '../../components/RouteButton.vue'
 import { RouteName } from '../../router/names'
 import { formatMediaSize } from '../../stores/production'
@@ -121,6 +121,11 @@ const {
   whiteModelRuntimePending,
   whiteModelShot,
 } = useScriptFactoryDetailPage()
+
+const cloudStatusText: Record<NonNullable<WorkflowSummary['cloudState']>, string> = {
+  queued: '云端排队', running: '等待云端反馈', cached: '正在读取历史解析结果', volc_queued: '火山排队中',
+  volc_running: '火山解析中', volc_archiving: '火山解析完成，正在保存结果', downloading: '正在下载解析结果',
+}
 
 const queueRuns = computed(() => [...runs.value].sort((a, b) => {
   const rank = (run: typeof a) => run.queuePosition ?? (working(run) ? 0 : Number.MAX_SAFE_INTEGER)
@@ -499,7 +504,7 @@ function playSourceShot(shot: WorkflowShot) {
       <strong>{{ episodeLabel(run.episode) }}</strong>
       <p>{{ run.stage || (run.through && labels[run.through]) || '逆向流水线' }} · {{ run.state === 'paused' && run.scriptReady && run.through === 'script' ? '已完成' : workflowLabels[run.state] }}
         <template v-if="run.queuePosition"> · 总队列第 {{ run.queuePosition }} 位</template>
-        <template v-if="run.state === 'running' && run.cloudState"> · {{ run.cloudState === 'queued' ? '云端排队' : '云端解析中' }}</template>
+        <template v-if="run.state === 'running' && run.cloudState"> · {{ cloudStatusText[run.cloudState] }}</template>
       </p>
       <small>{{ new Date(run.updatedAt).toLocaleString('zh-CN') }}</small>
       <a-alert v-if="run.error" type="error" show-icon :message="run.error" />

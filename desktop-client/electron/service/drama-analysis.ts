@@ -25,8 +25,15 @@ function timecode(value: unknown) {
   return (Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)) * 1000 + Number(ms)
 }
 
+const imageName = /\.(?:jpe?g|png|webp)$/i
+
 function imagesIn(files: Map<string, string>, directory: string) {
-  return [...files].filter(([key]) => key.startsWith(directory + '/') && /\.(?:jpe?g|png|webp)$/i.test(key)).map(([, file]) => file)
+  return [...files].filter(([key]) => key.startsWith(directory + '/') && imageName.test(key)).map(([, file]) => file)
+}
+
+function imageAt(files: Map<string, string>, value: unknown) {
+  const name = str(value)?.replace(/^\.\//, '')
+  return name && imageName.test(name) ? files.get(name) : undefined
 }
 
 function volcResult(raw: Record<string, unknown>, receipt: Record<string, unknown>, files: Map<string, string>): DramaAnalysis {
@@ -54,12 +61,13 @@ function volcResult(raw: Record<string, unknown>, receipt: Record<string, unknow
     const id = label(item.Id)
     const name = str(item.Name)
     if (!id || !name) return []
-    const aliases = columns(item.Names)
+    const aliases = list(item.Names).map((entry) => str(entry) ?? str(obj(entry).Name)).filter((alias): alias is string => !!alias)
     const images = [...new Set([name, id, ...aliases].flatMap((tag) => imagesIn(files, 'faces/' + tag)))]
     return [{ id, name, aliases, images, description: str(item.Desc), appearance: str(item.Looks), gender: str(item.Gender),
       age: str(item.Age), actor: str(item.RealName), position: str(item.Position), expression: str(item.Expression),
       microExpression: str(item.MicroExpression), action: str(item.Action) }]
   })
+  const peopleIds = new Set(people.map(({ id }) => id))
   const scenes: DramaAnalysisScene[] = list(raw.Scenes).flatMap((value, index) => {
     const item = obj(value)
     const id = label(item.Id) ?? String(index)
@@ -70,9 +78,13 @@ function volcResult(raw: Record<string, unknown>, receipt: Record<string, unknow
       const camera = obj(segment.Camera)
       const visual = obj(segment.Visual)
       const description = str(segment.Plot)
-      const characterIds = people.filter((person) => [person.name, ...(person.aliases ?? [])].some((name) =>
-        name.length >= 2 && description?.includes(name))).map(({ id }) => id)
+      const characterIds = Object.hasOwn(segment, 'People')
+        ? [...new Set(list(segment.People).map((entry) => label(obj(entry).Id) ?? label(entry))
+            .filter((id): id is string => id !== undefined && peopleIds.has(id)))]
+        : people.filter((person) => [person.name, ...(person.aliases ?? [])].some((name) =>
+            name.length >= 2 && description?.includes(name))).map(({ id }) => id)
       return [{ id: label(segment.Id) ?? String(segmentIndex), ...range, description, audio: str(segment.AudioDesc), characterIds,
+        image: imageAt(files, segment.FramePath),
         source: { videoId: str(segment.Vid), globalStartMs: number(segment.Start), globalEndMs: number(segment.End) },
         camera: { angle: str(camera.Angle), height: str(camera.Height), direction: str(camera.Direction),
           lens: str(camera.LensFocalLength), scale: str(camera.ShotSize), movement: str(camera.Movement) },
@@ -81,7 +93,9 @@ function volcResult(raw: Record<string, unknown>, receipt: Record<string, unknow
     const range = span(item.StartTime, item.EndTime) ?? (segments.length
       ? { startMs: Math.min(...segments.map(({ startMs }) => startMs)), endMs: Math.max(...segments.map(({ endMs }) => endMs)) } : undefined)
     if (!range) return []
-    const images = [...new Set([id, id.padStart(3, '0')].flatMap((tag) => imagesIn(files, 'scene_frames/' + tag)))]
+    const segmentImages = segments.map(({ image }) => image).filter((image): image is string => !!image)
+    const images = [...new Set(segmentImages.length ? segmentImages :
+      [id, id.padStart(3, '0')].flatMap((tag) => imagesIn(files, 'scene_frames/' + tag)))]
     return [{ id, ...range, title: str(item.Title), location: str(item.Location), description: str(item.Desc), plot: str(item.Plot), segments, images,
       source: { firstSegment: number(item.Start), lastSegment: number(item.End) } }]
   })
@@ -224,8 +238,9 @@ export function applyDramaAnalysis(value: StoryboardWorkflow, analysis: DramaAna
     const details = [camera?.height, camera?.direction, camera?.lens, camera?.scale, camera?.angle, camera?.movement,
       visual?.blur, visual?.color, visual?.style, visual?.lighting].filter(Boolean).join('；')
     const ambience = [...new Set(segments.map(({ segment }) => segment.audio).filter(Boolean))].join('\n')
+    const image = primary?.image ?? (scene.segments.some((segment) => segment.image) ? undefined : scene.images[0])
     shot.dramaEvidence = { sceneId: scene.id, sceneTitle: scene.title, plot: scene.plot, segmentIds: segments.filter((entry) => entry.scene === scene).map(({ segment }) => segment.id),
-      actions: notes, camera, visual, image: scene.images[0] }
+      actions: notes, camera, visual, image }
     const startsScene = !!previousScene && previousScene !== scene.id
     previousScene = scene.id
     if (!description) continue

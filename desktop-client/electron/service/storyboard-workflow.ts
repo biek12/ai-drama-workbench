@@ -137,7 +137,8 @@ async function cloud(value: StoredWorkflow, key: string, kind: BufferedCloudKind
 /** 报价及提交幂等键都在提交前写入 SQLite；网络超时后继续查询同一云端作业。 */
 async function cloudResult<T>(value: StoredWorkflow, key: string, kind: BufferedCloudKind | 'drama_analysis',
   duration: number, assets: Parameters<typeof createMaterialQuote>[3], input: Record<string, unknown>, checkpoint: () => void,
-  read: (job: string, signal?: AbortSignal) => Promise<{ state: string; output?: T; diagnostic?: string; settledAmount?: number; nextCheckAt?: number }>,
+  read: (job: string, signal?: AbortSignal) => Promise<{ state: string; output?: T; diagnostic?: string; settledAmount?: number; nextCheckAt?: number;
+    providerState?: string; cachedResult?: boolean }>,
   budget: CloudBudget | null = value) {
   if (value.license !== licensing.currentLicenseID()) throw new Error('当前激活账号已变化，请切回创建本任务的账号后继续')
   let work = value.cloud[key]
@@ -216,11 +217,9 @@ async function cloudResult<T>(value: StoredWorkflow, key: string, kind: Buffered
         throw new Error(result.diagnostic === 'drama_result_expired' ? '火山产物下载地址已过期，原作业已进入对账' : '云端状态暂无法确认，可手动重查原作业')
       }
       if (kind === 'drama_analysis') {
-        if (value.cloudState !== result.state && (result.state === 'queued' || result.state === 'running')) {
-          value.cloudState = result.state
-          checkpoint()
-        }
-        interval = result.state === 'queued' ? 15_000 : Math.min(interval * 1.4, 60_000)
+        const state = dramaCloudState(result)
+        if (state) showDramaCloudState(value, state, checkpoint)
+        interval = result.cachedResult ? 3000 : result.state === 'queued' ? 15_000 : Math.min(interval * 1.4, 60_000)
         if (result.nextCheckAt && result.nextCheckAt > Date.now()) interval = Math.max(interval, Math.min(60_000, result.nextCheckAt - Date.now()))
       }
       await delay(interval * (1 + Math.random() / 4), undefined, { signal })
@@ -236,6 +235,22 @@ async function cloudResult<T>(value: StoredWorkflow, key: string, kind: Buffered
   }
 }
 
+function dramaCloudState(result: { state: string; providerState?: string; cachedResult?: boolean }): StoryboardWorkflow['cloudState'] {
+  if (result.cachedResult && result.state === 'queued') return 'cached'
+  if (result.state === 'queued') return 'queued'
+  if (result.state !== 'running') return undefined
+  if (result.providerState === 'completed') return 'volc_archiving'
+  if (result.providerState === 'running' || result.providerState === 'processing') return 'volc_running'
+  if (result.providerState === 'queued' || result.providerState === 'pending') return 'volc_queued'
+  return 'running'
+}
+
+function showDramaCloudState(value: StoredWorkflow, state: NonNullable<StoryboardWorkflow['cloudState']>, checkpoint: () => void) {
+  if (value.cloudState === state) return
+  value.cloudState = state
+  checkpoint()
+}
+
 async function analyzeEpisode(file: string, root: string, value: StoredWorkflow, checkpoint: () => void) {
   const provider = value.analysisMode
   if (!provider || provider === 'frames') return true
@@ -248,9 +263,10 @@ async function analyzeEpisode(file: string, root: string, value: StoredWorkflow,
       const assets = value.cloud[key] ? [] : [await dramaVideoInput(file, value.sourceHash)]
       if (value.state === 'pausing') return
       return cloudResult(value, key, 'drama_analysis', value.duration!, assets, {
-        provider, script_format: value.scriptFormat, direct_result: provider === 'volc' ? true : undefined,
+        provider, script_format: value.scriptFormat,
       }, checkpoint, async (job, signal) => {
-        const result = await readMaterialJob(job, true, 1024 ** 3, value.license, destination, signal)
+        const result = await readMaterialJob(job, true, 1024 ** 3, value.license, destination, signal,
+          () => showDramaCloudState(value, 'downloading', checkpoint))
         return { ...result, output: result.savedFile }
       })
     })
@@ -769,6 +785,9 @@ function publicValue(value: StoredWorkflow, preview: (file: string) => string): 
   const analysis = value.dramaAnalysis && structuredClone(value.dramaAnalysis)
   if (analysis) {
     for (const item of [...analysis.scenes, ...analysis.people]) item.images = item.images.slice(0, 4).map((file) => media(file)!)
+    for (const scene of analysis.scenes) {
+      for (const segment of scene.segments) segment.image = media(segment.image)
+    }
     for (const video of analysis.videos) {
       video.speech = media(video.speech)
       video.background = media(video.background)

@@ -133,7 +133,10 @@ type AIJob struct {
 	Usage                  *AIUsage         `gorm:"serializer:json" json:"usage,omitempty"`
 	InputDurationMS        int64            `json:"-"`
 	InputProbeBytes        int64            `gorm:"not null;default:0" json:"input_probe_bytes,omitempty"`
-	ProviderResult         []byte           `json:"-"` // Encrypted, short-lived direct download receipt.
+	ProviderResult         []byte           `json:"-"`                               // Encrypted, short-lived direct download receipt.
+	DramaCacheKey          string           `gorm:"size:64;index" json:"-"`          // Verified video and analysis settings for new archive jobs.
+	DramaCacheReadyAt      *time.Time       `gorm:"index" json:"-"`                  // Cache replay is released by the queue after this time.
+	DramaRefresh           bool             `gorm:"not null;default:false" json:"-"` // A short-window, paid re-analysis.
 	Revision               int              `json:"revision"`
 	CreatedAt              time.Time        `gorm:"index" json:"created_at"`
 	UpdatedAt              time.Time        `gorm:"index" json:"updated_at"`
@@ -145,6 +148,7 @@ type AIAttempt struct {
 	Number             int       `gorm:"uniqueIndex:ai_attempt_number" json:"number"`
 	State              string    `gorm:"size:24" json:"state"`
 	ProviderJobID      string    `gorm:"size:180" json:"provider_job_id,omitempty"`
+	ProviderState      *string   `gorm:"size:24" json:"provider_state,omitempty"` // Allowlisted upstream status, independent of job state.
 	SubmitStarted      bool      `gorm:"not null;default:false" json:"-"`
 	LastError          string    `gorm:"size:80" json:"last_error,omitempty"`
 	ProviderDiagnostic string    `gorm:"size:80" json:"provider_diagnostic,omitempty"`
@@ -189,6 +193,8 @@ type AIQuote struct {
 	AssetIDs         []string         `gorm:"serializer:json" json:"-"`
 	InputDigest      string           `gorm:"size:64" json:"-"`
 	JobID            *string          `gorm:"type:uuid" json:"-"`
+	DramaReuse       bool             `gorm:"not null;default:false" json:"-"` // Zero-cost snapshot; it never authorizes an upstream request.
+	DramaJoinJobID   *string          `gorm:"type:uuid" json:"-"`              // Job still active when this quote was issued.
 	ExpiresAt        time.Time        `gorm:"index" json:"expires_at"`
 }
 

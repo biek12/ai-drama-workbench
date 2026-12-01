@@ -6,6 +6,10 @@ export interface MaterialStatus {
   settled_amount?: number
   last_error?: string
   next_check_at?: string
+  /** Last confirmed upstream status, absent while waiting for dispatch. */
+  provider_state?: string
+  /** A verified archive will be replayed without submitting to the provider. */
+  cached_result?: boolean
 }
 
 interface PendingStatus {

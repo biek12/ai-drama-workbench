@@ -307,12 +307,15 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
   const volc = {
     Plot: '寻找排练室钥匙', Videos: [{ Vid: 'vid-1', Index: 0, Width: 360, Height: 640, DurationInMillis: 8000, Size: 10,
       StoreUri: 'provider-store', Plot: '单集剧情', SpeechAudioFile: 'speech.mp3', BackgroundAudioFile: 'bg.mp3' }],
-    People: [{ Id: 'p1', Name: '来客', Names: ['小客'], Looks: '短发', Desc: '来排练的人', Gender: '女', Age: '青年',
+    People: [{ Id: 'p1', Name: '来客', Names: ['小客', { Type: '昵称', Language: '中文', Name: '小朋友' }], Looks: '短发', Desc: '来排练的人', Gender: '女', Age: '青年',
       RealName: '演员甲', Position: '靠左', Expression: '惊讶', MicroExpression: '皱眉', Action: '伸手' }],
     Scenes: [{ Id: 0, Start: 0, End: 1, Title: '门口', StartTime: 0, EndTime: 4000, Desc: '走廊', Plot: '寻找钥匙',
       Segments: [[0, 2000], [2000, 4000]].map(([Start, End], Id) => ({ Id, Vid: 'vid-1', Start, End, StartInVideo: Start,
-        EndInVideo: End, Plot: Id ? '来客握住钥匙' : '来客靠近门口', AudioDesc: '脚步声', Camera: camera, Visual: visual })) },
-    { Id: 1, Title: '排练室', StartTime: 4000, EndTime: 8000, Segments: [{ Id: 0, Start: 4000, End: 8000, Plot: '演员走进排练室' }] }],
+        EndInVideo: End, Plot: Id ? '她握住钥匙' : '来客靠近门口', AudioDesc: '脚步声', Camera: camera, Visual: visual,
+        FramePath: Id ? 'scene_frames/000/0002.jpg' : 'scene_frames/000/0001.jpg',
+        ...(Id ? { People: [{ Id: 'p1', Name: '来客' }, { Id: 'unknown', Name: '路人' }] } : {}) })) },
+    { Id: 1, Title: '排练室', StartTime: 4000, EndTime: 8000, Segments: [{ Id: 2, Start: 4000, End: 8000,
+      Plot: '来客的脚步声从门外远去', People: null, FramePath: 'scene_frames/000/0003.jpg' }] }],
     Dialogues: [{ Id: 4, Start: '00:00:01.800', End: '00:00:02.800', StartInVideoMillis: 1800, EndInVideoMillis: 2800,
       StartInMillis: 1800, EndInMillis: 2800, SegStart: 0, SegEnd: 1, VideoIndex: 0, Vid: 'vid-1',
       Content: '钥匙找到了', People: '来客', PeopleId: 'p1', Emotion: '惊喜', EmotionId: 'happy', Second: '', VoiceDesc: '轻声',
@@ -340,6 +343,7 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
     const entries = ['result.json', '_workbench_receipt.json']
     if (provider === 'volc') {
       for (const [name, contents] of Object.entries({ 'faces/来客/12.jpg': 'portrait', 'scene_frames/000/0001.jpg': 'scene',
+        'scene_frames/000/0002.jpg': 'second shot', 'scene_frames/000/0003.jpg': 'second scene',
         'script.md': '# 火山 Markdown', 'speech.mp3': 'speech', 'bg.mp3': 'background' })) {
         await mkdir(path.dirname(path.join(content, name)), { recursive: true })
         await writeFile(path.join(content, name), contents)
@@ -363,6 +367,10 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
       assert.equal(cloud.reverseScript.cues[0].evidence.voice, '轻声')
       assert.equal(cloud.dramaAnalysis.scenes[0].segments[0].camera.lens, '标准')
       assert.equal(cloud.dramaAnalysis.people[0].microExpression, '皱眉')
+      assert.deepEqual(cloud.dramaAnalysis.people[0].aliases, ['小客', '小朋友'])
+      assert.deepEqual(cloud.dramaAnalysis.scenes.flatMap(({ segments }) => segments.map(({ characterIds }) => characterIds)), [['p1'], ['p1'], []])
+      assert.equal(await readFile(cloud.shots[1].dramaEvidence.image, 'utf8'), 'second shot')
+      assert.equal(await readFile(cloud.dramaAnalysis.scenes[1].images[0], 'utf8'), 'second scene')
       assert.equal(cloud.dramaAnalysis.warnings[0].field, 'location')
       assert.equal(await readFile(cloud.characters[0].reference, 'utf8'), 'portrait')
       assert.equal(await readFile(cloud.dramaAnalysis.videos[0].speech, 'utf8'), 'speech')

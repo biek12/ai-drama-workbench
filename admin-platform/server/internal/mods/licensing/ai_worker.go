@@ -50,6 +50,7 @@ func (s *Service) adapterSettings(provider AIProvider) (*url.URL, string, bool) 
 
 type providerReply struct {
 	directDrama     *dramaDownloadReceipt
+	providerState   *string  // Allowlisted status from a confirmed drama task lookup.
 	State           string   `json:"state"`
 	ProviderJobID   string   `json:"provider_job_id"`
 	ArtifactRef     string   `json:"artifact_ref"`
@@ -697,6 +698,9 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 		receiptChanged := validReceipt && reply.ProviderJobID != "" && reply.ProviderJobID != attempt.ProviderJobID
 		if validReceipt && reply.ProviderJobID != "" {
 			attempt.ProviderJobID = reply.ProviderJobID
+			if reply.providerState != nil {
+				attempt.ProviderState = reply.providerState
+			}
 		}
 		previousState := job.State
 		state := previousState
@@ -737,6 +741,9 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 					job.StorageVersion, job.ResultAttemptID = storageVersion, attempt.ID
 				} else {
 					if err := s.files.finishResult(tx, *job.ResultFileID, attempt.ID, reply.ArtifactRef, storageVersion, reply.SHA256, reply.SizeBytes); err != nil {
+						return err
+					}
+					if err := s.rememberDramaResult(tx, job, now); err != nil {
 						return err
 					}
 				}

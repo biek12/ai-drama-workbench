@@ -1,0 +1,14 @@
+[
+  {
+    "archive": "../output/MediaKit-EP01-20261201/volc-result.tar.gz",
+    "receipt": "../output/MediaKit-EP01-20261201/task-status.json",
+    "source_sha256": "c07efa2e867ad60f76b9d0e340c7deb8933ed5ab9b8a96a585ec7e2d13a1165a",
+    "source_bytes": 10335597
+  },
+  {
+    "archive": "../output/MediaKit-Guixu-EP01-20261201/volc-result.tar.gz",
+    "receipt": "../output/MediaKit-Guixu-EP01-20261201/task-status.json",
+    "source_sha256": "e580e9f135f1dd8a4bb219ef97f4be0909e0e2b9dfe924ded97468ad95c79890",
+    "source_bytes": 122403269
+  }
+]

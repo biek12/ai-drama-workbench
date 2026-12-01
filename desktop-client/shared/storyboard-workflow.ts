@@ -207,7 +207,7 @@ export interface StoryboardWorkflow extends OutputEpisodeSelection {
   reverseScript?: ReverseScript
   dramaAnalysis?: DramaAnalysis
   /** Last observed state of a submitted episode analysis. */
-  cloudState?: 'queued' | 'running'
+  cloudState?: 'queued' | 'running' | 'cached' | 'volc_queued' | 'volc_running' | 'volc_archiving' | 'downloading'
   analysisMode?: DramaAnalysisMode
   physicalCuts?: PhysicalCuts
   whiteModelMode?: WhiteModelMode

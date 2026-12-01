@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -38,6 +39,7 @@ type Service struct {
 	arkHTTP       *http.Client
 	visualHTTP    *http.Client
 	billingHTTP   *http.Client
+	dramaSamples  bool // Set during startup after importing explicitly configured test packages.
 	officialRates atomic.Pointer[officialTariffs]
 }
 
@@ -65,6 +67,7 @@ func (s *Service) Init(ctx context.Context, migrate bool) error {
 			&AIBalanceGrant{}, &AIBalanceAllocation{}, &LicenseBatchGrant{}, &LicenseBatchGrantRecipient{},
 			&OperationReceipt{}, &ProductionTask{}, &ProductionEpisode{}, &ExecutionLease{}, &ProductionEvent{},
 			&AIProvider{}, &AICapabilityPolicy{}, &AIJob{}, &AIAttempt{}, &AIPriceVersion{}, &AIQuote{}, &ReconciliationCase{}, &CloudAsset{}, &AssetStorageProfile{}, &AssetStorageDefault{},
+			&DramaResultCache{},
 			&RedemptionBatch{}, &RedemptionCode{}, &SystemNotice{}, &ClientRelease{}, &SupportIssue{}, &SupportMessage{},
 		); err != nil {
 			return err
@@ -75,6 +78,11 @@ func (s *Service) Init(ctx context.Context, migrate bool) error {
 	}
 	if err := s.files.initialize(s.db.WithContext(ctx)); err != nil {
 		return err
+	}
+	if manifest := strings.TrimSpace(os.Getenv("GINADMIN_DRAMA_CACHE_SEEDS")); manifest != "" {
+		if err := s.loadDramaCacheSeeds(ctx, manifest); err != nil {
+			return err
+		}
 	}
 	if err := s.clearExpired(ctx); err != nil {
 		return err
@@ -95,6 +103,9 @@ func (s *Service) Init(ctx context.Context, migrate bool) error {
 				}
 				if err := s.expireAIBalances(ctx); err != nil {
 					zap.L().Warn("Failed to expire AI balance grants")
+				}
+				if err := s.expireDramaCache(ctx); err != nil {
+					zap.L().Warn("Failed to expire drama result cache entries")
 				}
 			}
 		}

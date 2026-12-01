@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -237,13 +238,26 @@ func (s *Service) quoteCapability(tx *gorm.DB, p principal, taskID string, input
 	if err := validateCapabilityRequest(input.Capability, input.Input, assets); err != nil {
 		return quote, err
 	}
+	now := time.Now().UTC()
+	choice, err := s.chooseDramaResult(tx, p.card.ID, dramaCacheKey(input.Capability, input.Input, assets), now)
+	if err != nil {
+		return quote, err
+	}
+	if choice.active.ID != "" || choice.file.ID != "" {
+		quote = AIQuote{ID: newID(), TaskID: task.ID, EpisodeID: ep.ID, LicenseID: p.card.ID, Capability: dramaAnalysis,
+			Unit: aiMoneyUnit, PriceVersion: "drama_analysis/cache", PriceID: uuid.Nil.String(), Input: input.Input, AssetIDs: input.AssetIDs,
+			InputDigest: aiRequestDigest(input.Input, input.AssetIDs), ExpiresAt: now.Add(10 * time.Minute), DramaReuse: true}
+		if choice.active.ID != "" {
+			quote.DramaJoinJobID = &choice.active.ID
+		}
+		return quote, tx.Create(&quote).Error
+	}
 	if input.Capability == dramaAnalysis {
 		link, err := s.files.signedRead(tx, tx.Statement.Context, assets[0], time.Minute)
 		if err != nil || assets[0].StorageBackend != "" || !validDramaSourceURL(link) {
 			return quote, errDramaObjectStorage
 		}
 	}
-	now := time.Now().UTC()
 	price, err := effectiveAIPrice(tx, input.Capability, now)
 	if err != nil {
 		return quote, err
@@ -495,7 +509,7 @@ func (s *Service) submitCapability(tx *gorm.DB, p principal, taskID string, inpu
 		payload = standardAIInput(quote.Capability, payload)
 	}
 	now := time.Now().UTC()
-	if quote.Unit != aiMoneyUnit || quote.Billing == nil || quote.JobID != nil || !now.Before(quote.ExpiresAt) || !validateAIInput(payload) || quote.InputDigest != aiRequestDigest(payload, assetIDs) ||
+	if quote.Unit != aiMoneyUnit || quote.Billing == nil && !quote.DramaReuse || quote.JobID != nil || !now.Before(quote.ExpiresAt) || !validateAIInput(payload) || quote.InputDigest != aiRequestDigest(payload, assetIDs) ||
 		(input.AcceptedAmount != nil && *input.AcceptedAmount != quote.Amount) {
 		return job, &fault{409, "QUOTE_CHANGED", "报价已使用、已失效或与本次确认不符"}
 	}
@@ -520,6 +534,42 @@ func (s *Service) submitCapability(tx *gorm.DB, p principal, taskID string, inpu
 	}
 	if existing != 0 {
 		return job, &fault{409, "AI_ALREADY_EXISTS", "该分集已有同用途作业，请先查看原结果"}
+	}
+	cacheKey := dramaCacheKey(quote.Capability, payload, assets)
+	var choice dramaCacheChoice
+	if cacheKey != "" && quote.DramaJoinJobID != nil {
+		if err := tx.Where("id = ? AND license_id = ? AND drama_cache_key = ?", *quote.DramaJoinJobID, p.card.ID, cacheKey).
+			Limit(1).Find(&choice.active).Error; err != nil {
+			return job, err
+		}
+	}
+	if choice.active.ID == "" {
+		choice, err = s.chooseDramaResult(tx, p.card.ID, cacheKey, now)
+		if err != nil {
+			return job, err
+		}
+	}
+	if choice.active.ID != "" {
+		if err := tx.Model(&quote).Update("job_id", choice.active.ID).Error; err != nil {
+			return job, err
+		}
+		return choice.active, saveRevision(tx, &task, task.Revision, map[string]any{"state": "canceled"})
+	}
+	if choice.file.ID != "" {
+		job = AIJob{ID: newID(), TaskID: task.ID, EpisodeID: ep.ID, LicenseID: p.card.ID, Capability: dramaAnalysis,
+			ProviderID: uuid.Nil.String(), State: "queued", Unit: aiMoneyUnit, PriceID: quote.PriceID, PriceVersion: "drama_analysis/cache",
+			Input: payload, AssetIDs: assetIDs, Revision: 1, DramaCacheKey: cacheKey}
+		job, err = s.queueCachedDrama(tx, job, choice.file, now)
+		if err != nil {
+			return job, err
+		}
+		if err := tx.Model(&quote).Update("job_id", job.ID).Error; err != nil {
+			return job, err
+		}
+		return job, refreshTask(tx, task)
+	}
+	if quote.DramaReuse {
+		return job, &fault{409, "QUOTE_CHANGED", "剧情解析缓存已变化，请重新获取报价"}
 	}
 	provider, model, rate, err := s.selectProvider(tx, quote.Capability, aiRoutingRequest{
 		budget: quote.Billing, assets: assets, input: payload, dispatch: true,
@@ -547,7 +597,8 @@ func (s *Service) submitCapability(tx *gorm.DB, p principal, taskID string, inpu
 		Capability: quote.Capability, Model: model.Model, ModelVersion: model.Version, Adapter: provider.Adapter,
 		ExecutionAdapter: resolvedExecutionAdapter(provider.Adapter, model), State: "queued", Unit: quote.Unit,
 		Amount: quote.Amount, PriceID: quote.PriceID, PriceVersion: quote.PriceVersion, Input: payload, AssetIDs: assetIDs, Revision: 1, ResultFileID: &file.ID,
-		Billing: quote.Billing, CostRate: &rate, EstimatedCostMicros: &cost, EstimatedRevenueMicros: &revenue}
+		Billing: quote.Billing, CostRate: &rate, EstimatedCostMicros: &cost, EstimatedRevenueMicros: &revenue,
+		DramaCacheKey: cacheKey, DramaRefresh: choice.refresh}
 	if err := moveJobQuota(tx, &job, "reserve"); err != nil {
 		return job, err
 	}
@@ -618,6 +669,7 @@ func moveJobQuota(tx *gorm.DB, job *AIJob, kind string) error {
 
 type jobDetails struct {
 	AIJob
+	CachedResult     bool         `json:"cached_result,omitempty"`
 	Attempts         []AIAttempt  `json:"attempts"`
 	ReconciliationID *string      `json:"case_id,omitempty"`
 	Files            []CloudAsset `json:"files,omitempty"`
@@ -625,7 +677,7 @@ type jobDetails struct {
 }
 
 func (s *Service) jobDetail(tx *gorm.DB, job AIJob) (jobDetails, error) {
-	result := jobDetails{AIJob: job}
+	result := jobDetails{AIJob: job, CachedResult: job.DramaCacheReadyAt != nil}
 	if job.ResultFileID != nil && job.State == "succeeded" {
 		file, err := s.files.get(tx, *job.ResultFileID)
 		if err != nil {
@@ -706,12 +758,15 @@ func (s *Service) desktopAIJobStatuses(c *gin.Context) {
 		SettledAmount *int64     `json:"settled_amount,omitempty"`
 		LastError     *string    `json:"last_error,omitempty"`
 		NextCheck     *time.Time `json:"next_check_at,omitempty"`
+		ProviderState *string    `json:"provider_state,omitempty"`
+		CachedResult  bool       `json:"cached_result,omitempty"`
 	}
 	items := []jobStatus{}
 	err := s.withPrincipal(c, func(tx *gorm.DB, p principal) error {
 		jobTable := tx.NamingStrategy.TableName("AIJob")
 		attemptTable := tx.NamingStrategy.TableName("AIAttempt")
-		return tx.Table(jobTable+" AS j").Select("j.id AS job_id, j.state, j.unit, j.settled_amount, a.last_error, a.next_check").
+		return tx.Table(jobTable+" AS j").Select(`j.id AS job_id, j.state, j.unit, j.settled_amount, a.last_error, a.next_check,
+			a.provider_state, (j.drama_cache_ready_at IS NOT NULL) AS cached_result`).
 			Joins("LEFT JOIN "+attemptTable+" AS a ON a.job_id = j.id AND a.number = (SELECT MAX(n.number) FROM "+attemptTable+" AS n WHERE n.job_id = j.id)").
 			Where("j.license_id = ? AND j.id IN ?", p.card.ID, input.IDs).Scan(&items).Error
 	})

@@ -52,6 +52,7 @@ export interface DramaAnalysisSegment {
   description?: string
   audio?: string
   prompt?: string
+  image?: string
   characterIds: string[]
   /** Provider source identity and bounds on the concatenated timeline. */
   source?: { videoId?: string; globalStartMs?: number; globalEndMs?: number }

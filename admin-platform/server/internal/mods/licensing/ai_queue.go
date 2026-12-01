@@ -114,6 +114,9 @@ func (s *Service) runAIQueue(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+			if err := s.finishCachedDrama(ctx); err != nil && ctx.Err() == nil {
+				zap.L().Warn("AI queue could not release cached drama results")
+			}
 			attempts, err := dueAIAttempts(s.db.WithContext(ctx), time.Now().UTC())
 			if err != nil {
 				zap.L().Warn("AI queue query failed")

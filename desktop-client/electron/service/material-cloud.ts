@@ -56,7 +56,7 @@ async function upload(send: typeof request, taskId: string, asset: MaterialAsset
     task_id: taskId, purpose: asset.purpose, content_type: asset.mime, sha256, size_bytes: size, consented: true,
   }, randomUUID())
   const assetId = uuid(created.asset_id)
-  const grant = await send<{ url: string; method: string; size_bytes: number; headers: Record<string, string | string[]> }>(
+  const grant = await send<{ url: string; method: string; size_bytes: number; headers: Record<string, string | string[]>; delivery?: 'verified_drama_sample' }>(
     `uploads/${assetId}/transfer-grants`, {}, randomUUID(),
   )
   if (grant.method !== 'PUT') throw new Error('云端素材上传方式无效')
@@ -67,7 +67,8 @@ async function upload(send: typeof request, taskId: string, asset: MaterialAsset
   const body = 'file' in asset ? await openAsBlob(asset.file, { type: asset.mime }) : Uint8Array.from(asset.bytes)
   if ('file' in asset && (body as Blob).size !== size || grant.size_bytes !== size) throw new Error('素材大小与上传凭证不一致')
   const target = grantUrl(grant.url)
-  if ('file' in asset && (target.protocol !== 'https:' || target.pathname === '/api/v1/file-transfer')) {
+  const localSample = grant.delivery === 'verified_drama_sample' && target.pathname === '/api/v1/file-transfer'
+  if ('file' in asset && !localSample && (target.protocol !== 'https:' || target.pathname === '/api/v1/file-transfer')) {
     throw new Error('剧情解析原片需要直传私有对象存储')
   }
   const response = await fetch(target, {
@@ -144,11 +145,12 @@ async function withMaterialTransfer<T>(work: () => Promise<T>, signal?: AbortSig
 }
 
 interface MaterialJobResult {
-  state: string; artifact?: Buffer; savedFile?: string; diagnostic?: string; settledAmount?: number; nextCheckAt?: number;
+  state: string; artifact?: Buffer; savedFile?: string; diagnostic?: string; settledAmount?: number; nextCheckAt?: number
+  providerState?: string; cachedResult?: boolean
 }
 
 export async function readMaterialJob(jobId: string, download = true, maxBytes = 20 * 1024 * 1024, license?: string, destination?: string,
-  signal?: AbortSignal): Promise<MaterialJobResult> {
+  signal?: AbortSignal, onDownload?: () => void): Promise<MaterialJobResult> {
   const send = requestFor(license)
   const id = uuid(jobId)
   const job = destination && license
@@ -157,13 +159,15 @@ export async function readMaterialJob(jobId: string, download = true, maxBytes =
   const settledAmount = job.unit === 'cny_micros' && job.settled_amount != null && Number.isSafeInteger(job.settled_amount) && job.settled_amount >= 0
     ? job.settled_amount : undefined
   const nextCheckAt = Date.parse(job.next_check_at ?? '')
-  if (!download || job.state !== 'succeeded') return { state: job.state, diagnostic: job.last_error, settledAmount, nextCheckAt }
+  if (!download || job.state !== 'succeeded') return { state: job.state, diagnostic: job.last_error, settledAmount, nextCheckAt,
+    providerState: job.provider_state, cachedResult: job.cached_result }
+  onDownload?.()
   const transfer = () => downloadMaterialResult(send, jobId, maxBytes, settledAmount, destination, signal)
   return destination ? withMaterialTransfer(transfer, signal) : transfer()
 }
 
 async function readSingleMaterialStatus(send: typeof request, id: string): Promise<MaterialStatus> {
-  const { attempts, ...job } = await send<MaterialStatus & { attempts?: Pick<MaterialStatus, 'last_error' | 'next_check_at'>[] }>(`ai-jobs/${id}`)
+  const { attempts, ...job } = await send<MaterialStatus & { attempts?: Pick<MaterialStatus, 'last_error' | 'next_check_at' | 'provider_state'>[] }>(`ai-jobs/${id}`)
   return { ...job, ...attempts?.[0] }
 }
 

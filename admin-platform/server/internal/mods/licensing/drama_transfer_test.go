@@ -2,6 +2,7 @@ package licensing
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -61,7 +62,7 @@ func TestDramaSignedTransferAndSettlement(t *testing.T) {
 	videoHash := hash(string(video))
 	schema := []any{&LicenseBatch{}, &LicenseCard{}, &LicenseDevice{}, &LicenseSession{}, &LicenseEvent{}, &OperationReceipt{}, &ProductionTask{}, &ProductionEpisode{},
 		&AIProvider{}, &AICapabilityPolicy{}, &AIPriceVersion{}, &AIQuote{}, &AIJob{}, &AIAttempt{}, &ReconciliationCase{}, &CloudAsset{},
-		&AssetStorageProfile{}, &AssetStorageDefault{}, &LicenseWallet{}, &LicenseLedgerEntry{}, &AIBalanceGrant{}, &AIBalanceAllocation{}}
+		&AssetStorageProfile{}, &AssetStorageDefault{}, &LicenseWallet{}, &LicenseLedgerEntry{}, &AIBalanceGrant{}, &AIBalanceAllocation{}, &DramaResultCache{}}
 	db, err := gormx.New(gormx.Config{DBType: "sqlite3", DSN: filepath.Join(t.TempDir(), "transfers.db"), MaxOpenConns: 1, MaxIdleConns: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -233,6 +234,9 @@ func TestDramaSignedTransferAndSettlement(t *testing.T) {
 	if source.State != "ready" {
 		t.Fatal("direct PUT was not confirmed")
 	}
+	if err := db.Take(&source, "id = ?", source.ID).Error; err != nil {
+		t.Fatal(err)
+	}
 	// A storage setting change must not redirect an in-flight job's archive to the API host.
 	service.files.localDefault = true
 	taskPath := desktop + "/tasks/" + task.ID
@@ -312,7 +316,8 @@ func TestDramaSignedTransferAndSettlement(t *testing.T) {
 	tick(2, false)
 	tick(3, true)
 	var heartbeat AIAttempt
-	if err := db.Take(&heartbeat, "id = ?", attempt.ID).Error; err != nil || heartbeat.State != "running" || !heartbeat.Deadline.After(time.Now()) {
+	if err := db.Take(&heartbeat, "id = ?", attempt.ID).Error; err != nil || heartbeat.State != "running" || !heartbeat.Deadline.After(time.Now()) ||
+		heartbeat.ProviderState == nil || *heartbeat.ProviderState != "running" {
 		t.Fatal("a confirmed running job was timed out", err)
 	}
 	statusUnavailable = true
@@ -328,39 +333,134 @@ func TestDramaSignedTransferAndSettlement(t *testing.T) {
 	var settled jobDetails
 	call("GET", desktop+"/ai-jobs/"+job.ID, nil, 200, &settled)
 	if settled.State != "succeeded" || settled.SettledAmount == nil || *settled.SettledAmount != 120000 ||
-		submissions != 1 || polls != 3 || archiveDownloads != 0 || ranges.Load() < 2 || settled.InputProbeBytes != transferred.Load() || transferred.Load() >= int64(len(video)) {
+		submissions != 1 || polls != 3 || archiveDownloads != 1 || ranges.Load() < 2 || settled.InputProbeBytes != transferred.Load() || transferred.Load() >= int64(len(video)) {
 		t.Fatalf("incomplete lifecycle %s: submissions=%d polls=%d range=%d transferred=%d", settled.State, submissions, polls, ranges.Load(), transferred.Load())
 	}
 	t.Logf("source bytes=%d, verification bytes=%d, provider submissions=%d, polls=%d", len(video), transferred.Load(), submissions, polls)
 	var statuses []struct {
-		ID        string    `json:"job_id"`
-		State     string    `json:"state"`
-		NextCheck time.Time `json:"next_check_at"`
+		ID            string    `json:"job_id"`
+		State         string    `json:"state"`
+		NextCheck     time.Time `json:"next_check_at"`
+		ProviderState string    `json:"provider_state"`
+		CachedResult  bool      `json:"cached_result"`
 	}
 	call("POST", desktop+"/ai-job-statuses", gin.H{"job_ids": []string{job.ID, newID()}}, 200, &statuses)
-	if len(statuses) != 1 || statuses[0].ID != job.ID || statuses[0].State != "succeeded" || statuses[0].NextCheck.IsZero() {
+	if len(statuses) != 1 || statuses[0].ID != job.ID || statuses[0].State != "succeeded" || statuses[0].NextCheck.IsZero() ||
+		statuses[0].ProviderState != "completed" || statuses[0].CachedResult {
 		t.Fatalf("batch status has unexpected rows: %+v", statuses)
 	}
 	var get struct {
-		URL     string          `json:"url"`
-		Receipt json.RawMessage `json:"receipt"`
+		URL    string `json:"url"`
+		SHA256 string `json:"sha256"`
 	}
 	call("POST", desktop+"/artifacts/"+job.ID+"/download-grants", gin.H{}, 200, &get)
-	result, err := service.externalHTTP.Get(get.URL)
-	if err != nil || result.StatusCode != http.StatusOK || len(get.Receipt) == 0 {
+	result, err := storageHTTP.Get(get.URL)
+	if err != nil || result.StatusCode != http.StatusOK || !validSHA(get.SHA256) {
 		t.Fatalf("no usable signed archive download: %v", err)
 	}
 	resultBytes, err := io.ReadAll(result.Body)
 	result.Body.Close()
-	if err != nil || !bytes.Equal(packageBytes, resultBytes) {
+	if err != nil || hash(string(resultBytes)) != get.SHA256 {
 		t.Fatalf("archive integrity mismatch: %v", err)
 	}
+	if reader, err := gzip.NewReader(bytes.NewReader(resultBytes)); err != nil {
+		t.Fatal("the provider result was not archived as a gzip package", err)
+	} else {
+		reader.Close()
+	}
 	call("GET", "/admin/ai/jobs/"+job.ID, nil, 200, &settled)
-	if settled.InputFileBytes != int64(len(video)) || len(settled.Files) != 1 {
+	if settled.InputFileBytes != int64(len(video)) || len(settled.Files) != 2 {
 		t.Fatalf("job's verified files not visible: %+v", settled.Files)
 	}
 	var settleCount int64
 	if err := db.Model(&LicenseLedgerEntry{}).Where("source_id = ? AND kind = ?", job.ID, "settle").Count(&settleCount).Error; err != nil || settleCount != 1 {
 		t.Fatal(fmt.Errorf("expected one settlement, got %d: %v", settleCount, err))
+	}
+	var entry DramaResultCache
+	if err := db.Take(&entry).Error; err != nil || entry.Scope != dramaSharedResults || !entry.ExpiresAt.Equal(entry.CompletedAt.AddDate(0, 6, 0)) {
+		t.Fatalf("completed result was not indexed for six months: %+v %v", entry, err)
+	}
+
+	// A second licensed account owns its own verified input and receives its own grant.
+	originalToken := token
+	otherCard := LicenseCard{ID: newID(), BatchID: licenseBatch.ID, KeyDigest: hash("second-license"), ActivatedAt: &now, ValidUntil: &expiry}
+	otherDevice := LicenseDevice{ID: newID(), LicenseID: otherCard.ID, KeyID: newID()}
+	otherToken := randomToken()
+	otherLogin := LicenseSession{ID: newID(), DeviceID: otherDevice.ID, AccessDigest: hash(otherToken), RefreshDigest: hash(randomToken()), AccessUntil: expiry, RefreshUntil: expiry}
+	for _, row := range []any{&otherCard, &otherDevice, &otherLogin} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	createNext := func(licenseID, deviceID, accessToken string, amount int64) AIJob {
+		t.Helper()
+		token = accessToken
+		next := ProductionTask{ID: newID(), LicenseID: licenseID, BatchID: licenseBatch.ID, DeviceID: deviceID, Kind: "materials", State: "waiting", EpisodeCount: 1, Revision: 1}
+		nextEpisode := ProductionEpisode{ID: newID(), TaskID: next.ID, Number: 1, Fingerprint: videoHash, DurationMS: 2000, State: "waiting"}
+		verified := source
+		verified.ID, verified.TaskID, verified.LicenseID, verified.ObjectKey = newID(), &next.ID, &licenseID, source.storageKey()
+		for _, row := range []any{&next, &nextEpisode, &verified} {
+			if err := db.Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		path := desktop + "/tasks/" + next.ID
+		var price AIQuote
+		call("POST", path+"/ai-quotes", gin.H{"episode_id": nextEpisode.ID, "capability": dramaAnalysis, "asset_ids": []string{verified.ID},
+			"input": gin.H{"provider": "volc"}}, 200, &price)
+		if price.Amount != amount {
+			t.Fatalf("quote amount: got %d, want %d", price.Amount, amount)
+		}
+		var result AIJob
+		call("POST", path+"/ai-jobs", gin.H{"quote_id": price.ID, "confirmed": true}, 200, &result)
+		return result
+	}
+	callBefore := get.SHA256
+	service.files.localDefault = false
+	replay := createNext(otherCard.ID, otherDevice.ID, otherToken, 0)
+	call("POST", desktop+"/artifacts/"+job.ID+"/download-grants", gin.H{}, 404, nil)
+	call("POST", desktop+"/artifacts/"+replay.ID+"/download-grants", gin.H{}, 404, nil)
+	call("POST", desktop+"/ai-job-statuses", gin.H{"job_ids": []string{replay.ID}}, 200, &statuses)
+	if len(statuses) != 1 || statuses[0].State != "queued" || !statuses[0].CachedResult || statuses[0].NextCheck.Before(time.Now()) {
+		t.Fatalf("cache replay was not delayed: %+v", statuses)
+	}
+	duplicate := createNext(otherCard.ID, otherDevice.ID, otherToken, 0)
+	if duplicate.ID != replay.ID {
+		t.Fatal("a duplicate submission did not reuse the pending job")
+	}
+	if err := db.Model(&AIJob{}).Where("id = ?", replay.ID).Update("drama_cache_ready_at", time.Now().UTC().Add(-time.Second)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := service.finishCachedDrama(ctx); err != nil {
+		t.Fatal(err)
+	}
+	call("POST", desktop+"/artifacts/"+replay.ID+"/download-grants", gin.H{}, 200, &get)
+	if get.SHA256 != callBefore || submissions != 1 || archiveDownloads != 1 {
+		t.Fatal("cache replay did not use the already archived result")
+	}
+	refresh := createNext(card.ID, device.ID, originalToken, quote.Amount)
+	if refresh.ID == job.ID || refresh.State != "queued" {
+		t.Fatalf("same-card retry did not queue a new paid job: %+v", refresh)
+	}
+	linked := createNext(card.ID, device.ID, originalToken, 0)
+	if linked.ID != refresh.ID {
+		t.Fatal("repeated submissions while refreshing did not join the same job")
+	}
+	job, attempt = refresh, AIAttempt{}
+	if err := db.Where("job_id = ?", refresh.ID).Take(&attempt).Error; err != nil {
+		t.Fatal(err)
+	}
+	tick(6, false)
+	tick(7, false)
+	tick(8, false)
+	call("GET", desktop+"/ai-jobs/"+refresh.ID, nil, 200, &settled)
+	if settled.State != "succeeded" || submissions != 2 || archiveDownloads != 2 {
+		t.Fatal("the same-account refresh did not complete with a single new provider submission")
+	}
+	if err := db.Take(&entry).Error; err != nil || settled.ResultFileID == nil || entry.FileID != *settled.ResultFileID {
+		t.Fatal("the refresh result did not replace the cached package", err)
+	}
+	if again := createNext(card.ID, device.ID, originalToken, 0); again.ID == refresh.ID || again.State != "queued" {
+		t.Fatal("a further repeat in the same refresh window did not replay the new result")
 	}
 }

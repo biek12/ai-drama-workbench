@@ -206,7 +206,13 @@ func (s *Service) createUpload(c *gin.Context) {
 		file := CloudAsset{LicenseID: &p.card.ID, TaskID: &task.ID, Purpose: input.Purpose, ContentType: input.ContentType,
 			SizeBytes: input.SizeBytes, SHA256: input.SHA256}
 		if directVideo && s.files.localDefault {
-			return file, errDramaObjectStorage
+			allowed, err := s.canUploadDramaSample(tx, file)
+			if err != nil {
+				return file, err
+			}
+			if !allowed {
+				return file, errDramaObjectStorage
+			}
 		}
 		return s.files.register(tx, file)
 	})
@@ -234,6 +240,16 @@ func (s *Service) uploadGrant(c *gin.Context) {
 		grant, err = s.files.uploadGrant(tx, c.Request.Context(), item)
 		if err == nil && task.Kind == "materials" && item.Purpose == "source_video" {
 			link, _ := grant["url"].(string)
+			if item.StorageBackend == localAssetBackend {
+				allowed, err := s.canUploadDramaSample(tx, item)
+				if err != nil {
+					return err
+				}
+				if allowed {
+					grant["delivery"] = "verified_drama_sample"
+					return nil
+				}
+			}
 			if item.StorageBackend != "" || !validDramaSourceURL(link) {
 				return errDramaObjectStorage
 			}
