@@ -65,6 +65,8 @@ const channels = new Set([
   'controller/materials/startWorkflow',
   'controller/canvas/list',
   'controller/canvas/read',
+  'controller/canvas/readSource',
+  'controller/canvas/addSourceProp',
   'controller/canvas/create',
   'controller/canvas/update',
   'controller/styles/list',

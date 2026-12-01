@@ -1,17 +1,23 @@
 import { randomUUID } from 'node:crypto'
+import path from 'node:path'
 import { ipcMain, type BrowserWindow } from 'electron'
 import { createCanvas, summarizeCanvas, updateCanvas, type CanvasOperations, type CanvasProject } from '../../shared/storyboard-canvas'
 import type { IPCResult } from '../../shared/settings'
 import { licensing } from './license-session'
+import { listAssetJobs } from './personal-asset-jobs'
+import { generatedAssetForSource } from './personal-asset-store'
 import { database } from './settings-store'
+import { addSourceProp, readCanvasSource, readSavedCanvas, storyboardSourceRoot } from './storyboard-source-assets'
 
-function readCanvas(license: string, id: string): CanvasProject | null {
-  if (typeof id !== 'string') throw new Error('画布编号无效')
-  const row = database().prepare('SELECT value FROM storyboard_canvas WHERE license_id = ? AND id = ?').get(license, id)
-  return typeof row?.value === 'string' ? JSON.parse(row.value) as CanvasProject : null
+function previewCanvas(project: CanvasProject, preview: (file: string) => string): CanvasProject {
+  if (!project.source) return project
+  const root = storyboardSourceRoot(project.source)
+  const media = (file?: string) => file && preview(path.join(root, file))
+  return { ...project, shots: project.shots.map((shot) => shot.source
+    ? { ...shot, source: { ...shot.source, image: media(shot.source.image), clip: media(shot.source.clip) } } : shot) }
 }
 
-export function registerStoryboardCanvasIpc(window: BrowserWindow): void {
+export function registerStoryboardCanvasIpc(window: BrowserWindow, preview: (file: string) => string): void {
   const channels: (keyof CanvasOperations)[] = []
   function handle<C extends keyof CanvasOperations>(channel: C, action: (license: string, input: CanvasOperations[C][0]) => CanvasOperations[C][1]) {
     ipcMain.handle(channel, (event, input: CanvasOperations[C][0]): IPCResult<CanvasOperations[C][1]> => {
@@ -32,20 +38,31 @@ export function registerStoryboardCanvasIpc(window: BrowserWindow): void {
   handle('controller/canvas/list', (license) => database()
     .prepare('SELECT value FROM storyboard_canvas WHERE license_id = ? ORDER BY updated_at DESC, id').all(license)
     .map(({ value }) => summarizeCanvas(JSON.parse(String(value)) as CanvasProject)))
-  handle('controller/canvas/read', (license, { id }) => readCanvas(license, id))
+  handle('controller/canvas/read', (license, { id }) => {
+    const project = readSavedCanvas(license, id)
+    return project && previewCanvas(project, preview)
+  })
+  handle('controller/canvas/readSource', (license, input) => {
+    const { source, root } = readCanvasSource(license, input)
+    return { ...source, originalReferences: source.originalReferences.map(({ file, ...timing }) => ({ ...timing, url: preview(path.join(root, file)) })),
+      generated: generatedAssetForSource(license, source.id),
+      generation: listAssetJobs(license).find((job) => job.original?.sourceId === source.id &&
+        (job.state === 'working' || job.state === 'quoted' && Date.parse(job.expiresAt) > Date.now())) }
+  })
+  handle('controller/canvas/addSourceProp', (license, input) => previewCanvas(addSourceProp(license, input), preview))
   handle('controller/canvas/create', (license, input) => {
     const project = createCanvas(input, randomUUID)
     database().prepare('INSERT INTO storyboard_canvas (license_id, id, revision, updated_at, value) VALUES (?, ?, ?, ?, ?)')
       .run(license, project.id, project.revision, project.updatedAt, JSON.stringify(project))
-    return project
+    return previewCanvas(project, preview)
   })
   handle('controller/canvas/update', (license, input) => {
-    const project = updateCanvas(readCanvas(license, input.id), input)
+    const project = updateCanvas(readSavedCanvas(license, input.id), input)
     const { changes } = database().prepare(
       'UPDATE storyboard_canvas SET revision = ?, updated_at = ?, value = ? WHERE license_id = ? AND id = ? AND revision = ?',
     ).run(project.revision, project.updatedAt, JSON.stringify(project), license, project.id, input.revision)
     if (!changes) throw new Error('画布已更新，请重新打开后再保存')
-    return project
+    return previewCanvas(project, preview)
   })
   window.once('closed', () => channels.forEach((channel) => ipcMain.removeHandler(channel)))
 }

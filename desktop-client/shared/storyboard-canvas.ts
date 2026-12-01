@@ -1,3 +1,6 @@
+import type { AssetKind, AssetSourceSelection, OriginalAsset } from './personal-assets'
+import type { DramaAnalysisMode } from './drama-analysis'
+
 export const canvasTemplates = {
   comeback: {
     glyph: '爽', label: '爽文逆袭', color: '#ef7566',
@@ -74,6 +77,23 @@ export interface CanvasShot {
   dialogue: string
   subtitle: string
   duration: number
+  prompt?: string
+  mentions?: string[]
+  /** User-marked original props attached to this source shot. */
+  sourcePropIds?: string[]
+  /** Episode-local time and preview media. Maintained by the importer. */
+  source?: { startMs: number; endMs: number; image?: string; clip?: string }
+}
+
+export interface CanvasAsset {
+  id: string
+  /** Only present on canvases saved with a library asset version. */
+  version?: number
+  name: string
+  kind: AssetKind
+  /** Unambiguous text shown after @ within this canvas. */
+  mention: string
+  aliases?: string[]
 }
 
 interface CanvasFields {
@@ -87,6 +107,8 @@ export interface CanvasProject extends CanvasFields {
   archived: boolean
   revision: number
   updatedAt: string
+  source?: { workflowId: string; dramaId: string; episode: string; provider?: DramaAnalysisMode }
+  assets?: CanvasAsset[]
 }
 
 export type CanvasSummary = Omit<CanvasProject, 'shots'> & { shotCount: number }
@@ -98,9 +120,45 @@ export interface CanvasOperations {
   'controller/canvas/read': [{ id: string }, CanvasProject | null]
   'controller/canvas/create': [CanvasCreate, CanvasProject]
   'controller/canvas/update': [CanvasUpdate, CanvasProject]
+  'controller/canvas/readSource': [AssetSourceSelection, OriginalAsset]
+  'controller/canvas/addSourceProp': [{ id: string; revision: number; shotId: string; name: string; description: string }, CanvasProject]
 }
 
 export const canvasMaxShots = 120
+export const canvasShotLimit = (source?: CanvasProject['source']) => source ? 6001 : canvasMaxShots
+export const canvasMentionToken = (name: string) => /[\s{}]/u.test(name) ? '@{' + name.replace(/[{}]/g, '') + '}' : '@' + name
+
+/** Resolve complete references by the episode catalog, preferring longer names with a shared prefix. */
+export function canvasMentionParts(text: string, assets: CanvasAsset[]): { text: string; asset?: CanvasAsset }[] {
+  const tokens = new Map(assets.map((asset) => [canvasMentionToken(asset.mention), asset]))
+  const aliases = new Map<string, CanvasAsset | null>()
+  for (const asset of assets) for (const alias of asset.aliases ?? []) {
+    const token = canvasMentionToken(alias)
+    if (tokens.has(token)) continue
+    const claimed = aliases.get(token)
+    aliases.set(token, claimed === undefined || claimed?.id === asset.id ? asset : null)
+  }
+  for (const [token, asset] of aliases) if (asset) tokens.set(token, asset)
+  const names = [...tokens.keys()].sort((a, b) => b.length - a.length)
+  const parts: { text: string; asset?: CanvasAsset }[] = []
+  let start = 0
+  for (let index = text.indexOf('@'); index !== -1; index = text.indexOf('@', index + 1)) {
+    const name = names.find((name) => text.startsWith(name, index) && (/[}\p{Script=Han}]$/u.test(name) ||
+      !/[\p{L}\p{N}_]/u.test(text[index + name.length] ?? '')))
+    if (name) {
+      if (index > start) parts.push({ text: text.slice(start, index) })
+      parts.push({ text: name, asset: tokens.get(name)! })
+      index += name.length - 1
+      start = index + 1
+    }
+  }
+  if (start < text.length) parts.push({ text: text.slice(start) })
+  return parts
+}
+
+export function canvasMentionIds(text: string, assets: CanvasAsset[]): string[] {
+  return [...new Set(canvasMentionParts(text, assets).flatMap(({ asset }) => asset ? [asset.id] : []))]
+}
 
 export function newCanvasShot(id: string, title = '', description = ''): CanvasShot {
   return { id, title, description, roles: [], dialogue: '', subtitle: '', duration: 5 }
@@ -132,24 +190,36 @@ export function updateCanvas(current: CanvasProject | null, input: CanvasUpdate)
     return { ...next, archived: input.archived }
   }
   if (current.archived) throw new Error('请先恢复画布，再编辑镜头')
-  if (!Array.isArray(input.shots) || input.shots.length > canvasMaxShots) throw new Error('镜头数量无效')
+  if (!Array.isArray(input.shots) || input.shots.length > canvasShotLimit(current.source)) throw new Error('镜头数量无效')
+  const sourceShots = new Map(current.shots.map((shot) => [shot.id, shot]))
   const ids = new Set<string>()
   const shots = input.shots.map((shot): CanvasShot => {
     const id = field(shot?.id, '镜头编号', 80, true)
     if (ids.has(id)) throw new Error('画布中有重复的镜头编号')
     ids.add(id)
-    if (!Number.isInteger(shot.duration) || shot.duration < 1 || shot.duration > 60) {
+    const saved = sourceShots.get(id)
+    const source = saved?.source
+    if (source && (!Number.isSafeInteger(Math.round(shot.duration * 1000)) || shot.duration < 0.001 || shot.duration > 7200)) {
+      throw new Error('原片镜头时长需为 0.001 至 7200 秒')
+    }
+    if (!source && (!Number.isInteger(shot.duration) || shot.duration < 1 || shot.duration > 60)) {
       throw new Error('镜头时长需为 1 至 60 秒的整数')
     }
-    if (!Array.isArray(shot.roles) || shot.roles.length > 20) throw new Error('每个镜头最多关联 20 个角色')
+    if (!Array.isArray(shot.roles) || shot.roles.length > (source ? 6001 : 20)) throw new Error('镜头关联角色数量无效')
+    const dialogue = field(shot.dialogue, '台词', 4000)
+    const prompt = shot.prompt === undefined ? undefined : field(shot.prompt, '提示词', 16000)
     return {
       id,
       title: field(shot.title, '镜头名称', 80),
       description: field(shot.description, '画面描述', 4000),
       roles: [...new Set(shot.roles.map((role) => field(role, '角色名称', 80, true)))],
-      dialogue: field(shot.dialogue, '台词', 4000),
+      dialogue,
       subtitle: field(shot.subtitle, '字幕', 4000),
-      duration: shot.duration,
+      duration: source ? Math.round(shot.duration * 1000) / 1000 : shot.duration,
+      ...(source && { source }),
+      ...(saved?.sourcePropIds && { sourcePropIds: saved.sourcePropIds }),
+      ...(prompt !== undefined && { prompt }),
+      ...(current.assets && { mentions: canvasMentionIds([prompt, dialogue].filter(Boolean).join('\n'), current.assets) }),
     }
   })
   return { ...next, title: field(input.title, '项目名称', 80, true), shots }

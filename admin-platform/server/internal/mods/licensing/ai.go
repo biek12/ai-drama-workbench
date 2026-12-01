@@ -99,10 +99,29 @@ func (s *Service) changePrice(c *gin.Context) {
 }
 
 type quoteInput struct {
-	EpisodeID  string          `json:"episode_id"`
-	Capability string          `json:"capability"`
-	Input      json.RawMessage `json:"input"`
-	AssetIDs   []string        `json:"asset_ids"`
+	EpisodeID   string                  `json:"episode_id"`
+	Capability  string                  `json:"capability"`
+	Input       json.RawMessage         `json:"input"`
+	AssetIDs    []string                `json:"asset_ids"`
+	DramaSource *dramaSourceFingerprint `json:"drama_source,omitempty"`
+}
+
+type dramaSourceFingerprint struct {
+	SHA256      string `json:"sha256"`
+	SizeBytes   int64  `json:"size_bytes"`
+	ContentType string `json:"content_type"`
+}
+
+var errDramaSourceMismatch = &fault{409, "DRAMA_SOURCE_MISMATCH", "本地原片与服务端登记的文件不一致，请重新扫描原片"}
+
+func validDramaSourceFingerprint(source dramaSourceFingerprint) bool {
+	return validSHA(source.SHA256) && source.SizeBytes > 0 && source.SizeBytes <= 2<<30 &&
+		(source.ContentType == "video/mp4" || source.ContentType == "video/quicktime")
+}
+
+func (ep ProductionEpisode) matchesDramaSource(source dramaSourceFingerprint) bool {
+	return validDramaSourceFingerprint(source) && source.SHA256 == ep.Fingerprint &&
+		source.SizeBytes == ep.SourceSizeBytes && source.ContentType == ep.SourceContentType
 }
 
 func validateAIInput(input json.RawMessage) bool {
@@ -215,6 +234,9 @@ func (s *Service) quoteCapability(tx *gorm.DB, p principal, taskID string, input
 	if input.Capability == dramaAnalysis && task.Kind != "materials" {
 		return quote, bad("剧情解析仅用于分集材料任务")
 	}
+	if task.ConfigVersion == dramaMaterialConfig && input.Capability != dramaAnalysis {
+		return quote, bad("原片校验任务仅支持剧情解析")
+	}
 	if task.Kind == "draft" {
 		if (input.Capability != "erase" && input.Capability != "speech_to_text") || len(input.AssetIDs) != 1 {
 			return quote, bad("剪映草稿任务仅支持单集去字幕或语音识别")
@@ -223,6 +245,29 @@ func (s *Service) quoteCapability(tx *gorm.DB, p principal, taskID string, input
 		input.Input = json.RawMessage(`{"workflow":"draft"}`)
 	}
 	input.Input = standardAIInput(input.Capability, input.Input)
+	if input.DramaSource != nil {
+		source := input.DramaSource
+		if input.Capability != dramaAnalysis || len(input.AssetIDs) != 0 || !validDramaSourceFingerprint(*source) {
+			return quote, bad("原片指纹无效")
+		}
+		if source.SHA256 != ep.Fingerprint || task.ConfigVersion == dramaMaterialConfig && !ep.matchesDramaSource(*source) {
+			return quote, errDramaSourceMismatch
+		}
+		fingerprint := []CloudAsset{{Purpose: "source_video", SHA256: source.SHA256, SizeBytes: source.SizeBytes, ContentType: source.ContentType}}
+		if err := validateCapabilityRequest(dramaAnalysis, input.Input, fingerprint); err != nil {
+			return quote, err
+		}
+		now := time.Now().UTC()
+		key := dramaCacheKey(dramaAnalysis, input.Input, fingerprint)
+		choice, err := s.chooseDramaResult(tx, p.card.ID, key, now, true)
+		if err != nil {
+			return quote, err
+		}
+		if choice.active.ID == "" && choice.file.ID == "" {
+			return quote, &fault{409, "DRAMA_SOURCE_UPLOAD_REQUIRED", "本次解析需要上传或复用原片"}
+		}
+		return saveDramaReuseQuote(tx, task, ep, input, choice, key, now)
+	}
 	if input.Capability != dramaAnalysis {
 		if _, err := s.files.defaultStorage(tx); err != nil {
 			return quote, err
@@ -232,6 +277,10 @@ func (s *Service) quoteCapability(tx *gorm.DB, p principal, taskID string, input
 	if err != nil {
 		return quote, err
 	}
+	if task.ConfigVersion == dramaMaterialConfig && (len(assets) != 1 ||
+		!ep.matchesDramaSource(dramaSourceFingerprint{assets[0].SHA256, assets[0].SizeBytes, assets[0].ContentType})) {
+		return quote, errDramaSourceMismatch
+	}
 	if err := validateJobAssets(input.Capability, ep.Fingerprint, assets); err != nil {
 		return quote, err
 	}
@@ -239,18 +288,12 @@ func (s *Service) quoteCapability(tx *gorm.DB, p principal, taskID string, input
 		return quote, err
 	}
 	now := time.Now().UTC()
-	choice, err := s.chooseDramaResult(tx, p.card.ID, dramaCacheKey(input.Capability, input.Input, assets), now)
+	choice, err := s.chooseDramaResult(tx, p.card.ID, dramaCacheKey(input.Capability, input.Input, assets), now, false)
 	if err != nil {
 		return quote, err
 	}
 	if choice.active.ID != "" || choice.file.ID != "" {
-		quote = AIQuote{ID: newID(), TaskID: task.ID, EpisodeID: ep.ID, LicenseID: p.card.ID, Capability: dramaAnalysis,
-			Unit: aiMoneyUnit, PriceVersion: "drama_analysis/cache", PriceID: uuid.Nil.String(), Input: input.Input, AssetIDs: input.AssetIDs,
-			InputDigest: aiRequestDigest(input.Input, input.AssetIDs), ExpiresAt: now.Add(10 * time.Minute), DramaReuse: true}
-		if choice.active.ID != "" {
-			quote.DramaJoinJobID = &choice.active.ID
-		}
-		return quote, tx.Create(&quote).Error
+		return saveDramaReuseQuote(tx, task, ep, input, choice, "", now)
 	}
 	if input.Capability == dramaAnalysis {
 		link, err := s.files.signedRead(tx, tx.Statement.Context, assets[0], time.Minute)
@@ -276,6 +319,16 @@ func (s *Service) quoteCapability(tx *gorm.DB, p principal, taskID string, input
 		Meter: price.Meter, Billing: &budget, PriceID: price.ID, PriceVersion: price.Capability + "/" + price.Version,
 		Unit: price.Unit, Amount: amount, Input: input.Input, AssetIDs: input.AssetIDs,
 		InputDigest: aiRequestDigest(input.Input, input.AssetIDs), ExpiresAt: now.Add(10 * time.Minute)}
+	return quote, tx.Create(&quote).Error
+}
+
+func saveDramaReuseQuote(tx *gorm.DB, task ProductionTask, ep ProductionEpisode, input quoteInput, choice dramaCacheChoice, lookupKey string, now time.Time) (AIQuote, error) {
+	quote := AIQuote{ID: newID(), TaskID: task.ID, EpisodeID: ep.ID, LicenseID: task.LicenseID, Capability: dramaAnalysis,
+		Unit: aiMoneyUnit, PriceVersion: "drama_analysis/cache", PriceID: uuid.Nil.String(), Input: input.Input, AssetIDs: input.AssetIDs,
+		InputDigest: aiRequestDigest(input.Input, input.AssetIDs), ExpiresAt: now.Add(10 * time.Minute), DramaReuse: true, DramaLookupKey: lookupKey}
+	if choice.active.ID != "" {
+		quote.DramaJoinJobID = &choice.active.ID
+	}
 	return quote, tx.Create(&quote).Error
 }
 
@@ -536,6 +589,12 @@ func (s *Service) submitCapability(tx *gorm.DB, p principal, taskID string, inpu
 		return job, &fault{409, "AI_ALREADY_EXISTS", "该分集已有同用途作业，请先查看原结果"}
 	}
 	cacheKey := dramaCacheKey(quote.Capability, payload, assets)
+	if quote.DramaLookupKey != "" {
+		if !confirmed || len(assets) != 0 {
+			return job, errConflict
+		}
+		cacheKey = quote.DramaLookupKey
+	}
 	var choice dramaCacheChoice
 	if cacheKey != "" && quote.DramaJoinJobID != nil {
 		if err := tx.Where("id = ? AND license_id = ? AND drama_cache_key = ?", *quote.DramaJoinJobID, p.card.ID, cacheKey).
@@ -544,7 +603,7 @@ func (s *Service) submitCapability(tx *gorm.DB, p principal, taskID string, inpu
 		}
 	}
 	if choice.active.ID == "" {
-		choice, err = s.chooseDramaResult(tx, p.card.ID, cacheKey, now)
+		choice, err = s.chooseDramaResult(tx, p.card.ID, cacheKey, now, quote.DramaLookupKey != "")
 		if err != nil {
 			return job, err
 		}

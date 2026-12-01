@@ -14,14 +14,18 @@ import (
 	"gorm.io/gorm"
 )
 
+const dramaMaterialConfig = "materials-drama-v2"
+
 type taskInput struct {
 	Title         string `json:"title"`
 	Kind          string `json:"kind"`
 	ConfigHash    string `json:"config_hash"`
 	ConfigVersion string `json:"config_version"`
 	Episodes      []struct {
-		Fingerprint string `json:"input_fingerprint"`
-		DurationMS  int64  `json:"duration_ms"`
+		Fingerprint       string `json:"input_fingerprint"`
+		DurationMS        int64  `json:"duration_ms"`
+		SourceSizeBytes   int64  `json:"source_size_bytes,omitempty"`
+		SourceContentType string `json:"source_content_type,omitempty"`
 	} `json:"episodes"`
 }
 
@@ -84,7 +88,8 @@ func (s *Service) createTask(c *gin.Context) {
 		}
 		if !boundedText(input.Title, 120) || !boundedText(input.ConfigVersion, 60) || !validSHA(input.ConfigHash) ||
 			(input.Kind != "transcode" && input.Kind != "erase" && input.Kind != "draft" && input.Kind != "materials") ||
-			len(input.Episodes) == 0 || len(input.Episodes) > 200 || (input.Kind == "materials" && len(input.Episodes) != 1) {
+			len(input.Episodes) == 0 || len(input.Episodes) > 200 || (input.Kind == "materials" && len(input.Episodes) != 1) ||
+			(input.ConfigVersion == dramaMaterialConfig && input.Kind != "materials") {
 			return result, bad("请检查任务摘要、类型、配置版本及分集")
 		}
 		task := ProductionTask{ID: newID(), LicenseID: p.card.ID, BatchID: p.batch.ID, DeviceID: p.device.ID, Title: strings.TrimSpace(input.Title),
@@ -95,7 +100,15 @@ func (s *Service) createTask(c *gin.Context) {
 			if !validSHA(episode.Fingerprint) || episode.DurationMS <= 0 || episode.DurationMS > 24*60*60*1000 {
 				return result, bad("分集时长或素材校验值无效")
 			}
+			if input.ConfigVersion == dramaMaterialConfig {
+				if !validDramaSourceFingerprint(dramaSourceFingerprint{episode.Fingerprint, episode.SourceSizeBytes, episode.SourceContentType}) {
+					return result, bad("请检查分集原片的 SHA-256、文件大小和格式")
+				}
+			} else if episode.SourceSizeBytes != 0 || episode.SourceContentType != "" {
+				return result, bad("当前任务版本不支持分集原片校验")
+			}
 			episodes[i] = ProductionEpisode{ID: newID(), TaskID: task.ID, Number: i + 1, Fingerprint: episode.Fingerprint,
+				SourceSizeBytes: episode.SourceSizeBytes, SourceContentType: episode.SourceContentType,
 				DurationMS: episode.DurationMS, State: "waiting", Revision: 1}
 		}
 		if err := tx.Create(&task).Error; err != nil {

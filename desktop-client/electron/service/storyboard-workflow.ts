@@ -26,6 +26,7 @@ import { recognizeLocalDialogue } from './script-recognition'
 import { generateWhiteModel, whiteModelFiles } from './white-model'
 import { applyDramaAnalysis, dramaDialogue } from './drama-analysis'
 import { dramaVideoInput, prepareDramaArchive } from './drama-analysis-archive'
+import { importDramaEpisode } from './drama-episode-import'
 import { WhiteModelPlanError } from './white-model-agent'
 import { whiteModelRuntime } from './white-model-runtime'
 
@@ -143,7 +144,8 @@ async function cloudResult<T>(value: StoredWorkflow, key: string, kind: Buffered
   if (value.license !== licensing.currentLicenseID()) throw new Error('当前激活账号已变化，请切回创建本任务的账号后继续')
   let work = value.cloud[key]
   if (!work) {
-    const quote = await createMaterialQuote(kind, value.episode, duration, assets, input, value.license)
+    const quote = await createMaterialQuote(kind, value.episode, duration, assets, input, value.license, kind === 'drama_analysis'
+      ? (phase) => showDramaCloudState(value, phase, checkpoint) : undefined)
     if (budget && budget.reserved + quote.amount > budget.budget) {
       await discardMaterialQuote(quote, randomUUID(), value.license).catch(() => undefined)
       throw new Error('本集报价累计超过自动生成预算，已保留当前进度。可提高预算后继续。')
@@ -251,7 +253,7 @@ function showDramaCloudState(value: StoredWorkflow, state: NonNullable<Storyboar
   checkpoint()
 }
 
-async function analyzeEpisode(file: string, root: string, value: StoredWorkflow, checkpoint: () => void) {
+async function receiveDramaAnalysis(file: string, root: string, value: StoredWorkflow, checkpoint: () => void) {
   const provider = value.analysisMode
   if (!provider || provider === 'frames') return true
   const durationMs = Math.round(value.duration! * 1000)
@@ -259,10 +261,11 @@ async function analyzeEpisode(file: string, root: string, value: StoredWorkflow,
   if (!value.dramaAnalysis) {
     const version = value.pipelineVersions?.script ?? 0
     const key = 'drama-analysis:' + version
+    showDramaCloudState(value, 'verifying_source', checkpoint)
+    const source = await dramaVideoInput(file, value.sourceHash)
     const result = await prepareDramaArchive(root, version, provider, durationMs, async (destination) => {
-      const assets = value.cloud[key] ? [] : [await dramaVideoInput(file, value.sourceHash)]
       if (value.state === 'pausing') return
-      return cloudResult(value, key, 'drama_analysis', value.duration!, assets, {
+      return cloudResult(value, key, 'drama_analysis', value.duration!, [source], {
         provider, script_format: value.scriptFormat,
       }, checkpoint, async (job, signal) => {
         const result = await readMaterialJob(job, true, 1024 ** 3, value.license, destination, signal,
@@ -270,10 +273,18 @@ async function analyzeEpisode(file: string, root: string, value: StoredWorkflow,
         return { ...result, output: result.savedFile }
       })
     })
+    value.cloudState = undefined
     if (!result) return false
     value.dramaAnalysis = result.analysis
     value.dramaArchive = result.archive
+    checkpoint()
   }
+  return value.state !== 'pausing'
+}
+
+async function analyzeEpisode(file: string, root: string, value: StoredWorkflow, checkpoint: () => void) {
+  if (!(await receiveDramaAnalysis(file, root, value, checkpoint))) return false
+  if (!value.dramaAnalysis) return true
   if (!value.dramaMapped) {
     const mapped = applyDramaAnalysis(value, value.dramaAnalysis)
     value.analyzed = [...new Set([...value.analyzed, ...mapped])]
@@ -447,12 +458,18 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
     value.aspectRatio = ratio > 1.15 ? '16:9' : ratio < 0.85 ? '9:16' : '1:1'
     checkpoint()
   } else if (stage === 'cuts') {
-    if (value.through === 'cuts' && !value.physicalCuts) {
+    const automaticScript = value.through === 'script'
+    const useAnalysisCuts = automaticScript && !!value.analysisMode && value.analysisMode !== 'frames'
+    if ((value.through === 'cuts' || automaticScript) && !value.physicalCuts) {
       const durationMs = Math.round(value.duration! * 1000)
+      if (useAnalysisCuts && !(await receiveDramaAnalysis(file, root, value, checkpoint))) return
+      const segments = useAnalysisCuts ? value.dramaAnalysis?.scenes.flatMap((scene) => scene.segments) : undefined
+      const providerCuts = segments?.length ? segments.flatMap(({ startMs, endMs }) =>
+        [startMs, ...(durationMs - endMs >= 100 ? [endMs] : [])]) : undefined
       const dialogue = await readEpisodeDialogue(file, durationMs)
-      value.intervals = physicalCutIntervals(durationMs, await detectShotCuts(file))
+      value.intervals = physicalCutIntervals(durationMs, providerCuts ?? await detectShotCuts(file), false, providerCuts ? 1 : undefined)
       value.physicalCuts = { durationMs, cuts: value.intervals.slice(1).map(([begin]) => Math.round(begin * 1000)),
-        confirmed: false, subtitles: dialogue.cues }
+        confirmed: automaticScript, subtitles: dialogue.cues, fromAnalysis: !!providerCuts }
       checkpoint()
     }
     if (!value.intervals) {
@@ -504,12 +521,13 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
         await Promise.all([images.main, ...images.grid].map(async (name) => ({ bytes: await readFile(path.join(root, name)), purpose: 'storyboard_frame' as const, mime: 'image/png' }))),
         { title: getLibraryDrama(value.dramaId)?.drama.name, episode: value.episode, timestamps: [shot.atSeconds, ...shot.grid.map((frame) => frame.atSeconds)],
           instruction: [
-            '这五张图属于同一镜头：主画面、起幅、动作A、动作B、落幅。结合时序分析，返回 JSON {shots:[{description,location,startsScene,scene,roles,prompt,scale,angle,camera,views,characters}]}，shots 仅一项。',
+            '这五张图属于同一镜头：主画面、起幅、动作A、动作B、落幅。结合时序分析，返回 JSON {shots:[{description,location,startsScene,scene,roles,prompt,scale,angle,camera,views,characters,props}]}，shots 仅一项。',
             'location 是简短场地名。仍在同一物理场地时沿用上一镜的名称，光线、景别或角度变化不等于换场。证据不足时留空。',
             '只有存在明确换场或明显的时间跳跃，startsScene 才为 true。存疑时为 false。',
             ...(previous ? [`上一镜场地和动作：${previous.location ?? ''} · ${previous.description.slice(0, 240)}`] : []),
             'description 概括动作与背景。views 是四项字符串，分别对应起幅、动作A、动作B、落幅。每项只记录该参考图能支持的景别、机位、动作和背景，信息不足填空字符串。',
             'characters 必须是 {id,name,appearance,wardrobe,frame} 数组。只记录在画面中可辨认的出场人物，画外说话者不算，无人物填 []。已知人物沿用目录 id，新人物使用包含其区别特征的短代号，姓名未知用外观代称。wardrobe 记录该镜服装，frame 为代表图编号 0–4，0 对应主画面，其余按附图顺序。',
+            'props 是 {name,description} 数组。只记录画面中能确认且与动作有关的道具。沿用同一道具的简短名称，无道具填 []。',
             'roles 分述主要人物和配角的外观和衣装。scale 景别、angle 角度、camera 运镜。prompt 描述该镜头的主体、动作与镜头语言，共用的重制风格会在生成时添加。不得根据静帧编造台词、配乐、原著或质量评分。',
             ...(classify ? [`在 shots[0] 中附加 genre。结合原剧名和镜头内容，从${pipelineGenres.join('、')}中选出最符合原剧的一项，证据不足时留空。`] : []),
             '根据原片记录剧情、角色身份、服装和动作。重制的视觉要求仅用于提示词中的画面表现。',
@@ -538,6 +556,12 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
       }
       const genreHint = pipelineGenres.find((genre) => genre === text(result.genre, 30))
       const rawViews: unknown[] = Array.isArray(result.views) ? result.views : []
+      const rawProps: unknown[] = Array.isArray(result.props) ? result.props : []
+      shot.observedProps = rawProps.slice(0, 30).flatMap((value) => {
+        if (!value || typeof value !== 'object' || !('name' in value)) return []
+        const name = text(value.name, 80)
+        return name ? [{ name, description: 'description' in value ? text(value.description, 1000) : '' }] : []
+      })
       const viewsMatchFrames = rawViews.length === shot.grid.length && rawViews.every((item) => typeof item === 'string')
       Object.assign(shot, { description: text(result.description), location: text(result.location, 100), scene: text(result.scene), roles: text(result.roles), prompt: text(result.prompt), analysisPrompt: text(result.prompt), genreHint,
         startsScene: result.startsScene === true, viewsMatchFrames,
@@ -573,15 +597,15 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
     }
     for (const shot of value.shots) shot.dialogue = lines.get(shot.id)?.join('\n') ?? ''
     value.reverseScript = reverseScript
-    value.script = [value.dramaAnalysis?.plot, renderReverseScript(reverseScript, value.shots)].filter(Boolean).join('\n\n')
     if (value.outputId === storyboardOriginal) {
+      saveEpisodeSource(value, reverseScript)
       const hints = value.shots.flatMap(({ genreHint }) => genreHint ? [genreHint] : [])
       const genre = pipelineGenres.find((candidate) => {
         const votes = hints.filter((hint) => hint === candidate).length
         return votes >= Math.min(2, value.shots.length) && votes > hints.length / 2
       })
       if (genre) recordPipelineGenre(value.dramaId, value.license, genre)
-    }
+    } else value.script = renderReverseScript(reverseScript, value.shots)
   } else if (stage === 'characters') {
     if (!value.characters.length) return '视觉模型未返回结构化角色资产；保留画面人物描述。'
   } else if (stage === 'novel') {
@@ -777,7 +801,7 @@ function publicValue(value: StoredWorkflow, preview: (file: string) => string): 
   const result: StoryboardWorkflow = { id: value.id, dramaId: value.dramaId, outputId: value.outputId, episode: value.episode, revision: value.revision,
     state: value.state, queuePosition: runner.position(value.id), through: value.through, style: value.style, stylePreset: value.stylePreset, budget: value.budget, reserved: value.reserved, createdAt: value.createdAt, updatedAt: value.updatedAt,
     stages: value.stages, characters: value.characters, shots: [], script: value.script, reverseScript: value.reverseScript,
-    cloudState: value.cloudState,
+    cloudState: value.cloudState, analysisImport: value.analysisImport,
     physicalCuts: value.physicalCuts, whiteModelMode: value.whiteModelJob?.options.mode, error: value.error, analysisMode: value.analysisMode }
   const root = rootFor(value)
   const pipeline = value.pipeline
@@ -785,6 +809,7 @@ function publicValue(value: StoredWorkflow, preview: (file: string) => string): 
   const analysis = value.dramaAnalysis && structuredClone(value.dramaAnalysis)
   if (analysis) {
     for (const item of [...analysis.scenes, ...analysis.people]) item.images = item.images.slice(0, 4).map((file) => media(file)!)
+    for (const person of analysis.people) person.faces = person.faces?.slice(0, 4).map((face) => ({ ...face, image: media(face.image)! }))
     for (const scene of analysis.scenes) {
       for (const segment of scene.segments) segment.image = media(segment.image)
     }
@@ -807,8 +832,23 @@ function publicValue(value: StoredWorkflow, preview: (file: string) => string): 
       generatedGrid: shot.generatedGrid?.map((frame, index) => ({ ...frame, image: preview(path.join(root, `${shot.id}-result-${index}.png`)) })),
       video: shot.video ? { ...shot.video, url: preview(path.join(root, `${shot.id}.mp4`)) } : undefined })) }
 }
+function saveEpisodeSource(value: StoredWorkflow, script: ReverseScript) {
+  const entry = getLibraryDrama(value.dramaId)
+  const result = importDramaEpisode(value, value.license, entry?.drama.outputTitle || entry?.drama.name || '原片分镜', value.images)
+  value.analysisImport = result.summary
+  value.script = [value.dramaAnalysis?.plot, renderReverseScript(script, value.shots, result.references)].filter(Boolean).join('\n\n')
+}
+
 export async function readStoryboardWorkflow(input: OutputEpisodeSelection, preview: (file: string) => string) {
   const value = load(input)
+  if (value?.outputId === storyboardOriginal && scriptReady(value) && !value.analysisImport?.sourceCatalog &&
+    value.reverseScript && value.shots.length && !runner.current(value.id)) {
+    const entry = getLibraryDrama(value.dramaId)
+    if (entry?.drama.available) {
+      saveEpisodeSource(value, value.reverseScript)
+      runner.checkpoint(value)
+    }
+  }
   return value ? publicValue(value, preview) : null
 }
 const scriptReady = (value: StoredWorkflow) => value.stages.some(({ key, state }) => key === 'script' && state === 'done')
@@ -854,13 +894,14 @@ export async function startStoryboardWorkflow(input: StoryboardWorkflowOperation
   if (existing && runner.current(existing.id)) return publicValue(existing, preview)
   if (input.through === 'whiteModel') return publicValue(startWhiteModels(existing, input), preview)
   const review = existing?.pipeline?.adaptationReview
-  if (input.through === 'script' && !existing?.physicalCuts?.confirmed) throw new Error('请先完成并确认原片分镜切割')
+  const requestedAnalysis = input.analysisMode ?? existing?.analysisMode
+  const shouldUseCloud = requestedAnalysis && requestedAnalysis !== 'frames'
   if (input.through === 'adaptation') {
     if (review && !(existing?.state === 'failed' && existing.through === 'adaptation' && existing.adaptationInput?.feedback)) {
       if (!input.restart) return publicValue(existing!, preview)
       throw new Error('请在改编分镜表中提交一次人工反馈')
     }
-    if (!existing?.physicalCuts?.confirmed || !scriptReady(existing)) throw new Error('请先完成并确认原片分镜切割，再反推剧本')
+    if (!existing?.physicalCuts || !scriptReady(existing)) throw new Error('请先完成剧本反推')
   }
   if (review && !review.confirmed && input.through && !['cuts', 'script', 'adaptation'].includes(input.through)) {
     throw new Error('请先审核并确认改编分镜表')
@@ -871,9 +912,15 @@ export async function startStoryboardWorkflow(input: StoryboardWorkflowOperation
       if (!existing.physicalCuts) resetPhysicalCuts(existing)
       else if (existing.stages.some(({ key, state }) => key === 'cuts' && state === 'done')) return publicValue(existing, preview)
     }
-    if (existing.state === 'failed' && existing.through !== 'whiteModel' && input.through !== 'cuts' && existing.through !== input.through &&
+    if (existing.state === 'failed' && existing.through !== 'whiteModel' && input.through !== 'cuts' &&
+      !(input.through === 'script' && (existing.through === 'cuts' || input.restart)) && existing.through !== input.through &&
       existing.stages.some(({ key, state }) => state === 'failed' && stagesThrough(existing.through).includes(key))) {
       throw new Error('请先重试本集失败的步骤')
+    }
+    if (input.through === 'script' && shouldUseCloud && existing.through === 'cuts' &&
+      existing.physicalCuts && !existing.physicalCuts.confirmed && !existing.physicalCuts.fromAnalysis && !existing.dramaAnalysis) {
+      resetPhysicalCuts(existing)
+      existing.physicalCuts = undefined
     }
     if (input.restart && existing.stages.some(({ key, state }) => key === input.through && (state === 'done' || state === 'unavailable'))) {
       restartPipeline(existing, input.through!)
@@ -968,7 +1015,7 @@ export function savePhysicalCuts(input: StoryboardWorkflowOperations['controller
     physical.confirmed = true
     runner.checkpoint(value)
   } else {
-    const intervals = physicalCutIntervals(physical.durationMs, input.cuts, true)
+    const intervals = physicalCutIntervals(physical.durationMs, input.cuts, true, physical.fromAnalysis ? 1 : undefined)
     const unchanged = new Map(value.shots.map((shot) => [`${shot.beginSeconds}:${shot.endSeconds}`, shot]))
     const images = value.images
     resetPhysicalCuts(value)
@@ -1090,6 +1137,7 @@ function restartPipeline(value: StoredWorkflow, target: NonNullable<StoryboardWo
     value.script = ''
     value.reverseScript = undefined
     value.dramaAnalysis = undefined
+    value.analysisImport = undefined
     value.dramaArchive = undefined
     value.dramaMapped = undefined
     value.dialogueEvidence = undefined
@@ -1104,6 +1152,7 @@ function restartPipeline(value: StoredWorkflow, target: NonNullable<StoryboardWo
       shot.viewsMatchFrames = undefined
       shot.dialogue = undefined
       shot.dramaEvidence = undefined
+      shot.observedProps = undefined
     }
   }
   if (affected.includes('adaptation')) value.adaptationInput = undefined

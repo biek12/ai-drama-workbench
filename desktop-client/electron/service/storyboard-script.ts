@@ -101,7 +101,7 @@ function scriptTimecode(milliseconds: number): string {
     .map((part) => String(part).padStart(2, '0')).join(':') + '.' + String(milliseconds % 1000).padStart(3, '0')
 }
 
-export function renderReverseScript(script: ReverseScript, shots: WorkflowShot[]): string {
+export function renderReverseScript(script: ReverseScript, shots: WorkflowShot[], references?: ReadonlyMap<string, string>): string {
   const byId = new Map(shots.map((shot, index) => [shot.id, { shot, index }]))
   const dialogueByShot = new Map<string, ReverseScript['cues']>()
   for (const cue of script.cues) {
@@ -126,6 +126,7 @@ export function renderReverseScript(script: ReverseScript, shots: WorkflowShot[]
       const visual = Object.values(shot.dramaEvidence?.visual ?? {}).filter(Boolean).join(' · ')
       return [
         `镜头 ${index + 1} [${time}]`,
+        references?.get(id),
         shot.roles && '出场人物：' + shot.roles,
         shot.scene && '场景氛围：' + shot.scene,
         '动作：' + shot.description,

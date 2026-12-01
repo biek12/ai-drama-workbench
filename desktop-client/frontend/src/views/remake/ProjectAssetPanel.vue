@@ -24,7 +24,7 @@ const picked = ref<PersonalAsset>()
 const replacing = ref<ProjectAssetBinding>()
 const lockedRole = ref(false)
 let loadVersion = 0
-const options = (['person', 'scene', 'costume'] as const).map((value) => ({ value, label: assetKinds[value].label }))
+const options = (['person', 'scene', 'prop', 'costume'] as const).map((value) => ({ value, label: assetKinds[value].label }))
 const candidates = computed(() => library.value.filter((asset) => asset.kind === kind.value && asset.reviewed &&
   (!asset.projectId || asset.projectId === props.dramaId) &&
   (!asset.roleName || !lockedRole.value || assetRoleKey(asset.roleName) === assetRoleKey(role.value)) &&
@@ -130,7 +130,7 @@ defineExpose({ openPicker })
 <template>
   <section class="project-assets" aria-labelledby="project-assets-heading">
     <div class="project-assets-line">
-      <div><h3 id="project-assets-heading">本剧引用的资产</h3><p>按剧中角色名选用人物素材，分镜出图时可复用该版本的参考照。</p></div>
+      <h3 id="project-assets-heading">本剧引用的资产</h3>
       <a-button type="primary" @click="openPicker()"><PlusOutlined aria-hidden="true" /> 从资产库选用</a-button>
     </div>
     <a-alert v-if="error" type="warning" show-icon :message="error">

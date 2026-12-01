@@ -1,16 +1,19 @@
 import { randomUUID } from 'node:crypto'
+import path from 'node:path'
 import { nativeImage } from 'electron'
 import { assetKinds } from '../../shared/personal-assets'
-import type { AssetComposition, AssetDraft, AssetGeneration, AssetImageSlot, AssetOperations, AssetVersion } from '../../shared/personal-assets'
+import type { AssetComposition, AssetDraft, AssetGeneration, AssetImageSlot, AssetOperations, AssetSourceSelection, AssetVersion } from '../../shared/personal-assets'
 import { CloudError } from './cloud'
 import { licensing } from './license-session'
 import { createMaterialQuote, discardMaterialQuote, readMaterialJob, submitMaterialQuote } from './material-cloud'
 import type { MaterialQuote } from './material-cloud'
 import {
   assetDatabase, assetLicense, assetReferenceImage, assetReferenceSheet, assetText, forkAssetGeneration,
-  generatedPersonalAsset, readPersonalAsset, requireCurrentAsset, saveAssetViews, splitAssetViews, validAssetProject,
+  readPersonalAsset, requireCurrentAsset, saveAssetViews, saveNewAssetViews, splitAssetViews, validAssetProject,
 } from './personal-asset-store'
 import type { AssetScope } from './personal-asset-store'
+import { readMaterialFile } from './material-media'
+import { readCanvasSource } from './storyboard-source-assets'
 
 interface StoredJob extends AssetGeneration {
   quote: MaterialQuote
@@ -22,6 +25,7 @@ interface StoredJob extends AssetGeneration {
 }
 
 const active = new Set<string>()
+const quotingSources = new Set<string>()
 
 function read(license: string, id: string): StoredJob {
   const row = assetDatabase().prepare('SELECT record FROM personal_asset_generation WHERE license_id = ? AND id = ?').get(license, id)
@@ -35,8 +39,8 @@ function save(license: string, job: StoredJob) {
 }
 
 function describe(job: StoredJob): AssetGeneration {
-  const { id, name, state, amount, expiresAt, error, result, mode, target } = job
-  return { id, name, state, amount, expiresAt, error, result, mode, target }
+  const { id, name, state, amount, expiresAt, error, result, mode, target, original } = job
+  return { id, name, state, amount, expiresAt, error, result, mode, target, original }
 }
 
 export function listAssetJobs(license: string): AssetGeneration[] {
@@ -63,8 +67,43 @@ function composition(license: string, input: AssetComposition) {
   }
 }
 
+async function originalPlan(license: string, input: AssetSourceSelection & { description?: string }) {
+  const { canvasId, sourceId } = input
+  const { source, canvas, root } = readCanvasSource(license, input)
+  validAssetProject(canvas.dramaId)
+  const images: Buffer[] = []
+  for (const reference of source.originalReferences.slice(0, 2)) {
+    const image = await readMaterialFile(path.join(root, reference.file), 8 * 1024 * 1024).catch(() => undefined)
+    if (image && !nativeImage.createFromBuffer(image).isEmpty()) images.push(image)
+  }
+  const description = input.description === undefined ? source.description : assetText(input.description, '生成设定', 2000, true)
+  if (source.kind === 'person' && !images.length && !source.profile?.appearance && (!description || description === source.description)) {
+    throw new Error('请先填写人物外观')
+  }
+  const draft = { kind: source.kind, name: source.name, description }
+  const scope: AssetScope = { projectId: canvas.dramaId, roleName: source.kind === 'person' ? source.name : undefined,
+    originalSource: { canvasId, sourceId, episode: canvas.episode } }
+  return { draft, scope, images }
+}
+
 export async function quoteAssetGeneration(license: string, input: AssetOperations['controller/assets/quote'][0]) {
-  const plan = 'composition' in input ? composition(license, input.composition) : undefined
+  if (!input || typeof input !== 'object') throw new Error('资产生成参数无效')
+  if (!('original' in input)) return makeAssetQuote(license, input)
+  const { sourceId, canvasId } = input.original ?? {}
+  if (typeof sourceId !== 'string' || typeof canvasId !== 'string') throw new Error('原片引用无效')
+  const key = license + ':' + sourceId
+  const existing = listAssetJobs(license).find((job) => job.original?.sourceId === sourceId &&
+    (job.state === 'working' || job.state === 'quoted' && Date.parse(job.expiresAt) > Date.now()))
+  if (existing) return existing
+  if (quotingSources.has(key)) throw new Error('正在获取报价')
+  quotingSources.add(key)
+  try { return await makeAssetQuote(license, input) }
+  finally { quotingSources.delete(key) }
+}
+
+async function makeAssetQuote(license: string, input: AssetOperations['controller/assets/quote'][0]) {
+  const composed = 'composition' in input
+  const plan = composed ? composition(license, input.composition) : 'original' in input ? await originalPlan(license, input.original) : undefined
   const asset = 'asset' in input ? requireCurrentAsset(license, input.asset) : undefined
   const mode = 'asset' in input ? input.mode ?? 'views' : 'views'
   if (!['views', 'portrait'].includes(mode) || mode === 'portrait' && asset?.kind !== 'person') throw new Error('生成类型无效')
@@ -81,7 +120,8 @@ export async function quoteAssetGeneration(license: string, input: AssetOperatio
     `制作同一个${type.label}的三视图供短剧创作参考。只输出一张横向三联图，三个等宽画格紧贴排布，无标题、文字、编号和边框。`,
     `从左至右严格为：${type.angles.join('、')}。三格必须为同一个主体，${type.review}。`,
     draft.description,
-    plan ? '输入左图是人脸身份参考，右图是服饰参考。三个角度都必须使用此人脸和该套服装。' : images.length ? '匹配输入图的主体和细节。' : '',
+    composed ? '输入左图是人脸身份参考，右图是服饰参考。三个角度都必须使用此人脸和该套服装。'
+      : images.length ? '按设定识别并保留输入图中的目标主体及细节，去除无关人物和物件。' : '',
   ]).filter(Boolean).join('\n')
   const quote = await createMaterialQuote('image_generation', draft.name, 1,
     images.length ? [{ bytes: assetReferenceSheet(images), purpose: 'reference_image', mime: 'image/jpeg' }] : [],
@@ -90,6 +130,7 @@ export async function quoteAssetGeneration(license: string, input: AssetOperatio
     if (assetLicense() !== license) throw new Error('激活账号已切换，请重新打开素材资产库')
     const job: StoredJob = { id: randomUUID(), name: draft.name, target: asset ? { id: asset.id, version: asset.version } : undefined,
       composition: plan ? { draft: plan.draft, scope: plan.scope } : undefined,
+      original: 'original' in input ? { canvasId: input.original.canvasId, sourceId: input.original.sourceId } : undefined,
       state: 'quoted', mode, requestId: randomUUID(), amount: quote.amount, expiresAt: quote.expiresAt, quote }
     save(license, job)
     return describe(job)
@@ -137,16 +178,24 @@ export async function updateAssetGeneration(license: string, id: string, submit 
         save(license, job)
         return describe(job)
       }
-      let target = job.composition
-        ? generatedPersonalAsset(license, job.id, job.composition.draft, job.composition.scope)
-        : readPersonalAsset(license, { id: job.target!.id })
-      if (job.target && target.version !== job.target.version) target = forkAssetGeneration(license, job.id, job.target)
-      saveAssetViews(license, target, views, (version) => {
+      const complete = (version: AssetVersion) => {
         job.result = version
         job.state = 'succeeded'
         job.error = undefined
         save(license, job)
-      })
+      }
+      try {
+        if (job.composition) {
+          saveNewAssetViews(license, job.id, job.composition.draft, job.composition.scope, views, complete)
+        } else {
+          const target = readPersonalAsset(license, { id: job.target!.id })
+          saveAssetViews(license, target.version === job.target!.version ? target : forkAssetGeneration(license, job.id, job.target!), views, complete)
+        }
+      } catch (cause) {
+        job.state = 'working'
+        job.result = undefined
+        throw cause
+      }
     } else if (result.state === 'failed' || result.state === 'canceled') {
       job.state = result.state
       save(license, job)

@@ -33,6 +33,8 @@ const handlers = new Map<string, (input: unknown) => unknown>([
   [ipcApiRoute.test, () => 'hello electron-egg'],
   ['controller/canvas/list', () => wrap(listPreviewCanvases())],
   ['controller/canvas/read', (input) => wrap(readPreviewCanvas((input as CanvasOperations['controller/canvas/read'][0]).id))],
+  ['controller/canvas/readSource', () => { throw new Error('请在桌面版查看原片资料') }],
+  ['controller/canvas/addSourceProp', () => { throw new Error('请在桌面版标记原片道具') }],
   ['controller/canvas/create', (input) => wrap(createPreviewCanvas(input as CanvasOperations['controller/canvas/create'][0]))],
   ['controller/canvas/update', (input) => wrap(updatePreviewCanvas(input as CanvasOperations['controller/canvas/update'][0]))],
   ['controller/styles/list', () => wrap(listPreviewStyles())],

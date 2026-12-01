@@ -69,6 +69,11 @@ func (f *fileService) defaultStorage(tx *gorm.DB) (*string, error) {
 	if f.localDefault {
 		return nil, nil
 	}
+	return f.defaultObjectStorage(tx)
+}
+
+// defaultObjectStorage bypasses the local development override for inputs that a cloud vendor must fetch.
+func (f *fileService) defaultObjectStorage(tx *gorm.DB) (*string, error) {
 	var selected AssetStorageDefault
 	if err := tx.Where("id = ?", storageDefaultID).Take(&selected).Error; err != nil {
 		return nil, err

@@ -1,5 +1,6 @@
-import { lstat, mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, rmdir, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { extract, list as tarEntries } from 'tar'
 import type { DramaAnalysisProvider } from '../../shared/drama-analysis'
 import { normalizeDramaResult } from './drama-analysis'
@@ -8,6 +9,25 @@ import { fileDigest } from './production-media'
 
 const archiveName = 'analysis.tar.gz'
 const receiptName = '_workbench_receipt.json'
+
+async function installDramaArchive(incoming: string, destination: string) {
+  try {
+    // Windows cannot rename a directory over an empty destination left by an interrupted attempt.
+    await rmdir(destination)
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(incoming, destination)
+      return
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code
+      if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '') || attempt >= 5) throw cause
+      await delay(75 * (attempt + 1))
+    }
+  }
+}
 
 /** Stored package retains the complete vendor JSON, receipt, Markdown and every provided file. */
 export async function prepareDramaArchive(root: string, version: number, provider: DramaAnalysisProvider, durationMs: number,
@@ -32,7 +52,7 @@ export async function prepareDramaArchive(root: string, version: number, provide
         return true
       } })
       const result = await readDramaResult(content, files, provider, durationMs)
-      await rename(incoming, destination)
+      await installDramaArchive(incoming, destination)
       return { analysis: result, archive: path.posix.join(directory, archiveName) }
     }
     const content = path.join(destination, 'content')
@@ -43,7 +63,7 @@ export async function prepareDramaArchive(root: string, version: number, provide
     } })
     return { analysis: await readDramaResult(content, files, provider, durationMs), archive: path.posix.join(directory, archiveName) }
   } finally {
-    await rm(incoming, { recursive: true, force: true })
+    await rm(incoming, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })
   }
 }
 
@@ -53,11 +73,24 @@ async function readDramaResult(content: string, files: Map<string, string>, prov
   return normalizeDramaResult(receipt, raw, files, provider, durationMs)
 }
 
-export async function dramaVideoInput(file: string, sourceHash?: string): Promise<MaterialAsset> {
+export async function dramaVideoInput(file: string, sourceHash?: string): Promise<Extract<MaterialAsset, { purpose: 'source_video' }>> {
   const extension = path.extname(file).toLowerCase()
   if (extension !== '.mp4' && extension !== '.mov') throw new Error('云端剧情解析支持 MP4、MOV 原片')
+  const snapshot = await stat(file, { bigint: true })
+  if (!snapshot.isFile() || snapshot.size === 0n) throw new Error('请选择可读取的分集原片')
+  if (snapshot.size > 2n * 1024n ** 3n) throw new Error('上传的分集原片不能超过 2 GiB')
+  const assertCurrent = async () => {
+    const current = await stat(file, { bigint: true }).catch(() => undefined)
+    if (!current?.isFile() || current.dev !== snapshot.dev || current.ino !== snapshot.ino ||
+        current.size !== snapshot.size || current.mtimeNs !== snapshot.mtimeNs || current.ctimeNs !== snapshot.ctimeNs) {
+      throw new Error('原片已更改或移走，请重新扫描原片')
+    }
+  }
   const digest = await fileDigest(file)
-  if (sourceHash && sourceHash !== digest.sha256) throw new Error('原片在处理期间发生变化，请重新扫描')
-  if (digest.bytes > 2 * 1024 ** 3) throw new Error('上传的分集原片不能超过 2 GiB')
-  return { file, sha256: digest.sha256, size: digest.bytes, purpose: 'source_video', mime: extension === '.mov' ? 'video/quicktime' : 'video/mp4' }
+  await assertCurrent()
+  if (BigInt(digest.bytes) !== snapshot.size || sourceHash && sourceHash !== digest.sha256) {
+    throw new Error('原片在处理期间发生变化，请重新扫描原片')
+  }
+  return { file, sha256: digest.sha256, size: digest.bytes, purpose: 'source_video', assertCurrent,
+    mime: extension === '.mov' ? 'video/quicktime' : 'video/mp4' }
 }

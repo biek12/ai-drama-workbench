@@ -6,6 +6,7 @@ import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'nod
 import Module, { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -32,38 +33,39 @@ process.env.Path = system32
 process.env.HF_HUB_OFFLINE = '1'
 process.env.HF_HOME = sourceFile('empty-model-cache')
 
-const rows = new Map()
+const workflowDb = new DatabaseSync(':memory:')
+workflowDb.exec(`CREATE TABLE storyboard_workflow (id TEXT PRIMARY KEY, drama_id TEXT NOT NULL, value TEXT NOT NULL);
+CREATE TABLE storyboard_project (drama_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, value TEXT NOT NULL);
+CREATE TABLE storyboard_canvas (
+  license_id TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, updated_at TEXT NOT NULL, value TEXT NOT NULL,
+  PRIMARY KEY (license_id, id)
+)`)
 const quotes = new Map()
 let returnReversedShots = false
 let directorIssue = ''
-const electron = { app: { isPackaged: true, getPath: () => fixture } }
+let generatedFixture = Buffer.from('invalid')
+function fixtureImage(bytes, width = 480, height = 150) {
+  const valid = bytes.toString() === 'generated asset fixture'
+  return { isEmpty: () => !valid, getSize: () => valid ? { width, height } : { width: 0, height: 0 },
+    crop: ({ width, height }) => fixtureImage(bytes, width, height),
+    resize: () => fixtureImage(bytes, width, height), toPNG: () => bytes }
+}
+const electron = { app: { isPackaged: true, getPath: () => fixture }, nativeImage: { createFromBuffer: fixtureImage } }
 const stubs = {
   electron,
   './media-ipc': { resolveStoryboardEpisode: async ({ episode }) => sourceFile(episode) },
   './drama-library-store': { getLibraryDrama: () => ({ directory: fixture, drama: { name: '录音验收', outputTitle: '', available: true } }) },
   './license-session': { licensing: { currentLicenseID: () => 'script-runtime-test' } },
-  './personal-asset-store': { projectAssetDirections: () => '' },
   './settings-store': {
     getStoryboardConcurrency: () => 1,
-    database: () => ({
-      exec() {},
-      prepare(sql) {
-        return {
-          get(id) { return sql.startsWith('SELECT value FROM storyboard_workflow') && rows.has(id) ? { value: rows.get(id) } : undefined },
-          all(scope) {
-            return [...rows.values()].map((value) => ({ value, workflow: JSON.parse(value) }))
-              .filter(({ workflow }) => sql.includes("'$.license'")
-                ? workflow.license === scope && ['queued', 'running', 'pausing'].includes(workflow.state) : workflow.dramaId === scope)
-          },
-          run(id, _drama, value) { if (sql.startsWith('INSERT INTO storyboard_workflow')) rows.set(id, value) },
-        }
-      },
-    }),
+    database: () => workflowDb,
   },
-  './cloud': { CloudError: class extends Error {} },
+  './cloud': { CloudError: class extends Error {
+    constructor(message, code) { super(message); this.code = code }
+  } },
   './material-cloud': {
     createMaterialQuote: async (kind, _title, _duration, assets, input) => {
-      assert.ok(kind === 'storyboard' || kind === 'drama_analysis', '测试素材不应上传音轨')
+      assert.ok(['storyboard', 'drama_analysis', 'image_generation'].includes(kind), '测试素材不应上传音轨')
       if (kind === 'drama_analysis') {
         assert.equal(assets.length, 1)
         assert.equal(assets[0].purpose, 'source_video')
@@ -83,6 +85,7 @@ const stubs = {
         await copyFile(sourceFile(input.provider + '.tar.gz'), destination)
         return { state: 'succeeded', savedFile: destination, settledAmount: 75 }
       }
+      if (kind === 'image_generation') return { state: 'succeeded', artifact: generatedFixture }
       if (input.timestamps) {
         assert.equal(assets.length, 5)
         const location = input.timestamps[0] < 4 ? '家中' : '排练室'
@@ -170,6 +173,9 @@ try {
   const { mediaTool } = require(path.join(project, 'electron/service/production-media.ts'))
   const { recognizeLocalDialogue } = require(path.join(project, 'electron/service/script-recognition.ts'))
   const { StoryboardRunner } = require(path.join(project, 'electron/service/storyboard-runner.ts'))
+  const { addSourceProp, readCanvasSource } = require(path.join(project, 'electron/service/storyboard-source-assets.ts'))
+  const { listPersonalAssets } = require(path.join(project, 'electron/service/personal-asset-store.ts'))
+  const { quoteAssetGeneration, updateAssetGeneration } = require(path.join(project, 'electron/service/personal-asset-jobs.ts'))
   const { newStoryboardWorkflow, workflowInProgress } = require(path.join(project, 'shared/storyboard-workflow.ts'))
   const { startStoryboardWorkflow, readStoryboardWorkflow, controlStoryboardWorkflow, savePhysicalCuts, saveAdaptationReview, restoreStoryboardQueue } =
     require(path.join(project, 'electron/service/storyboard-workflow.ts'))
@@ -290,7 +296,7 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
     await copyFile(sourceFile('sidecar.mp4'), sourceFile(episode))
     const license = 'script-runtime-test'
     const id = createHash('sha256').update(JSON.stringify([license, dramaId, outputId, episode])).digest('hex')
-    rows.set(id, JSON.stringify({ ...newStoryboardWorkflow({ dramaId, outputId, episode }, id, 'source', 0),
+    workflowDb.prepare('INSERT INTO storyboard_workflow (id, drama_id, value) VALUES (?, ?, ?)').run(id, dramaId, JSON.stringify({ ...newStoryboardWorkflow({ dramaId, outputId, episode }, id, 'source', 0),
       through: 'cuts', state, queueOrder: order, license, analyzed: [], cloud: {}, images: {} }))
   }
   restoreStoryboardQueue()
@@ -368,7 +374,7 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
       assert.equal(cloud.dramaAnalysis.scenes[0].segments[0].camera.lens, '标准')
       assert.equal(cloud.dramaAnalysis.people[0].microExpression, '皱眉')
       assert.deepEqual(cloud.dramaAnalysis.people[0].aliases, ['小客', '小朋友'])
-      assert.deepEqual(cloud.dramaAnalysis.scenes.flatMap(({ segments }) => segments.map(({ characterIds }) => characterIds)), [['p1'], ['p1'], []])
+      assert.deepEqual(cloud.dramaAnalysis.scenes.flatMap(({ segments }) => segments.map(({ characterIds }) => characterIds)), [['p1'], ['p1', 'unknown'], []])
       assert.equal(await readFile(cloud.shots[1].dramaEvidence.image, 'utf8'), 'second shot')
       assert.equal(await readFile(cloud.dramaAnalysis.scenes[1].images[0], 'utf8'), 'second scene')
       assert.equal(cloud.dramaAnalysis.warnings[0].field, 'location')
@@ -384,6 +390,18 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
       assert.ok(cloud.dramaAnalysis.warnings.some(({ message }) => message === '画面理解缺失'))
       assert.equal(cloud.shots.at(-1).description, '可见动作')
     }
+    const imported = JSON.parse(workflowDb.prepare('SELECT value FROM storyboard_canvas WHERE id = ?').get(cloud.analysisImport.canvasId).value)
+    assert.equal(imported.shots.length, cloud.shots.length)
+    assert.equal(imported.shots.map(({ subtitle }) => subtitle).filter(Boolean).join('\n'), cloud.reverseScript.cues.map(({ text }) => text).join('\n'))
+    assert.ok(imported.shots.some(({ prompt, mentions }) => prompt.includes('@') && mentions.length))
+    assert.ok(imported.assets.some(({ kind }) => kind === 'scene'))
+    const license = 'script-runtime-test'
+    assert.deepEqual(listPersonalAssets(license), [], '解析不应将原片资料加入资产库')
+    const original = imported.assets.find(({ kind }) => kind === (provider === 'volc' ? 'person' : 'prop'))
+    assert.equal(original.version, undefined)
+    const sourceSelection = { canvasId: imported.id, sourceId: original.id }
+    assert.equal(readCanvasSource(license, sourceSelection).source.kind, original.kind)
+    assert.throws(() => readCanvasSource('other-license', sourceSelection), /找不到/)
     const adaptation = await start(input, 'adaptation')
     assert.deepEqual(adaptation.pipeline.boards.map(({ id }) => id), cloud.shots.map(({ id }) => id))
     if (provider === 'volc') {
@@ -404,33 +422,87 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
   }
   console.log('Cloud drama archive, native fields, shot alignment, asset handoff and recut reuse with mock cloud: passed')
 
+  const automatic = selection('volc-auto.mp4')
+  await copyFile(sourceFile('volc.mp4'), sourceFile(automatic.episode))
+  const originalWorkflowId = createHash('sha256').update(JSON.stringify(
+    ['script-runtime-test', automatic.dramaId, automatic.outputId, automatic.episode],
+  )).digest('hex')
+  await mkdir(sourceFile(path.join('workbench-data', 'storyboard', originalWorkflowId, 'drama-analysis-0')), { recursive: true })
+  await startStoryboardWorkflow({ ...automatic, style: 'source', budget: 10000, through: 'script', analysisMode: 'volc' }, preview)
+  const autoResult = await settled(automatic, 'paused')
+  assert.ok(autoResult.physicalCuts.fromAnalysis && autoResult.physicalCuts.confirmed)
+  assert.ok(autoResult.shots.every(({ sourceClip }) => !!sourceClip))
+  assert.match(autoResult.script, /@来客/)
+  const autoCanvas = JSON.parse(workflowDb.prepare('SELECT value FROM storyboard_canvas WHERE id = ?').get(autoResult.analysisImport.canvasId).value)
+  const updated = addSourceProp('script-runtime-test', { id: autoCanvas.id, revision: autoCanvas.revision, shotId: autoCanvas.shots[0].id,
+    name: '铜钥匙', description: '黄铜钥匙，圆形挂孔' })
+  const manual = updated.assets.find(({ name }) => name === '铜钥匙')
+  const sourceSelection = { canvasId: updated.id, sourceId: manual.id }
+  assert.match(updated.shots[0].prompt, /@铜钥匙/)
+  assert.deepEqual(updated.shots[0].sourcePropIds, [manual.id])
+  assert.equal(readCanvasSource('script-runtime-test', sourceSelection).source.kind, 'prop')
+  assert.deepEqual(listPersonalAssets('script-runtime-test'), [])
+
+  const originalInput = { original: sourceSelection }
+  const failedQuote = await quoteAssetGeneration('script-runtime-test', originalInput)
+  assert.equal((await quoteAssetGeneration('script-runtime-test', originalInput)).id, failedQuote.id)
+  assert.deepEqual(listPersonalAssets('script-runtime-test'), [])
+  assert.equal((await updateAssetGeneration('script-runtime-test', failedQuote.id, true)).state, 'failed')
+  assert.deepEqual(listPersonalAssets('script-runtime-test'), [])
+  generatedFixture = Buffer.from('generated asset fixture')
+  const goodQuote = await quoteAssetGeneration('script-runtime-test', originalInput)
+  const generation = await updateAssetGeneration('script-runtime-test', goodQuote.id, true)
+  assert.equal(generation.state, 'succeeded')
+  const [generated] = listPersonalAssets('script-runtime-test')
+  assert.equal(generated.id, generation.result.id)
+  assert.equal(generated.viewCount, 3)
+  assert.equal(generated.originalSource.sourceId, manual.id)
+  assert.equal(readCanvasSource('script-runtime-test', sourceSelection).source.id, manual.id)
+  const adaptedOriginal = await start(automatic, 'adaptation')
+  assert.ok(adaptedOriginal.pipeline.boards[0].assets.includes('铜钥匙'))
+  assert.equal(adaptedOriginal.pipeline.assets.find(({ name }) => name === '铜钥匙').kind, '道具')
+  console.log('Direct episode reversal, original @ references, manual prop and generation-only library: passed')
+
   // Exercise the real Electron transfer client with a private, versioned object-store grant.
   const transferAsset = sourceFile('volc.mp4')
   const transferVideo = await readFile(transferAsset)
   const transferArchive = await readFile(sourceFile('volc.tar.gz'))
   const transferHash = (value) => createHash('sha256').update(value).digest('hex')
+  const fingerprint = { sha256: transferHash(transferVideo), size_bytes: transferVideo.length, content_type: 'video/mp4' }
   const [taskId, episodeId, assetId, quoteId, jobId] = Array.from({ length: 5 }, () => randomUUID())
   const transferRoutes = []
   const storageOrigin = 'https://objects.example.test'
   let localGrant = false
   let directGrant = false
+  let cachedQuote = false
+  let existingSource = false
+  let registeredEpisode
+  let storageReceipt
   stubs['./production-cloud'] = { productionRequest: (_license, route, input) => {
     transferRoutes.push(route)
     switch (route) {
       case 'tasks':
-        assert.equal(input.episodes[0].input_fingerprint, transferHash(transferVideo))
-        return { task_id: taskId, episodes: [{ episode_id: episodeId }] }
+        assert.equal(input.config_version, 'materials-drama-v2')
+        assert.deepEqual(input.episodes[0], { input_fingerprint: fingerprint.sha256, duration_ms: 8000,
+          source_size_bytes: fingerprint.size_bytes, source_content_type: fingerprint.content_type })
+        return { task_id: taskId, episodes: [{ ...input.episodes[0], episode_id: episodeId, ...registeredEpisode }] }
       case 'uploads':
         assert.deepEqual(input, { task_id: taskId, purpose: 'source_video', content_type: 'video/mp4', sha256: transferHash(transferVideo),
           size_bytes: transferVideo.length, consented: true })
-        return { asset_id: assetId }
+        return { asset_id: assetId, state: existingSource ? 'ready' : 'pending', ...fingerprint, ...storageReceipt }
       case 'uploads/' + assetId + '/transfer-grants':
         return { url: localGrant ? 'https://api.example.test/api/v1/file-transfer?token=fake' : storageOrigin + '/source?X-Amz-Signature=fixture',
           method: 'PUT', size_bytes: transferVideo.length, headers: { 'content-type': ['video/mp4'] } }
       case 'uploads/' + assetId + '/completion':
         assert.equal(input.sha256, transferHash(transferVideo))
-        return {}
+        return { asset_id: assetId, state: 'ready', ...fingerprint }
       case 'tasks/' + taskId + '/ai-quotes':
+        if (input.drama_source) {
+          assert.deepEqual(input.drama_source, fingerprint)
+          assert.deepEqual(input.asset_ids, [])
+          if (!cachedQuote) throw new stubs['./cloud'].CloudError('source required', 'DRAMA_SOURCE_UPLOAD_REQUIRED')
+          return { quote_id: quoteId, amount: 0, unit: 'cny_micros', expires_at: new Date(Date.now() + 60000).toISOString() }
+        }
         assert.deepEqual(input.asset_ids, [assetId])
         return { quote_id: quoteId, amount: 75, unit: 'cny_micros', expires_at: new Date(Date.now() + 60000).toISOString() }
       case 'tasks/' + taskId:
@@ -465,13 +537,51 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
   }
   try {
     const { createMaterialQuote, readMaterialJob } = require(path.join(project, 'electron/service/material-cloud.ts'))
-    const sourceAsset = { file: transferAsset, size: transferVideo.length, sha256: transferHash(transferVideo), mime: 'video/mp4', purpose: 'source_video' }
+    const { dramaVideoInput } = require(path.join(project, 'electron/service/drama-analysis-archive.ts'))
+    const sourceAsset = await dramaVideoInput(transferAsset, fingerprint.sha256)
+    const quoteFor = (asset = sourceAsset) => createMaterialQuote('drama_analysis', '测试剧集', 8, [asset], { provider: 'volc' }, 'script-runtime-test')
+    for (const mismatch of [{ source_size_bytes: 0 }, { source_size_bytes: transferVideo.length + 1 },
+      { input_fingerprint: '0'.repeat(64) }, { source_content_type: 'video/quicktime' }]) {
+      const beforeMismatch = transferRoutes.length
+      registeredEpisode = mismatch
+      await assert.rejects(quoteFor(), /未返回完整的原片校验信息|本地原片与服务端登记的文件不一致/)
+      assert.deepEqual(transferRoutes.slice(beforeMismatch), ['tasks', 'tasks/' + taskId, 'tasks/' + taskId + '/cancellations'])
+    }
+    registeredEpisode = undefined
+    const changedFile = sourceFile('changed-source.mp4')
+    await writeFile(changedFile, transferVideo)
+    const changedSource = await dramaVideoInput(changedFile, fingerprint.sha256)
+    const changedBytes = Buffer.from(transferVideo)
+    changedBytes[0] ^= 1
+    await writeFile(changedFile, changedBytes)
+    const beforeFileChange = transferRoutes.length
+    await assert.rejects(quoteFor(changedSource), /请重新扫描原片/)
+    await assert.rejects(dramaVideoInput(changedFile, fingerprint.sha256), /请重新扫描原片/)
+    assert.equal(transferRoutes.length, beforeFileChange)
+    const beforeObjectMismatch = transferRoutes.length
+    storageReceipt = { size_bytes: transferVideo.length + 1 }
+    await assert.rejects(quoteFor(), /本地原片与服务端登记的文件不一致/)
+    assert.deepEqual(transferRoutes.slice(beforeObjectMismatch), ['tasks', 'tasks/' + taskId + '/ai-quotes', 'uploads',
+      'tasks/' + taskId, 'tasks/' + taskId + '/cancellations'])
+    storageReceipt = undefined
+    assert.deepEqual(fetchTransfers, [])
     const quote = await createMaterialQuote('drama_analysis', '测试剧集', 8, [sourceAsset], { provider: 'volc' }, 'script-runtime-test')
     assert.equal(quote.quoteId, quoteId)
     const destination = sourceFile('transfer-result.tar.gz')
     const result = await readMaterialJob(jobId, true, 1024 ** 3, 'script-runtime-test', destination)
     assert.equal(result.savedFile, destination)
     assert.deepEqual(await readFile(destination), transferArchive)
+    assert.ok(transferRoutes.indexOf('tasks/' + taskId + '/ai-quotes') < transferRoutes.indexOf('uploads'))
+    const beforeReuse = transferRoutes.length
+    existingSource = true
+    await createMaterialQuote('drama_analysis', '已上传', 8, [sourceAsset], { provider: 'volc' }, 'script-runtime-test')
+    assert.deepEqual(transferRoutes.slice(beforeReuse), ['tasks', 'tasks/' + taskId + '/ai-quotes', 'uploads', 'tasks/' + taskId + '/ai-quotes'])
+    existingSource = false
+    const beforeCache = transferRoutes.length
+    cachedQuote = true
+    assert.equal((await createMaterialQuote('drama_analysis', '已有解析', 8, [sourceAsset], { provider: 'volc' }, 'script-runtime-test')).amount, 0)
+    assert.deepEqual(transferRoutes.slice(beforeCache), ['tasks', 'tasks/' + taskId + '/ai-quotes'])
+    cachedQuote = false
     localGrant = true
     await assert.rejects(createMaterialQuote('drama_analysis', '代理拒绝测试', 8, [sourceAsset], { provider: 'volc' }, 'script-runtime-test'), /直传私有对象存储/)
     assert.deepEqual(fetchTransfers, ['/source', '/archive'])
@@ -495,7 +605,7 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
     const beforeBatch = transferRoutes.length
     await Promise.all(Array.from({ length: 50 }, () => readMaterialJob(randomUUID(), false, 1024, 'script-runtime-test', 'unused')))
     assert.deepEqual(transferRoutes.slice(beforeBatch), ['ai-job-statuses'])
-    assert.ok(transferRoutes.indexOf('uploads/' + assetId + '/completion') < transferRoutes.indexOf('tasks/' + taskId + '/ai-quotes'))
+    assert.ok(transferRoutes.indexOf('uploads/' + assetId + '/completion') < transferRoutes.lastIndexOf('tasks/' + taskId + '/ai-quotes'))
     console.log('Desktop streams upload and verified archive through signed object-store URLs: passed')
   } finally {
     globalThis.fetch = fetchBeforeTransfer
@@ -597,6 +707,7 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
   Module._load = originalLoad
   if (originalTS) Module._extensions['.ts'] = originalTS
   else delete Module._extensions['.ts']
+  workflowDb.close()
   const parent = await realpath(os.tmpdir())
   const target = await realpath(fixture)
   if (path.dirname(target) === parent && path.basename(target).startsWith('drama-script-install-check-')) {

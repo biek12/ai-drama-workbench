@@ -7,6 +7,13 @@ export interface DramaScriptFormat {
   example?: string
 }
 
+export interface EpisodeReverseOptions {
+  mode: DramaAnalysisMode
+  budget: number
+  transcribe?: boolean
+  format?: DramaScriptFormat
+}
+
 export interface DramaAnalysisDialogue {
   id: string
   /** Episode-local milliseconds, including leading silence. */
@@ -20,6 +27,8 @@ export interface DramaAnalysisDialogue {
   voice?: string
   secondary?: string
   toneOnly?: boolean | null
+  /** Provider dialogue classification, for example spoken dialogue or inner monologue. */
+  delivery?: string
   translated?: string
   /** Original indices and timecodes, including the provider's concatenated timeline. */
   source?: { videoId?: string; videoIndex?: number; firstSegment?: number; lastSegment?: number;
@@ -42,6 +51,23 @@ export interface DramaAnalysisPerson {
   microExpression?: string
   action?: string
   images: string[]
+  names?: { name: string; type?: string; language?: string }[]
+  faces?: { image: string; startMs?: number; endMs?: number }[]
+  /** Sources where the provider identified this role. */
+  presence?: ('episode' | 'scene' | 'segment' | 'voice')[]
+}
+
+export interface DramaPersonAppearance {
+  personId: string
+  description?: string
+  appearance?: string
+  position?: string
+  expression?: string
+  microExpression?: string
+  action?: string
+  speaking?: boolean
+  speakingRate?: string
+  anthropomorphized?: boolean
 }
 
 export interface DramaAnalysisSegment {
@@ -54,6 +80,7 @@ export interface DramaAnalysisSegment {
   prompt?: string
   image?: string
   characterIds: string[]
+  appearances?: DramaPersonAppearance[]
   /** Provider source identity and bounds on the concatenated timeline. */
   source?: { videoId?: string; globalStartMs?: number; globalEndMs?: number }
   camera?: { angle?: string; height?: string; direction?: string; lens?: string; scale?: string; movement?: string }

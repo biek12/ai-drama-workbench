@@ -54,13 +54,18 @@ export function validAssetProject(dramaId: string) {
   return entry.drama
 }
 
-export function readPersonalAsset(license: string, input: { id: string; version?: number }): StoredAsset {
+function findPersonalAsset(license: string, input: { id: string; version?: number }): StoredAsset | undefined {
   const db = assetDatabase()
   const row = input.version === undefined
     ? db.prepare('SELECT record FROM personal_asset WHERE license_id = ? AND id = ? ORDER BY version DESC LIMIT 1').get(license, input.id)
     : db.prepare('SELECT record FROM personal_asset WHERE license_id = ? AND id = ? AND version = ?').get(license, input.id, input.version)
-  if (typeof row?.record !== 'string') throw new Error('资产或该版本不存在')
-  return JSON.parse(row.record) as StoredAsset
+  if (typeof row?.record === 'string') return JSON.parse(row.record) as StoredAsset
+}
+
+export function readPersonalAsset(license: string, input: { id: string; version?: number }): StoredAsset {
+  const asset = findPersonalAsset(license, input)
+  if (!asset) throw new Error('资产或该版本不存在')
+  return asset
 }
 
 export function requireCurrentAsset(license: string, input: AssetVersion): StoredAsset {
@@ -74,7 +79,7 @@ function insert(license: string, value: StoredAsset) {
   return value
 }
 
-export type AssetScope = Pick<StoredAsset, 'projectId' | 'roleName' | 'sources'>
+export type AssetScope = Pick<StoredAsset, 'projectId' | 'roleName' | 'sources' | 'originalSource'>
 
 export function createPersonalAsset(license: string, input: AssetDraft, project?: AssetScope, id: string = randomUUID()) {
   if (!Object.hasOwn(assetKinds, input?.kind)) throw new Error('请选择有效的资产类别')
@@ -86,8 +91,7 @@ export function createPersonalAsset(license: string, input: AssetDraft, project?
 }
 
 export function generatedPersonalAsset(license: string, id: string, input: AssetDraft, scope: AssetScope) {
-  const row = assetDatabase().prepare('SELECT record FROM personal_asset WHERE license_id = ? AND id = ? ORDER BY version DESC LIMIT 1').get(license, id)
-  return typeof row?.record === 'string' ? JSON.parse(row.record) as StoredAsset : createPersonalAsset(license, input, scope, id)
+  return findPersonalAsset(license, { id }) ?? createPersonalAsset(license, input, scope, id)
 }
 
 export function forkAssetGeneration(license: string, id: string, input: AssetVersion) {
@@ -132,39 +136,59 @@ export function assetDetails(license: string, value: StoredAsset): AssetDetail {
 
 export function listPersonalAssets(license: string): PersonalAsset[] {
   const rows = assetDatabase().prepare(`
-    SELECT a.record FROM personal_asset a WHERE a.license_id = ? AND a.version = (
+    SELECT a.record FROM personal_asset a WHERE a.license_id = ? AND json_extract(a.record, '$.analysisSource') IS NULL AND a.version = (
       SELECT MAX(b.version) FROM personal_asset b WHERE b.license_id = a.license_id AND b.id = a.id
     ) ORDER BY json_extract(a.record, '$.updatedAt') DESC
   `).all(license)
   return rows.map(({ record }) => publicAsset(license, JSON.parse(String(record)) as StoredAsset))
 }
 
-export function saveAssetViews(license: string, input: AssetVersion, views: ReadonlyMap<AssetImageSlot, Buffer>, complete?: (asset: AssetVersion) => void) {
-  const current = requireCurrentAsset(license, input)
+export function generatedAssetForSource(license: string, sourceId: string): AssetVersion | undefined {
+  const row = assetDatabase().prepare(`SELECT id, version FROM personal_asset WHERE license_id = ?
+    AND json_extract(record, '$.originalSource.sourceId') = ? ORDER BY rowid DESC LIMIT 1`).get(license, sourceId)
+  if (typeof row?.id === 'string' && typeof row.version === 'number') return { id: row.id, version: row.version }
+}
+
+function applyAssetViews(license: string, current: StoredAsset, views: ReadonlyMap<AssetImageSlot, Buffer>, complete?: (asset: AssetVersion) => void) {
   const prepared = [...views].map(([angle, bytes]) => {
     if (angle === 'portrait' ? current.kind !== 'person' : ![0, 1, 2].includes(angle)) throw new Error('参考图类型无效')
     const image = normalizeImage(bytes)
     return { id: randomUUID(), angle, image, thumbnail: normalizeImage(image, 208) }
   })
-  const db = assetDatabase()
+  const statement = assetDatabase().prepare('INSERT INTO personal_asset_image VALUES (?, ?, ?, ?)')
   const images = [...current.images]
   let portraitId = current.portraitId
+  for (const entry of prepared) {
+    statement.run(license, entry.id, entry.image, entry.thumbnail)
+    if (entry.angle === 'portrait') portraitId = entry.id
+    else images[entry.angle] = entry.id
+  }
+  const asset = insert(license, { ...current, images, portraitId, reviewed: false, version: current.version + 1, updatedAt: new Date().toISOString() })
+  complete?.({ id: asset.id, version: asset.version })
+  return asset
+}
+
+function assetTransaction<T>(action: () => T) {
+  const db = assetDatabase()
   db.exec('BEGIN IMMEDIATE')
   try {
-    const statement = db.prepare('INSERT INTO personal_asset_image VALUES (?, ?, ?, ?)')
-    for (const entry of prepared) {
-      statement.run(license, entry.id, entry.image, entry.thumbnail)
-      if (entry.angle === 'portrait') portraitId = entry.id
-      else images[entry.angle] = entry.id
-    }
-    const asset = insert(license, { ...current, images, portraitId, reviewed: false, version: current.version + 1, updatedAt: new Date().toISOString() })
-    complete?.({ id: asset.id, version: asset.version })
+    const result = action()
     db.exec('COMMIT')
-    return asset
+    return result
   } catch (error) {
     db.exec('ROLLBACK')
     throw error
   }
+}
+
+export function saveAssetViews(license: string, input: AssetVersion, views: ReadonlyMap<AssetImageSlot, Buffer>, complete?: (asset: AssetVersion) => void) {
+  return assetTransaction(() => applyAssetViews(license, requireCurrentAsset(license, input), views, complete))
+}
+
+/** A new asset is visible only after its generated images and the successful job have committed. */
+export function saveNewAssetViews(license: string, id: string, draft: AssetDraft, scope: AssetScope,
+  views: ReadonlyMap<AssetImageSlot, Buffer>, complete: (asset: AssetVersion) => void) {
+  return assetTransaction(() => applyAssetViews(license, generatedPersonalAsset(license, id, draft, scope), views, complete))
 }
 
 export function approveAssetViews(license: string, input: AssetVersion) {

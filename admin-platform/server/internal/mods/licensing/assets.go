@@ -58,7 +58,7 @@ func configuredAssets() *privateAssets {
 }
 
 var errAssetStorage = &fault{503, "STORAGE_UNAVAILABLE", "私有素材存储暂不可用"}
-var errDramaObjectStorage = &fault{503, "DRAMA_OBJECT_STORAGE_REQUIRED", "剧情解析需要可签发公网 HTTPS 地址的私有对象存储"}
+var errDramaObjectStorage = &fault{503, "DRAMA_OBJECT_STORAGE_REQUIRED", "服务端未配置可用的公网 HTTPS 私有对象存储，无法上传新的剧情解析原片"}
 
 func checksumHeader(sha string) string {
 	digest, _ := hex.DecodeString(sha)
@@ -203,19 +203,77 @@ func (s *Service) createUpload(c *gin.Context) {
 		if !input.Consented || !allowedContent(input.Purpose, input.ContentType) || !validSHA(input.SHA256) || input.SizeBytes <= 0 || input.SizeBytes > max {
 			return CloudAsset{}, bad("请确认上传授权并检查文件类型、大小和 SHA-256")
 		}
+		if task.ConfigVersion == dramaMaterialConfig {
+			if !directVideo {
+				return CloudAsset{}, bad("原片校验任务仅接收分集原片")
+			}
+			var episode ProductionEpisode
+			if err := tx.Where("task_id = ? AND number = 1", task.ID).Take(&episode).Error; err != nil {
+				return CloudAsset{}, err
+			}
+			if !episode.matchesDramaSource(dramaSourceFingerprint{input.SHA256, input.SizeBytes, input.ContentType}) {
+				return CloudAsset{}, errDramaSourceMismatch
+			}
+		}
 		file := CloudAsset{LicenseID: &p.card.ID, TaskID: &task.ID, Purpose: input.Purpose, ContentType: input.ContentType,
 			SizeBytes: input.SizeBytes, SHA256: input.SHA256}
-		if directVideo && s.files.localDefault {
-			allowed, err := s.canUploadDramaSample(tx, file)
-			if err != nil {
-				return file, err
-			}
-			if !allowed {
-				return file, errDramaObjectStorage
-			}
+		if directVideo {
+			return s.registerDramaUpload(tx, file)
 		}
 		return s.files.register(tx, file)
 	})
+}
+
+func (s *Service) registerDramaUpload(tx *gorm.DB, file CloudAsset) (CloudAsset, error) {
+	var candidates []CloudAsset
+	if err := tx.Where("license_id = ? AND purpose = 'source_video' AND state = 'ready' AND sha256 = ? AND size_bytes = ? AND content_type = ? AND COALESCE(storage_backend, '') = '' AND storage_version <> ''",
+		*file.LicenseID, file.SHA256, file.SizeBytes, file.ContentType).
+		Order("created_at DESC").Limit(12).Find(&candidates).Error; err != nil {
+		return file, err
+	}
+	ctx := tx.Statement.Context
+	for _, candidate := range candidates {
+		store, err := s.files.storageFor(tx, candidate)
+		if err != nil {
+			continue
+		}
+		link, err := store.download(ctx, candidate, time.Minute)
+		if err != nil || !validDramaSourceURL(link) {
+			continue
+		}
+		if _, verified, err := store.verify(ctx, candidate.storageKey(), candidate.StorageVersion, file.SHA256, file.SizeBytes); err == nil && verified {
+			file.State, file.StorageProfileID, file.ObjectKey, file.StorageVersion = "ready", candidate.StorageProfileID, candidate.storageKey(), candidate.StorageVersion
+			return createFileRecord(tx, file)
+		}
+	}
+	if s.files.localDefault {
+		allowed, err := s.canUploadDramaSample(tx, file)
+		if err != nil {
+			return file, err
+		}
+		if allowed {
+			// Compatibility for earlier clients uploading configured samples before quoting.
+			return s.files.register(tx, file)
+		}
+	}
+	profile, err := s.files.defaultObjectStorage(tx)
+	if err != nil {
+		return file, errDramaObjectStorage
+	}
+	store, err := s.files.s3Storage(tx, profile)
+	if err != nil {
+		return file, errDramaObjectStorage
+	}
+	// Check the advertised origin before registering a pending object or asking the desktop to send bytes.
+	probe := file
+	probe.ID, probe.ExpiresAt = newID(), time.Now().UTC().Add(time.Minute)
+	grant, err := store.upload(ctx, probe)
+	link, _ := grant["url"].(string)
+	if err != nil || !validDramaSourceURL(link) {
+		return file, errDramaObjectStorage
+	}
+	file.StorageProfileID = profile
+	return createFileRecord(tx, file)
 }
 
 func (s *Service) uploadGrant(c *gin.Context) {

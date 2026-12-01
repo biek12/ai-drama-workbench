@@ -11,7 +11,8 @@ const timeline = computed(() => {
   let total = 0
   const segments = props.shots.map((shot, index) => {
     const start = total
-    total += Math.max(1, Math.min(60, shot.duration || 1))
+    const [minimum, maximum] = shot.source ? [0.001, 7200] : [1, 60]
+    total += Math.max(minimum, Math.min(maximum, shot.duration || minimum))
     return { shot, index, start, end: total }
   })
   return { segments, total }

@@ -8,10 +8,10 @@ import { RouteName } from '../../router/names'
 import { formatMediaSize } from '../../stores/production'
 import ProjectAssetPanel from './ProjectAssetPanel.vue'
 import EpisodeStoryboardReview from './EpisodeStoryboardReview.vue'
+import EpisodeReverseDrawer from './EpisodeReverseDrawer.vue'
 import { useScriptFactoryDetailPage } from './useScriptFactoryDetailPage'
 
 const {
-  analysisSettings,
   adding,
   addEpisodes,
   assetPanel,
@@ -21,7 +21,6 @@ const {
   closeScript,
   closesTarget,
   compactHeader,
-  complete,
   control,
   currentGenre,
   demo,
@@ -32,12 +31,14 @@ const {
   dramaId,
   eligible,
   episodeLabel,
+  episodeRuns,
   episodes,
   error,
   exportEpisode,
   exportFinal,
   exportOpen,
   exportOptions,
+  exportOriginal,
   fullAdaptation,
   fullOriginal,
   header,
@@ -45,13 +46,11 @@ const {
   imported,
   infoOpen,
   labels,
-  loadWhiteModelRuntime,
   logOpen,
-  manageWhiteModel,
   minBudget,
-  needsStageBudget,
   openExport,
   openInfo,
+  openReverse,
   openStage,
   outputPanel,
   positionVideo,
@@ -73,9 +72,12 @@ const {
   refresh,
   refreshing,
   repeat,
-  rerunWhiteModel,
+  reverseEpisode,
+  reverseOpen,
+  reverseView,
   runs,
   running,
+  runReverse,
   runStage,
   saveInfo,
   saveScript,
@@ -85,6 +87,7 @@ const {
   scriptOpen,
   scriptShot,
   scriptShotOptions,
+  scriptRevision,
   scriptText,
   scriptTitle,
   selectedEpisodes,
@@ -92,10 +95,8 @@ const {
   shareProject,
   showProjectAssets,
   sourceOpen,
-  stageNotes,
   stageStatus,
   stageStyles,
-  stages,
   statusText,
   styleOptions,
   stylesError,
@@ -106,28 +107,20 @@ const {
   targetOptions,
   title,
   totals,
-  transcribe,
   updateProduct,
   updateVideo,
   video,
   videoPresets,
   working,
-  whiteModelEstimate,
-  whiteModelMode,
-  whiteModelPriceError,
-  whiteModelPricePending,
-  whiteModelRuntime,
-  whiteModelRuntimeError,
-  whiteModelRuntimePending,
-  whiteModelShot,
 } = useScriptFactoryDetailPage()
 
 const cloudStatusText: Record<NonNullable<WorkflowSummary['cloudState']>, string> = {
+  verifying_source: '校验原片', matching: '查找已有解析', uploading: '上传原片',
   queued: '云端排队', running: '等待云端反馈', cached: '正在读取历史解析结果', volc_queued: '火山排队中',
   volc_running: '火山解析中', volc_archiving: '火山解析完成，正在保存结果', downloading: '正在下载解析结果',
 }
 
-const queueRuns = computed(() => [...runs.value].sort((a, b) => {
+const queueRuns = computed(() => runs.value.filter(({ through }) => through !== 'whiteModel' && through !== 'cuts').sort((a, b) => {
   const rank = (run: typeof a) => run.queuePosition ?? (working(run) ? 0 : Number.MAX_SAFE_INTEGER)
   return rank(a) - rank(b)
 }))
@@ -175,17 +168,27 @@ function playSourceShot(shot: WorkflowShot) {
           <p>{{ episodes.length ? episodes.length + ' 集已就绪' : '请添加原片分集' }}</p>
           <div class="pipeline-card-actions"><a-button size="small" @click="sourceOpen = true">上传剧集</a-button></div>
         </article>
-        <article v-for="(stage, index) in stages" :key="stage.key" class="pipeline-card">
-          <div class="pipeline-card-meta"><span>0{{ index + 2 }}</span><b :data-status="stageStatus(stage.key)">{{ statusText[stageStatus(stage.key)] }}</b></div>
-          <h2>{{ stage.title }}</h2>
-          <p>{{ stageNotes[stage.key as keyof typeof stageNotes] }}</p>
+        <article class="pipeline-card">
+          <div class="pipeline-card-meta"><span>02</span><b :data-status="stageStatus('script')">{{ statusText[stageStatus('script')] }}</b></div>
+          <h2>剧本反推与角色提取</h2>
+          <p>{{ totals.original }}/{{ episodes.length }} 集已完成</p>
+          <div class="pipeline-card-actions"><a-button type="primary" size="small" @click="openReverse()">反推剧本</a-button></div>
+        </article>
+        <article class="pipeline-card">
+          <div class="pipeline-card-meta"><span>03</span><b :data-status="totals.original ? 'done' : 'pending'">{{ totals.original ? '原片可查看' : '待反推' }}</b></div>
+          <h2>人物 / 道具 / 场景</h2>
+          <div class="pipeline-card-actions"><a-button size="small" @click="openReverse('assets')">查看原片素材</a-button></div>
+        </article>
+        <article class="pipeline-card">
+          <div class="pipeline-card-meta"><span>04</span><b :data-status="stageStatus('adaptation')">{{ statusText[stageStatus('adaptation')] }}</b></div>
+          <h2>改编剧本与分镜</h2>
           <div class="pipeline-card-actions">
-            <a-button size="small" type="primary" :disabled="!episodes.some(({ name }) => eligible(stage.key, runs.find(({ episode }) => episode === name))) || running"
-              @click="openStage(stage.key)">{{ complete(stage.key) ? stage.again : stage.start }}</a-button>
+            <a-button type="primary" size="small" :disabled="!runs.some((run) => eligible('adaptation', run)) || running"
+              @click="openStage('adaptation')">生成改编分镜</a-button>
           </div>
         </article>
         <article class="pipeline-card pipeline-render">
-          <div class="pipeline-card-meta"><span>07</span><b :data-status="stageStatus('stills', 'pipelineVideo')">{{ statusText[stageStatus('stills', 'pipelineVideo')] }}</b></div>
+          <div class="pipeline-card-meta"><span>05</span><b :data-status="stageStatus('stills', 'pipelineVideo')">{{ statusText[stageStatus('stills', 'pipelineVideo')] }}</b></div>
           <h2>分镜画面 + 视频</h2>
           <p>{{ totals.images }}/{{ totals.boards }} 画面 · {{ totals.videos }}/{{ totals.boards }} 视频</p>
           <a-button class="pipeline-style-button" type="link" size="small" @click="openInfo">剧目风格 · {{ projectStyle.name }} · v{{ projectStyle.version }}</a-button>
@@ -209,9 +212,8 @@ function playSourceShot(shot: WorkflowShot) {
           </div>
         </article>
         <article class="pipeline-card">
-          <div class="pipeline-card-meta"><span>08</span><b :data-status="stageStatus('pipelineExport')">{{ statusText[stageStatus('pipelineExport')] }}</b></div>
+          <div class="pipeline-card-meta"><span>06</span><b :data-status="stageStatus('pipelineExport')">{{ statusText[stageStatus('pipelineExport')] }}</b></div>
           <h2>成片导出</h2>
-          <p>FFmpeg 合成分镜、音轨与字幕</p>
           <div class="pipeline-card-actions"><a-button size="small" :disabled="!canExport" @click="openExport">导出成片</a-button></div>
         </article>
       </div>
@@ -239,31 +241,27 @@ function playSourceShot(shot: WorkflowShot) {
               </div>
               <div v-if="run.scriptReady" class="pipeline-row">
                 <a-tag>原版反推</a-tag><div><strong>{{ episodeLabel(run.episode) }}</strong><small>{{ run.scriptLength ?? 0 }} 字 · {{ run.shotCount }} 个原片镜头</small></div>
-                <a-button type="link" size="small" @click="readScript('original', run)">阅读 <ArrowRightOutlined /></a-button>
+                <a-button type="link" size="small" @click="openReverse('script', run.episode)">阅读 <ArrowRightOutlined /></a-button>
               </div>
             </template>
           </a-tab-pane>
           <a-tab-pane key="shots" tab="分镜">
-            <a-empty v-if="!totals.boards && !runs.some((run) => run.physicalCuts)" description="本地切镜完成后可回看片段并确认切点" />
-            <div v-for="run in runs.filter((item) => item.physicalCuts)" :key="'source-' + run.episode" class="pipeline-row">
+            <a-empty v-if="!totals.boards && !totals.original" description="暂无分镜" />
+            <div v-for="run in runs.filter((item) => item.scriptReady)" :key="'source-' + run.episode" class="pipeline-row">
               <a-tag>原片分镜</a-tag>
-              <div><strong>{{ episodeLabel(run.episode) }}</strong><small>{{ run.shotCount }} 镜 · {{ run.stageStates?.cuts === 'failed' ? '切割失败' : run.physicalCuts?.confirmed ? '已确认切点' : '待确认切点' }}<template v-if="run.characterCount"> · {{ run.characterCount }} 个角色</template></small></div>
-              <a-button type="link" size="small" @click="readProduct('source', run.episode)">查看片段与角色 <ArrowRightOutlined /></a-button>
+              <div><strong>{{ episodeLabel(run.episode) }}</strong><small>{{ run.shotCount }} 镜</small></div>
+              <RouteButton v-if="run.analysisImport?.sourceCatalog" type="link" size="small" :to="{ name: RouteName.storyboardCanvas, params: { canvasId: run.analysisImport.canvasId } }">打开分镜画布</RouteButton>
+              <a-button v-else type="link" size="small" @click="openReverse('script', run.episode)">查看本集</a-button>
             </div>
             <div v-for="run in runs.filter((item) => item.pipeline?.boards)" :key="run.episode" class="pipeline-row">
               <a-tag>改编分镜</a-tag>
               <div><strong>{{ episodeLabel(run.episode) }}</strong><small>{{ run.pipeline?.boards }} 镜<template v-if="run.pipeline?.adaptationReview"> · {{ run.pipeline.adaptationReview.confirmed ? '已确认' : '待审核' }}</template><template v-if="run.pipeline?.videos"> · {{ run.pipeline.videos }} 条视频</template></small></div>
               <a-button type="link" size="small" @click="readProduct('shots', run.episode)">{{ run.pipeline?.adaptationReview ? '查看分镜表' : '查看' }} <ArrowRightOutlined /></a-button>
             </div>
-            <div v-for="run in runs.filter((item) => item.whiteModels?.generated || item.through === 'whiteModel')" :key="'white-' + run.episode" class="pipeline-row">
-              <a-tag>白模</a-tag>
-              <div><strong>{{ episodeLabel(run.episode) }}</strong><small>{{ run.whiteModels?.generated ?? 0 }}/{{ run.shotCount }} 镜已生成 · {{ run.whiteModels?.reviewed ?? 0 }} 镜已确认</small></div>
-              <a-button type="link" size="small" @click="readProduct('whiteModel', run.episode)">校对白模 <ArrowRightOutlined /></a-button>
-            </div>
           </a-tab-pane>
           <a-tab-pane key="assets" tab="素材">
             <ProjectAssetPanel v-if="tab === 'assets'" ref="assetPanel" :drama-id="dramaId" />
-            <a-empty v-if="!totals.assets" description="分镜拆解后可在这里查看本剧提取的人物、场景和道具" />
+            <a-button v-if="runs.some((run) => eligible('artwork', run))" size="small" @click="openStage('artwork')">生成改编素材</a-button>
             <div v-for="run in runs.filter((item) => item.pipeline?.assets)" :key="run.episode" class="pipeline-row">
               <a-tag>剧内素材</a-tag><div><strong>{{ episodeLabel(run.episode) }}</strong><small>{{ run.pipeline?.artwork }}/{{ run.pipeline?.assets }} 已出图</small></div>
               <a-button type="link" size="small" @click="readProduct('assets', run.episode)">查看 <ArrowRightOutlined /></a-button>
@@ -323,72 +321,22 @@ function playSourceShot(shot: WorkflowShot) {
     <p>下载项目资料 JSON，包含剧本、分镜、资产描述和项目信息。视频可在「成片」中另存。</p>
   </a-modal>
 
+  <EpisodeReverseDrawer :open="reverseOpen" :view="reverseView" :rows="episodeRuns" :initial-episode="reverseEpisode" :demo="demo" :busy="running" :script-revision="scriptRevision"
+    @close="reverseOpen = false" @run="runReverse" @control="control" @edit="(run) => readScript('original', run)" @export="exportOriginal" />
+
   <a-modal :open="!!target" :title="target ? labels[target] : ''" ok-text="开始处理" cancel-text="取消"
     :confirm-loading="running" :closable="!running" :mask-closable="!running" :keyboard="!running"
     :cancel-button-props="{ disabled: running }"
-    :ok-button-props="{ disabled: !selectedEpisodes.length || needsStageBudget && (!budget || budget < minBudget || budget > 10000)
-      || target === 'whiteModel' && (whiteModelRuntimePending || !whiteModelRuntime?.analyzer || !whiteModelRuntime?.blender) }"
+    :ok-button-props="{ disabled: !selectedEpisodes.length || !budget || budget < minBudget || budget > 10000 }"
     @update:open="closesTarget" @ok="runStage">
     <a-form layout="vertical">
-      <a-form-item v-if="whiteModelShot && target === 'whiteModel'" label="处理镜头">{{ episodeLabel(whiteModelShot.episode) }} · 第 {{ whiteModelShot.number }} 镜</a-form-item>
-      <a-form-item v-else label="处理分集"><a-select v-model:value="selectedEpisodes" aria-label="处理分集" mode="multiple" :max-tag-count="4" :options="targetOptions" /></a-form-item>
-      <template v-if="target === 'whiteModel'">
-        <a-form-item label="处理方式">
-          <a-radio-group v-model:value="whiteModelMode" :disabled="running" aria-label="白模处理方式">
-            <a-radio-button value="local">本地算法处理</a-radio-button>
-            <a-radio-button value="ai">AI Agent 辅助处理</a-radio-button>
-          </a-radio-group>
-        </a-form-item>
-        <p v-if="whiteModelMode === 'ai'" class="pipeline-muted">每镜最多分析三轮，每轮最多发送五张带时间戳的关键帧和必要轨迹摘要到工作台 AI 服务。渲染在本机执行。</p>
-        <p v-else class="pipeline-muted">运行组件就绪后可离线生成。原片、抽帧和白模均保存在本机。</p>
-        <p v-if="whiteModelMode === 'ai'" class="pipeline-muted" role="status">
-          {{ whiteModelPricePending ? '正在读取分镜单价' : whiteModelPriceError ? '暂时无法预估费用，提交时以服务端报价为准。' : whiteModelEstimate }}
-        </p>
-        <a-alert v-if="whiteModelRuntimeError" class="dialog-alert" type="error" show-icon :message="whiteModelRuntimeError" />
-        <a-alert v-if="whiteModelRuntime && !whiteModelRuntime.analyzer" class="dialog-alert" type="warning" show-icon
-          :message="whiteModelRuntime.supported ? '缺少本地白模分析组件，请安装完整版本' : '白模生成目前支持 Windows x64'" />
-        <div v-if="whiteModelRuntime?.analyzer && !whiteModelRuntime.blender" class="white-model-runtime">
-          <p>需要 Blender {{ whiteModelRuntime.version }} 便携组件，下载约 380 MB。</p>
-          <a-space wrap>
-            <a-button :disabled="whiteModelRuntimePending" @click="loadWhiteModelRuntime('download')">下载 Blender 组件</a-button>
-            <a-button :disabled="whiteModelRuntimePending" @click="loadWhiteModelRuntime('archive')">导入官方 ZIP</a-button>
-          </a-space>
-        </div>
-        <p v-if="whiteModelRuntimePending" class="pipeline-muted" role="status"><a-spin size="small" /> 正在检查或准备运行组件</p>
-      </template>
-      <a-form-item v-if="target !== 'pipelineExport' && needsStageBudget" label="每集累计报价预算（元）">
+      <a-form-item label="处理分集"><a-select v-model:value="selectedEpisodes" aria-label="处理分集" mode="multiple" :max-tag-count="4" :options="targetOptions" /></a-form-item>
+      <a-form-item label="每集累计报价预算（元）">
         <a-input-number v-model:value="budget" aria-label="每集累计报价预算（元）" :min="minBudget" :max="10000" :precision="2" />
       </a-form-item>
-      <template v-if="target === 'script' && !demo">
-        <a-form-item label="剧情解析方式">
-          <a-select v-model:value="analysisSettings.mode" aria-label="剧情解析方式" :disabled="running"
-            :options="[{ value: 'previous', label: '沿用各集的上次选择' }, { value: 'frames', label: '逐镜画面分析' },
-              { value: 'volc', label: '火山 AI MediaKit · 剧本还原' }, { value: 'aliyun', label: '阿里云 ADB · 视频分镜' }]" />
-        </a-form-item>
-        <template v-if="analysisSettings.mode === 'volc' || analysisSettings.mode === 'aliyun'">
-          <p class="pipeline-muted">启动后将上传所选分集的完整 MP4 或 MOV 原片，按视频时长报价。解析未覆盖的镜头会补做逐镜画面分析，费用计入同一预算。</p>
-          <p v-if="analysisSettings.mode === 'volc'" class="pipeline-muted">火山剧本还原适用于真人实拍原片，画面须带清晰的硬字幕。</p>
-          <details v-if="analysisSettings.mode === 'volc'">
-            <summary>自定义火山 Markdown 剧本格式</summary>
-            <a-form-item label="排版要求">
-              <a-textarea v-model:value="analysisSettings.instructions" :maxlength="4096" :rows="2" aria-label="排版要求" />
-            </a-form-item>
-            <a-form-item label="版式样例">
-              <a-textarea v-model:value="analysisSettings.example" :maxlength="16384" :rows="3" aria-label="版式样例" />
-            </a-form-item>
-          </details>
-        </template>
-        <p v-else-if="analysisSettings.mode === 'previous'" class="pipeline-muted">已选择云端服务的分集会沿用该服务，首次处理的分集使用逐镜画面分析。</p>
-        <a-form-item v-if="analysisSettings.mode === 'frames'">
-          <a-checkbox v-model:checked="transcribe">本地未取得对白时，允许上传音轨进行云端转写</a-checkbox>
-        </a-form-item>
-      </template>
-      <a-checkbox v-if="target && !whiteModelShot && !['cuts', 'adaptation', 'pipelineExport'].includes(target)" v-model:checked="repeat">重新处理已完成分集</a-checkbox>
+      <a-checkbox v-if="target && !['adaptation', 'pipelineExport'].includes(target)" v-model:checked="repeat">重新处理已完成分集</a-checkbox>
     </a-form>
-    <p v-if="target === 'cuts'" class="pipeline-muted">在本机生成 MP4 片段。已有反推结果的分集切割后需要重新反推。</p>
-    <a-alert v-if="repeat && ['script', 'adaptation', 'boards', 'pipelineVideo'].includes(target ?? '')" class="dialog-alert" type="warning" show-icon
-      message="重新处理会更新当前结果，依赖这些结果的下游阶段需要重新生成。" />
-    <p v-if="stageStyles.length" class="pipeline-muted">本次使用风格 · {{ stageStyles.join('、') }}</p>
+    <p v-if="stageStyles.length" class="pipeline-muted">{{ stageStyles.join('、') }}</p>
   </a-modal>
 
   <a-modal v-model:open="exportOpen" title="导出成片" :ok-text="runs.find(({ episode }) => episode === exportEpisode)?.pipeline?.preview ? '保存 MP4' : '合成成片'"
@@ -417,52 +365,15 @@ function playSourceShot(shot: WorkflowShot) {
     </template>
   </a-modal>
 
-  <a-modal v-model:open="productOpen" :title="(product ? episodeLabel(product.episode) + ' · ' : '') + ({ source: '原片分镜', shots: '改编分镜', whiteModel: '白模校对', assets: '素材', final: '成片' }[productTab])"
-    :width="productTab === 'shots' || productTab === 'whiteModel' ? 'min(1120px, 94vw)' : '880px'" :footer="null">
+  <a-modal v-model:open="productOpen" :title="(product ? episodeLabel(product.episode) + ' · ' : '') + ({ shots: '改编分镜', assets: '素材', final: '成片' }[productTab])"
+    :width="productTab === 'shots' ? 'min(1120px, 94vw)' : '880px'" :footer="null">
     <a-spin :spinning="productPending">
-      <p v-if="product?.pipeline?.stylePreset && productTab !== 'final' && productTab !== 'whiteModel'" class="pipeline-muted">
+      <p v-if="product?.pipeline?.stylePreset && productTab !== 'final'" class="pipeline-muted">
         分集风格 · {{ product.pipeline.stylePreset.name }} · v{{ product.pipeline.stylePreset.version }}
       </p>
-      <EpisodeStoryboardReview v-if="product && (productTab === 'source' || productTab === 'shots' && product.pipeline?.adaptationReview)"
-        :key="product.id + ':' + product.revision + ':' + productTab" :workflow="product" :mode="productTab === 'source' ? 'source' : 'adaptation'"
+      <EpisodeStoryboardReview v-if="product && productTab === 'shots' && product.pipeline?.adaptationReview"
+        :key="product.id + ':' + product.revision + ':' + productTab" :workflow="product" mode="adaptation"
         @updated="updateProduct" @play="playSourceShot" @image="(url, title) => image = { url, title }" />
-      <section v-if="productTab === 'whiteModel' && product" class="white-model-results" aria-label="白模镜头列表">
-        <a-alert v-if="product.error && product.through === 'whiteModel'" type="warning" show-icon :message="product.error" />
-        <a-collapse :bordered="false">
-          <a-collapse-panel v-for="(shot, index) in product.shots" :key="shot.id">
-            <template #header>
-              <a-space wrap>
-                <strong>第 {{ index + 1 }} 镜</strong>
-                <span>{{ shot.beginSeconds?.toFixed(2) }}–{{ shot.endSeconds?.toFixed(2) }} 秒</span>
-                <a-tag v-if="shot.whiteModelError" color="red">处理失败</a-tag>
-                <a-tag v-if="shot.whiteModel" :color="shot.whiteModel.reviewed ? 'green' : 'orange'">{{ shot.whiteModel.reviewed ? '已确认' : '待校对' }}</a-tag>
-                <a-tag v-else-if="!shot.whiteModelError">待生成</a-tag>
-              </a-space>
-            </template>
-            <a-alert v-if="shot.whiteModelError" class="dialog-alert" type="error" show-icon :message="shot.whiteModelError" />
-            <template v-if="shot.whiteModel">
-              <div class="white-model-media">
-                <figure><figcaption>原片片段</figcaption><video :src="shot.sourceClip" controls preload="none" playsinline /></figure>
-                <figure><figcaption>灰白模 · {{ shot.whiteModel.mode === 'ai' ? 'AI Agent 辅助' : '本地算法' }}</figcaption>
-                  <video :src="shot.whiteModel.video" controls preload="none" playsinline />
-                </figure>
-              </div>
-              <p>运镜 · {{ shot.whiteModel.camera }}<br>走位 · {{ shot.whiteModel.blocking }}</p>
-              <ul v-if="shot.whiteModel.warnings.length"><li v-for="warning in shot.whiteModel.warnings" :key="warning">{{ warning }}</li></ul>
-              <details v-if="shot.whiteModel.comparison" class="white-model-comparison">
-                <summary>查看起幅、中段和落幅对照</summary>
-                <img :src="shot.whiteModel.comparison" alt="左侧原片画面，右侧白模画面" loading="lazy" />
-              </details>
-            </template>
-            <a-space wrap>
-              <a-button :disabled="working(product) || saving" @click="rerunWhiteModel(shot, index)">{{ shot.whiteModel || shot.whiteModelError ? '重新处理本镜' : '生成本镜' }}</a-button>
-              <a-button v-if="shot.whiteModel && !shot.whiteModel.reviewed" type="primary"
-                :disabled="working(product) || saving" @click="manageWhiteModel(shot, 'review')">校对完成，锁定版本</a-button>
-              <a-button v-if="shot.whiteModel?.reviewed" type="primary" :disabled="saving" @click="manageWhiteModel(shot, 'export')">导出白模交付包</a-button>
-            </a-space>
-          </a-collapse-panel>
-        </a-collapse>
-      </section>
       <div v-if="productTab === 'shots' && (!product?.pipeline?.adaptationReview || product.pipeline.boards.some(({ image, video }) => image || video))" class="pipeline-gallery">
         <article v-for="(board, index) in product?.pipeline?.boards" v-show="!product?.pipeline?.adaptationReview || board.image || board.video" :key="board.id">
           <button v-if="board.image" class="pipeline-thumb" type="button" @click="image = { title: '分镜 ' + (index + 1), url: board.image }">
@@ -499,7 +410,7 @@ function playSourceShot(shot: WorkflowShot) {
   </a-modal>
 
   <a-drawer v-model:open="logOpen" title="任务队列" width="min(540px, 100%)">
-    <a-empty v-if="!runs.length" description="还没有分镜任务" />
+    <a-empty v-if="!queueRuns.length" description="还没有处理任务" />
     <div v-for="run in queueRuns" :key="run.episode" class="pipeline-log-row">
       <strong>{{ episodeLabel(run.episode) }}</strong>
       <p>{{ run.stage || (run.through && labels[run.through]) || '逆向流水线' }} · {{ run.state === 'paused' && run.scriptReady && run.through === 'script' ? '已完成' : workflowLabels[run.state] }}

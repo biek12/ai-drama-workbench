@@ -58,7 +58,7 @@ type dramaCacheChoice struct {
 
 // Callers hold the current card's write lock. It serializes decisions for the
 // same video across separate tasks, linked devices, and submission retries.
-func (s *Service) chooseDramaResult(tx *gorm.DB, licenseID, key string, now time.Time) (dramaCacheChoice, error) {
+func (s *Service) chooseDramaResult(tx *gorm.DB, licenseID, key string, now time.Time, metadataOnly bool) (dramaCacheChoice, error) {
 	var choice dramaCacheChoice
 	if key == "" {
 		return choice, nil
@@ -88,6 +88,18 @@ func (s *Service) chooseDramaResult(tx *gorm.DB, licenseID, key string, now time
 			if file.ID == "" || file.StorageVersion == "" {
 				continue
 			}
+			// A claimed digest can reuse operator samples or results already accessible to this license.
+			// A new license must still prove possession by transferring and verifying its source.
+			if metadataOnly && scope != dramaSharedSamples && (file.LicenseID == nil || *file.LicenseID != licenseID) {
+				var prior AIJob
+				if err := jobs.Session(&gorm.Session{}).Select("id").Where("result_file_id IS NOT NULL AND state = 'succeeded'").
+					Limit(1).Find(&prior).Error; err != nil {
+					return choice, err
+				}
+				if prior.ID == "" {
+					continue
+				}
+			}
 			store, err := s.files.storageFor(tx, file)
 			if err != nil {
 				return choice, err
@@ -109,7 +121,7 @@ func (s *Service) chooseDramaResult(tx *gorm.DB, licenseID, key string, now time
 			break
 		}
 	}
-	if choice.file.ID == "" {
+	if choice.file.ID == "" || metadataOnly {
 		return choice, nil
 	}
 	var recent, refresh AIJob

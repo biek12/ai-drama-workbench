@@ -60,7 +60,7 @@ func TestDramaSignedTransferAndSettlement(t *testing.T) {
 	video := dramaTransferVideo(t)
 	packageBytes := dramaTestPackage(t, map[string]string{"result.json": `{"Plot":"测试剧情","Scenes":[]}`, "script.md": "# 测试"})
 	videoHash := hash(string(video))
-	schema := []any{&LicenseBatch{}, &LicenseCard{}, &LicenseDevice{}, &LicenseSession{}, &LicenseEvent{}, &OperationReceipt{}, &ProductionTask{}, &ProductionEpisode{},
+	schema := []any{&LicenseBatch{}, &LicenseCard{}, &LicenseDevice{}, &LicenseSession{}, &LicenseEvent{}, &OperationReceipt{}, &ProductionTask{}, &ProductionEpisode{}, &ProductionEvent{},
 		&AIProvider{}, &AICapabilityPolicy{}, &AIPriceVersion{}, &AIQuote{}, &AIJob{}, &AIAttempt{}, &ReconciliationCase{}, &CloudAsset{},
 		&AssetStorageProfile{}, &AssetStorageDefault{}, &LicenseWallet{}, &LicenseLedgerEntry{}, &AIBalanceGrant{}, &AIBalanceAllocation{}, &DramaResultCache{}}
 	db, err := gormx.New(gormx.Config{DBType: "sqlite3", DSN: filepath.Join(t.TempDir(), "transfers.db"), MaxOpenConns: 1, MaxIdleConns: 1})
@@ -162,9 +162,7 @@ func TestDramaSignedTransferAndSettlement(t *testing.T) {
 	priceMicros := int64(60000)
 	price := AIPriceVersion{ID: newID(), Capability: dramaAnalysis, Version: "fixture", Unit: aiMoneyUnit, Meter: aiDurationMeter,
 		PriceMicros: &priceMicros, State: "published", EffectiveAt: &now}
-	task := ProductionTask{ID: newID(), LicenseID: card.ID, BatchID: licenseBatch.ID, DeviceID: device.ID, Kind: "materials", State: "waiting", EpisodeCount: 1, Revision: 1}
-	episode := ProductionEpisode{ID: newID(), TaskID: task.ID, Number: 1, Fingerprint: videoHash, DurationMS: 2000, State: "waiting"}
-	for _, record := range []any{&licenseBatch, &card, &device, &login, &provider, &price, &task, &episode} {
+	for _, record := range []any{&licenseBatch, &card, &device, &login, &provider, &price} {
 		if err := db.Create(record).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -206,14 +204,57 @@ func TestDramaSignedTransferAndSettlement(t *testing.T) {
 		Headers http.Header
 		SHA256  string
 	}
+	register := func(size int64, status int) taskDetails {
+		t.Helper()
+		var task taskDetails
+		call("POST", desktop+"/tasks", gin.H{"title": "fixture", "kind": "materials", "config_version": dramaMaterialConfig,
+			"config_hash": hash("test-config"), "episodes": []gin.H{{"input_fingerprint": videoHash, "duration_ms": 2000,
+				"source_size_bytes": size, "source_content_type": "video/mp4"}}}, status, &task)
+		return task
+	}
+	register(0, 400)
+	registered := register(int64(len(video)), 200)
+	task := registered.ProductionTask
+	if len(registered.Episodes) != 1 || !registered.Episodes[0].matchesDramaSource(dramaSourceFingerprint{videoHash, int64(len(video)), "video/mp4"}) {
+		t.Fatalf("task did not return the registered source: %+v", registered.Episodes)
+	}
+	episode := registered.Episodes[0]
+	taskPath := desktop + "/tasks/" + task.ID
 	uploadInput := gin.H{"task_id": task.ID, "purpose": "source_video", "content_type": "video/mp4", "sha256": videoHash,
 		"size_bytes": len(video), "consented": true}
+	checkSource := func(taskID, episodeID string, source dramaSourceFingerprint, status int, result any) {
+		t.Helper()
+		call("POST", desktop+"/tasks/"+taskID+"/ai-quotes", gin.H{"episode_id": episodeID, "capability": dramaAnalysis,
+			"drama_source": source,
+			"input":        gin.H{"provider": "volc"}}, status, result)
+	}
+	preflight := func(taskID, episodeID string, status int, result any) {
+		t.Helper()
+		checkSource(taskID, episodeID, dramaSourceFingerprint{videoHash, int64(len(video)), "video/mp4"}, status, result)
+	}
+	preflight(task.ID, episode.ID, 409, nil)
 	service.files.localDefault = true
+	objectStore := service.files.legacy
+	service.files.legacy = nil
+	// Mismatches must be rejected before any storage lookup or grant.
+	for _, source := range []dramaSourceFingerprint{{hash("different"), int64(len(video)), "video/mp4"},
+		{videoHash, int64(len(video)) + 1, "video/mp4"}, {videoHash, int64(len(video)), "video/quicktime"}} {
+		checkSource(task.ID, episode.ID, source, 409, nil)
+		call("POST", desktop+"/uploads", gin.H{"task_id": task.ID, "purpose": "source_video", "content_type": source.ContentType,
+			"sha256": source.SHA256, "size_bytes": source.SizeBytes, "consented": true}, 409, nil)
+	}
+	var pending int64
+	if err := db.Model(&CloudAsset{}).Where("task_id = ?", task.ID).Count(&pending).Error; err != nil || pending != 0 {
+		t.Fatalf("mismatched sources created file records: %d %v", pending, err)
+	}
 	call("POST", desktop+"/uploads", uploadInput, 503, nil)
-	service.files.localDefault = false
+	service.files.legacy = objectStore
 	// Registration accepts the desktop's 2 GiB limit without transporting that fixture.
+	limitTask := register(2<<30, 200)
+	uploadInput["task_id"] = limitTask.ID
 	uploadInput["size_bytes"] = int64(2 << 30)
 	call("POST", desktop+"/uploads", uploadInput, 200, nil)
+	uploadInput["task_id"] = task.ID
 	uploadInput["size_bytes"] = len(video)
 	var source CloudAsset
 	call("POST", desktop+"/uploads", uploadInput, 200, &source)
@@ -237,9 +278,14 @@ func TestDramaSignedTransferAndSettlement(t *testing.T) {
 	if err := db.Take(&source, "id = ?", source.ID).Error; err != nil {
 		t.Fatal(err)
 	}
+	var reused CloudAsset
+	call("POST", desktop+"/uploads", uploadInput, 200, &reused)
+	if err := db.Take(&reused, "id = ?", reused.ID).Error; err != nil || reused.State != "ready" ||
+		reused.storageKey() != source.storageKey() || reused.StorageVersion != source.StorageVersion {
+		t.Fatalf("verified source was not reused: %+v %v", reused, err)
+	}
 	// A storage setting change must not redirect an in-flight job's archive to the API host.
 	service.files.localDefault = true
-	taskPath := desktop + "/tasks/" + task.ID
 	var quote AIQuote
 	call("POST", taskPath+"/ai-quotes", gin.H{"episode_id": episode.ID, "capability": dramaAnalysis, "asset_ids": []string{source.ID},
 		"input": gin.H{"provider": "volc", "direct_result": true}}, 200, &quote)
@@ -392,6 +438,15 @@ func TestDramaSignedTransferAndSettlement(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	preflightTask := ProductionTask{ID: newID(), LicenseID: otherCard.ID, BatchID: licenseBatch.ID, DeviceID: otherDevice.ID, Kind: "materials", State: "waiting", EpisodeCount: 1, Revision: 1}
+	preflightEpisode := ProductionEpisode{ID: newID(), TaskID: preflightTask.ID, Number: 1, Fingerprint: videoHash, DurationMS: 2000, State: "waiting"}
+	for _, row := range []any{&preflightTask, &preflightEpisode} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	token = otherToken
+	preflight(preflightTask.ID, preflightEpisode.ID, 409, nil)
 	createNext := func(licenseID, deviceID, accessToken string, amount int64) AIJob {
 		t.Helper()
 		token = accessToken
@@ -438,6 +493,11 @@ func TestDramaSignedTransferAndSettlement(t *testing.T) {
 	if get.SHA256 != callBefore || submissions != 1 || archiveDownloads != 1 {
 		t.Fatal("cache replay did not use the already archived result")
 	}
+	var priorReplayQuote AIQuote
+	preflight(preflightTask.ID, preflightEpisode.ID, 200, &priorReplayQuote)
+	if priorReplayQuote.Amount != 0 {
+		t.Fatal("an account that already accessed this result should not have to transfer the source again")
+	}
 	refresh := createNext(card.ID, device.ID, originalToken, quote.Amount)
 	if refresh.ID == job.ID || refresh.State != "queued" {
 		t.Fatalf("same-card retry did not queue a new paid job: %+v", refresh)
@@ -462,5 +522,22 @@ func TestDramaSignedTransferAndSettlement(t *testing.T) {
 	}
 	if again := createNext(card.ID, device.ID, originalToken, 0); again.ID == refresh.ID || again.State != "queued" {
 		t.Fatal("a further repeat in the same refresh window did not replay the new result")
+	}
+	ownTask := ProductionTask{ID: newID(), LicenseID: card.ID, BatchID: licenseBatch.ID, DeviceID: device.ID, Kind: "materials", State: "waiting", EpisodeCount: 1, Revision: 1}
+	ownEpisode := ProductionEpisode{ID: newID(), TaskID: ownTask.ID, Number: 1, Fingerprint: videoHash, DurationMS: 2000, State: "waiting"}
+	for _, row := range []any{&ownTask, &ownEpisode} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ownQuote AIQuote
+	preflight(ownTask.ID, ownEpisode.ID, 200, &ownQuote)
+	if ownQuote.Amount != 0 {
+		t.Fatal("fingerprint lookup unexpectedly charged for an existing result")
+	}
+	var joined AIJob
+	call("POST", desktop+"/tasks/"+ownTask.ID+"/ai-jobs", gin.H{"quote_id": ownQuote.ID, "confirmed": true}, 200, &joined)
+	if joined.ID == "" || submissions != 2 {
+		t.Fatal("fingerprint lookup submitted another upstream task")
 	}
 }

@@ -13,6 +13,7 @@ import { frameAt } from './material-media'
 import { decodeVideo, mediaTool, probeVideo } from './production-media'
 import { database } from './settings-store'
 import { resolveStylePreset } from './style-presets'
+import { readCanvasSource, readSavedCanvas } from './storyboard-source-assets'
 import { adaptationBatches, readAdaptationBatch, readDirectedRows, renderAdaptation, scriptScenes, sourceBoards } from './storyboard-script'
 
 function projectStore() {
@@ -78,7 +79,7 @@ const kinds = new Set<string>(['人物', '场景', '道具'])
 const image = (bytes: Buffer) => ({ bytes, purpose: 'reference_image' as const, mime: 'image/png' })
 export class PipelineArtifactError extends Error {}
 
-async function adaptPhysicalShots(value: StoryboardWorkflow, project: PipelineProject, reference: (id: string) => Promise<Buffer>,
+async function adaptPhysicalShots(value: StoryboardWorkflow & { license: string }, project: PipelineProject, reference: (id: string) => Promise<Buffer>,
   generate: Generate, original: { text: string; edited: boolean; assetDirections: string; feedback?: string }) {
   const output = value.pipeline!
   const boards = sourceBoards(value)
@@ -87,7 +88,7 @@ async function adaptPhysicalShots(value: StoryboardWorkflow, project: PipelinePr
   const shots = new Map(value.shots.map((shot, index) => [shot.id, { shot, index }]))
   const previous = new Map(output.boards.map((board) => [board.id, board.edit]))
   const sceneNumbers = new Map(reverse.scenes.map(({ id }, index) => [id, index + 1]))
-  if (!boards.length || boards.length > 120) throw new Error('每轮改编支持每集 1 至 120 个物理分镜')
+  if (!boards.length) throw new Error('本集没有可用于改编的原片分镜')
   const requests: { boards: PipelineBoard[]; writerEvidence: string; directorEvidence: string }[] = []
   for (let index = 0; index < boards.length; index += 6) {
     const group = boards.slice(index, index + 6)
@@ -173,12 +174,23 @@ async function adaptPhysicalShots(value: StoryboardWorkflow, project: PipelinePr
     }
     board.assets.push(name)
   }
-  for (const prop of value.dramaAnalysis?.props ?? []) {
-    const linked = boards.filter(({ source }) => prop.segments.some(({ startMs, endMs }) => source!.startMs < endMs && source!.endMs > startMs))
-    if (!linked.length) continue
+  const canvasId = value.analysisImport?.sourceCatalog ? value.analysisImport.canvasId : undefined
+  const originals = canvasId ? readSavedCanvas(value.license, canvasId) : null
+  const propShots = new Map(originals?.shots.map(({ id, mentions, sourcePropIds }) => [id, new Set([...(mentions ?? []), ...(sourcePropIds ?? [])])]))
+  const props = originals ? (originals.assets ?? []).filter(({ kind }) => kind === 'prop').map((item) => {
+    const { source } = readCanvasSource(value.license, { canvasId: originals.id, sourceId: item.id })
+    return { id: source.id, name: source.name, description: source.description, sourceImage: source.originalReferences[0]?.file,
+      linked: boards.filter(({ id }) => propShots.get(id)?.has(item.id)) }
+  }) : (value.dramaAnalysis?.props ?? []).map((prop) => ({
+    ...prop, sourceImage: undefined, linked: boards.filter(({ source }) =>
+      prop.segments.some(({ startMs, endMs }) => source!.startMs < endMs && source!.endMs > startMs)),
+  }))
+  for (const prop of props) {
+    if (!prop.linked.length) continue
     const name = output.assets.some((asset) => asset.name === prop.name) ? prop.name + '（道具 ' + prop.id + '）' : prop.name
-    output.assets.push({ id: 'prop-' + prop.id, name, kind: '道具', description: prop.description })
-    for (const board of linked) board.assets.push(name)
+    output.assets.push({ id: 'prop-' + prop.id, name, kind: '道具', description: prop.description || prop.name,
+      originName: prop.name, sourceImage: prop.sourceImage })
+    for (const board of prop.linked) board.assets.push(name)
   }
   output.boards = boards
   output.adaptation = renderAdaptation(value, boards)
@@ -279,8 +291,9 @@ export async function executePipelineStage(stage: PipelineStage, value: Storyboa
   const pausing = () => value.state === 'pausing'
   const bindings = ['artwork', 'stills', 'pipelineVideo'].includes(stage) ? assetBindings(value.license, value.dramaId) : []
   function boundReference(asset: PipelineAsset) {
-    const key = assetRoleKey(asset.name)
-    const match = bindings.find((binding) => (binding.kind === 'person' && asset.kind === '人物' || binding.kind === 'scene' && asset.kind === '场景') &&
+    const key = assetRoleKey(asset.originName ?? asset.name)
+    const bindingKind = { 人物: 'person', 场景: 'scene', 道具: 'prop' }[asset.kind]
+    const match = bindings.find((binding) => binding.kind === bindingKind &&
       assetRoleKey(binding.roleName ?? binding.name) === key)
     return match ? assetReferenceImage(value.license, readPersonalAsset(value.license, match.asset)) : undefined
   }
@@ -290,7 +303,9 @@ export async function executePipelineStage(stage: PipelineStage, value: Storyboa
     if (!picture.isEmpty()) return picture.resize({ width: Math.min(1024, picture.getSize().width) }).toPNG()
   }
   if (stage === 'adaptation') {
-    if (value.physicalCuts?.confirmed) return adaptPhysicalShots(value, project, reference, generate, original)
+    if (value.physicalCuts?.confirmed || value.physicalCuts && value.reverseScript && !original.legacyJob) {
+      return adaptPhysicalShots(value, project, reference, generate, original)
+    }
     const first = value.shots[0]
     if (!first || !original.text.trim()) throw new Error('请先完成本集剧本反推')
     if (original.legacyJob) {

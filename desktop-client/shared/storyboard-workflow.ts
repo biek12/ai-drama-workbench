@@ -74,6 +74,8 @@ export interface PipelineAsset {
   kind: '人物' | '场景' | '道具'
   name: string
   description: string
+  /** Original name when the board uses a disambiguated label. */
+  originName?: string
   image?: string
   /** Episode-local reference extracted by the drama analysis provider. */
   sourceImage?: string
@@ -104,6 +106,8 @@ export interface PhysicalCuts {
   cuts: number[]
   confirmed: boolean
   subtitles: TimedDialogue[]
+  /** Cut candidates supplied by the episode analysis and materialized locally. */
+  fromAnalysis?: boolean
 }
 export const minimumShotMs = 100
 export interface PipelineOutput {
@@ -164,6 +168,8 @@ export interface WorkflowShot extends StoryboardShot {
   dramaEvidence?: { sceneId: string; sceneTitle?: string; plot?: string; segmentIds: string[]; actions: string[];
     camera?: DramaAnalysisSegment['camera']; visual?: DramaAnalysisSegment['visual']; image?: string }
   characters: string[]
+  /** Named props observed in the source shot when using per-shot visual analysis. */
+  observedProps?: { name: string; description: string }[]
   characterEvidence?: { characterId: string; frame?: number; wardrobe: string }[]
   sourceClip?: string
   whiteModel?: WhiteModelResult
@@ -178,7 +184,12 @@ export interface WorkflowShot extends StoryboardShot {
 export type DialogueKind = 'sidecar' | 'embedded' | 'ocr' | 'local_speech' | 'cloud_speech' | 'drama_analysis'
 export interface TimedDialogue {
   startMs: number; endMs: number; text: string; kind?: DialogueKind
-  evidence?: Pick<DramaAnalysisDialogue, 'id' | 'speaker' | 'speakerId' | 'emotion' | 'emotionId' | 'voice' | 'translated'>
+  evidence?: Pick<DramaAnalysisDialogue, 'id' | 'speaker' | 'speakerId' | 'emotion' | 'emotionId' | 'voice' | 'translated' | 'delivery'>
+}
+export interface EpisodeAnalysisImport {
+  canvasId: string
+  /** Presence indicates references have been stored with the episode, outside the library. */
+  sourceCatalog?: boolean
 }
 export interface ReverseScript {
   sourceHash?: string
@@ -206,8 +217,9 @@ export interface StoryboardWorkflow extends OutputEpisodeSelection {
   script: string
   reverseScript?: ReverseScript
   dramaAnalysis?: DramaAnalysis
+  analysisImport?: EpisodeAnalysisImport
   /** Last observed state of a submitted episode analysis. */
-  cloudState?: 'queued' | 'running' | 'cached' | 'volc_queued' | 'volc_running' | 'volc_archiving' | 'downloading'
+  cloudState?: 'verifying_source' | 'matching' | 'uploading' | 'queued' | 'running' | 'cached' | 'volc_queued' | 'volc_running' | 'volc_archiving' | 'downloading'
   analysisMode?: DramaAnalysisMode
   physicalCuts?: PhysicalCuts
   whiteModelMode?: WhiteModelMode
@@ -239,13 +251,14 @@ export type WorkflowSummary = OutputEpisodeSelection & Pick<StoryboardWorkflow, 
   queuePosition?: number
   stage?: string
   shotCount: number
-  physicalCuts?: { confirmed: boolean }
+  physicalCuts?: { confirmed: boolean; totalShots?: number }
   whiteModels?: { generated: number; reviewed: number; aiGenerated: number }
   characterCount?: number
   generated: number
   scriptReady?: boolean
   scriptLength?: number
   analysisMode?: DramaAnalysisMode
+  analysisImport?: EpisodeAnalysisImport
   style?: StoryboardStyle
   through?: WorkflowLimit
   budget?: number
@@ -257,9 +270,10 @@ export type WorkflowSummary = OutputEpisodeSelection & Pick<StoryboardWorkflow, 
 export function summarizeWorkflow(value: StoryboardWorkflow): WorkflowSummary {
   const { dramaId, outputId, episode, state, updatedAt, stages, shots, pipeline, through, budget, style, error } = value
   return { dramaId, outputId, episode, state, queuePosition: value.queuePosition, updatedAt, through, budget, style, error, analysisMode: value.analysisMode,
-    cloudState: value.cloudState,
+    cloudState: value.cloudState, analysisImport: value.analysisImport,
     shotCount: shots.length, generated: shots.filter((shot) => shot.video).length,
-    physicalCuts: value.physicalCuts && { confirmed: value.physicalCuts.confirmed }, characterCount: value.characters.length,
+    physicalCuts: value.physicalCuts && { confirmed: value.physicalCuts.confirmed, totalShots: value.physicalCuts.cuts.length + 1 },
+    characterCount: value.characters.length,
     whiteModels: value.physicalCuts && { generated: shots.filter(({ whiteModel }) => whiteModel).length,
       reviewed: shots.filter(({ whiteModel }) => whiteModel?.reviewed).length,
       aiGenerated: shots.filter(({ whiteModel }) => whiteModel?.mode === 'ai').length },

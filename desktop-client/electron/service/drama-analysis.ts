@@ -36,6 +36,75 @@ function imageAt(files: Map<string, string>, value: unknown) {
   return name && imageName.test(name) ? files.get(name) : undefined
 }
 
+function volcPeople(raw: Record<string, unknown>, files: Map<string, string>) {
+  const people = new Map<string, DramaAnalysisPerson>()
+  function register(value: unknown, level: NonNullable<DramaAnalysisPerson['presence']>[number]) {
+    const item = obj(value)
+    const id = label(item.Id)
+    const name = str(item.Name)
+    if (!id || !name) return
+    const person = people.get(id) ?? { id, name, images: [], names: [], faces: [], presence: [] }
+    if (!person.presence!.includes(level)) person.presence!.push(level)
+    person.description ??= str(item.Desc)
+    person.appearance ??= str(item.Looks)
+    person.gender ??= str(item.Gender)
+    person.age ??= str(item.Age)
+    person.actor ??= str(item.RealName)
+    if (level === 'episode') {
+      person.position ??= str(item.Position)
+      person.expression ??= str(item.Expression)
+      person.microExpression ??= str(item.MicroExpression)
+      person.action ??= str(item.Action)
+    }
+    const names = list(item.Names).flatMap((entry) => {
+      const alias = str(entry) ?? str(obj(entry).Name)
+      return alias ? [{ name: alias, type: str(obj(entry).Type), language: str(obj(entry).Language) }] : []
+    })
+    if (name !== person.name) names.push({ name, type: undefined, language: undefined })
+    for (const entry of names) {
+      if (!person.names!.some((saved) => saved.name === entry.name && saved.type === entry.type && saved.language === entry.language)) person.names!.push(entry)
+    }
+    for (const face of list(item.Faces).map(obj)) {
+      const image = imageAt(files, face.FacePath)
+      if (image && !person.faces!.some((saved) => saved.image === image)) person.faces!.push({ image,
+        startMs: number(face.StartInVideoMillis), endMs: number(face.EndInVideoMillis) })
+    }
+    people.set(id, person)
+  }
+  for (const item of list(raw.People)) register(item, 'episode')
+  for (const scene of list(raw.Scenes).map(obj)) {
+    for (const item of list(scene.People)) register(item, 'scene')
+    for (const shot of list(scene.Segments).map(obj)) for (const item of list(shot.People)) register(item, 'segment')
+  }
+  const names = new Map<string, Set<string>>()
+  const nameKey = (name: string) => name.normalize('NFKC').toLowerCase()
+  for (const person of people.values()) {
+    const tags = [...new Set([person.name, ...person.names!.map(({ name }) => name)])]
+    person.aliases = tags.filter((tag) => tag !== person.name)
+    person.images = [...new Set([...person.faces!.map(({ image }) => image),
+      ...(!person.faces!.length ? [person.name, person.id, ...person.aliases].flatMap((tag) => imagesIn(files, 'faces/' + tag)) : [])])]
+    for (const tag of tags) {
+      const ids = names.get(nameKey(tag)) ?? new Set<string>()
+      ids.add(person.id)
+      names.set(nameKey(tag), ids)
+    }
+  }
+  function speakerId(id: string | undefined, name: string | undefined) {
+    if (id && people.has(id)) return id
+    if (!name) return
+    const matches = names.get(nameKey(name))
+    if (matches?.size === 1) return matches.values().next().value
+    const key = id || 'voice:' + nameKey(name)
+    register({ Id: key, Name: name }, 'voice')
+    return key
+  }
+  return { people, speakerId }
+}
+
+/** Source roles are scoped to the episode because vendor IDs restart in every result. */
+export const dramaCharacterId = (workflowId: string, provider: DramaAnalysisProvider, personId: string) =>
+  createHash('sha256').update(JSON.stringify([workflowId, provider, personId])).digest('hex').slice(0, 24)
+
 function volcResult(raw: Record<string, unknown>, receipt: Record<string, unknown>, files: Map<string, string>): DramaAnalysis {
   const details = obj(receipt.result)
   const warnings = list(details.script_warnings).flatMap((value) => {
@@ -56,18 +125,24 @@ function volcResult(raw: Record<string, unknown>, receipt: Record<string, unknow
       speech: audio(item.SpeechAudioFile), background: audio(item.BackgroundAudioFile) }
   })
   if (videos.length > 1) throw new Error('剧情解析结果包含多路源视频，无法与当前单集切镜准确对齐')
-  const people: DramaAnalysisPerson[] = list(raw.People).flatMap((value) => {
-    const item = obj(value)
-    const id = label(item.Id)
-    const name = str(item.Name)
-    if (!id || !name) return []
-    const aliases = list(item.Names).map((entry) => str(entry) ?? str(obj(entry).Name)).filter((alias): alias is string => !!alias)
-    const images = [...new Set([name, id, ...aliases].flatMap((tag) => imagesIn(files, 'faces/' + tag)))]
-    return [{ id, name, aliases, images, description: str(item.Desc), appearance: str(item.Looks), gender: str(item.Gender),
-      age: str(item.Age), actor: str(item.RealName), position: str(item.Position), expression: str(item.Expression),
-      microExpression: str(item.MicroExpression), action: str(item.Action) }]
-  })
-  const peopleIds = new Set(people.map(({ id }) => id))
+  const { people, speakerId } = volcPeople(raw, files)
+  const props = new Map<string, DramaAnalysis['props'][number]>()
+  function includeProps(items: unknown, fallback?: { startMs: number; endMs: number }) {
+    for (const value of list(items)) {
+      const item = obj(value)
+      const name = str(item.Name)
+      if (!name) continue
+      const id = label(item.Id) ?? name.normalize('NFKC').toLowerCase()
+      const description = str(item.Desc)
+      const range = span(item.StartInVideoMillis, item.EndInVideoMillis) ?? span(item.StartInVideo, item.EndInVideo) ??
+        span(item.Start, item.End) ?? fallback
+      const prop = props.get(id) ?? { id, name, description: name, segments: [] }
+      if (description && prop.description === name) prop.description = description
+      if (range && !prop.segments.some(({ startMs, endMs }) => startMs === range.startMs && endMs === range.endMs)) prop.segments.push(range)
+      props.set(id, prop)
+    }
+  }
+  includeProps(raw.Props)
   const scenes: DramaAnalysisScene[] = list(raw.Scenes).flatMap((value, index) => {
     const item = obj(value)
     const id = label(item.Id) ?? String(index)
@@ -75,15 +150,23 @@ function volcResult(raw: Record<string, unknown>, receipt: Record<string, unknow
       const segment = obj(rawSegment)
       const range = span(segment.StartInVideo, segment.EndInVideo) ?? span(segment.Start, segment.End)
       if (!range || (videos[0]?.id && str(segment.Vid) && segment.Vid !== videos[0].id)) return []
+      includeProps(segment.Props, range)
       const camera = obj(segment.Camera)
       const visual = obj(segment.Visual)
       const description = str(segment.Plot)
-      const characterIds = Object.hasOwn(segment, 'People')
-        ? [...new Set(list(segment.People).map((entry) => label(obj(entry).Id) ?? label(entry))
-            .filter((id): id is string => id !== undefined && peopleIds.has(id)))]
-        : people.filter((person) => [person.name, ...(person.aliases ?? [])].some((name) =>
+      const appearances = list(segment.People).flatMap((entry) => {
+        const person = obj(entry)
+        const personId = label(person.Id) ?? label(entry)
+        if (!personId || !people.has(personId)) return []
+        return [{ personId, description: str(person.Desc), appearance: str(person.Looks), position: str(person.Position),
+          expression: str(person.Expression), microExpression: str(person.MicroExpression), action: str(person.Action),
+          speaking: typeof person.Speaking === 'boolean' ? person.Speaking : undefined, speakingRate: label(person.SpeakingRate),
+          anthropomorphized: typeof person.IsAnthropomorphized === 'boolean' ? person.IsAnthropomorphized : undefined }]
+      })
+      const characterIds = Object.hasOwn(segment, 'People') ? [...new Set(appearances.map(({ personId }) => personId))]
+        : [...people.values()].filter((person) => [person.name, ...(person.aliases ?? [])].some((name) =>
             name.length >= 2 && description?.includes(name))).map(({ id }) => id)
-      return [{ id: label(segment.Id) ?? String(segmentIndex), ...range, description, audio: str(segment.AudioDesc), characterIds,
+      return [{ id: label(segment.Id) ?? String(segmentIndex), ...range, description, audio: str(segment.AudioDesc), characterIds, appearances,
         image: imageAt(files, segment.FramePath),
         source: { videoId: str(segment.Vid), globalStartMs: number(segment.Start), globalEndMs: number(segment.End) },
         camera: { angle: str(camera.Angle), height: str(camera.Height), direction: str(camera.Direction),
@@ -93,6 +176,7 @@ function volcResult(raw: Record<string, unknown>, receipt: Record<string, unknow
     const range = span(item.StartTime, item.EndTime) ?? (segments.length
       ? { startMs: Math.min(...segments.map(({ startMs }) => startMs)), endMs: Math.max(...segments.map(({ endMs }) => endMs)) } : undefined)
     if (!range) return []
+    includeProps(item.Props, range)
     const segmentImages = segments.map(({ image }) => image).filter((image): image is string => !!image)
     const images = [...new Set(segmentImages.length ? segmentImages :
       [id, id.padStart(3, '0')].flatMap((tag) => imagesIn(files, 'scene_frames/' + tag)))]
@@ -107,7 +191,8 @@ function volcResult(raw: Record<string, unknown>, receipt: Record<string, unknow
       span(item.StartInMillis, item.EndInMillis) ?? span(timecode(item.Start), timecode(item.End))
     const text = str(item.Content)
     if (!range || !text) return []
-    return [{ id: label(item.Id) ?? String(index), ...range, text, speaker: str(item.People), speakerId: label(item.PeopleId),
+    return [{ id: label(item.Id) ?? String(index), ...range, text, speaker: str(item.People), speakerId: speakerId(label(item.PeopleId), str(item.People)),
+      delivery: str(item.DialoguesType),
       emotion: str(item.Emotion), emotionId: str(item.EmotionId), voice: str(item.VoiceDesc), secondary: str(item.Second),
       toneOnly: typeof item.HasOnlyToneWords === 'boolean' || item.HasOnlyToneWords === null ? item.HasOnlyToneWords : undefined,
       source: { videoId: str(item.Vid), videoIndex: number(item.VideoIndex), firstSegment: number(item.SegStart), lastSegment: number(item.SegEnd),
@@ -117,7 +202,7 @@ function volcResult(raw: Record<string, unknown>, receipt: Record<string, unknow
   return { provider: 'volc', taskId: str(receipt.task_id) ?? '',
     receipt: { requestId: str(receipt.request_id), scriptTaskId: str(details.drama_script_task_id), durationSeconds: number(details.duration),
       createdAt: number(receipt.created_at), finishedAt: number(receipt.finished_at), expiresAt: number(receipt.expires_at) },
-    plot: str(raw.Plot), scenes, people, dialogue, videos, props: [], warnings }
+    plot: str(raw.Plot), scenes, people: [...people.values()], dialogue, videos, props: [...props.values()], warnings }
 }
 
 function aliRanges(value: unknown) {
@@ -210,8 +295,7 @@ export function normalizeDramaResult(receiptValue: unknown, resultValue: unknown
 
 /** Join by positive time overlap. Physical shot IDs, boundaries and media remain the edit anchors. */
 export function applyDramaAnalysis(value: StoryboardWorkflow, analysis: DramaAnalysis) {
-  const ids = new Map(analysis.people.map(({ id }) => [id,
-    createHash('sha256').update(JSON.stringify([value.id, analysis.provider, id])).digest('hex').slice(0, 24)]))
+  const ids = new Map(analysis.people.map(({ id }) => [id, dramaCharacterId(value.id, analysis.provider, id)]))
   value.characters = analysis.people.map((person) => ({ id: ids.get(person.id)!, name: person.name,
     appearance: [person.appearance, person.gender, person.age, person.description].filter(Boolean).join('；'),
     wardrobe: person.wardrobe ?? '', reference: person.images[0] }))
@@ -225,16 +309,17 @@ export function applyDramaAnalysis(value: StoryboardWorkflow, analysis: DramaAna
       .filter((segment) => overlap(segment) >= Math.max(1, Math.min(end - start, segment.endMs - segment.startMs) * 0.2))
       .map((segment) => ({ scene, segment })))
     const best = segments.reduce<typeof segments[number] | undefined>((best, item) => !best || overlap(item.segment) > overlap(best.segment) ? item : best, undefined)
-    const scene = best?.scene ?? analysis.scenes.filter(({ segments }) => !segments.length)
+    const scene = best?.scene ?? analysis.scenes
       .reduce<DramaAnalysisScene | undefined>((best, item) => overlap(item) > (best ? overlap(best) : 0) ? item : best, undefined)
     if (!scene) continue
     const notes = [...new Set(segments.map(({ segment }) => segment.description).filter((description): description is string => !!description))]
-    const description = notes.join('\n')
+    const description = notes.join('\n') || (!scene.segments.length ? scene.description ?? scene.plot ?? '' : '')
     const primary = best?.segment
     const camera = primary?.camera
     const visual = primary?.visual
-    const cast = [...new Set(segments.flatMap(({ segment }) => segment.characterIds))]
-    const people = analysis.people.filter(({ id }) => cast.includes(id))
+    const cast = new Map(segments.flatMap(({ segment }) => (segment.appearances ?? []).map((person) => [person.personId, person] as const)))
+    const castIds = new Set(segments.flatMap(({ segment }) => segment.characterIds))
+    const people = analysis.people.filter(({ id }) => castIds.has(id))
     const details = [camera?.height, camera?.direction, camera?.lens, camera?.scale, camera?.angle, camera?.movement,
       visual?.blur, visual?.color, visual?.style, visual?.lighting].filter(Boolean).join('；')
     const ambience = [...new Set(segments.map(({ segment }) => segment.audio).filter(Boolean))].join('\n')
@@ -244,10 +329,11 @@ export function applyDramaAnalysis(value: StoryboardWorkflow, analysis: DramaAna
     const startsScene = !!previousScene && previousScene !== scene.id
     previousScene = scene.id
     if (!description) continue
-    Object.assign(shot, { description, location: scene.location, scene: scene.description, startsScene,
+    Object.assign(shot, { description, location: scene.location || scene.title, scene: scene.description, startsScene,
       scale: camera?.scale, angle: camera?.angle, camera: camera?.movement, ambience,
       roles: people.map(({ name, appearance }) => [name, appearance].filter(Boolean).join(' · ')).join('、'),
-      characters: people.map(({ id }) => ids.get(id)!), characterEvidence: people.map(({ id, wardrobe }) => ({ characterId: ids.get(id)!, wardrobe: wardrobe ?? '' })),
+      characters: people.map(({ id }) => ids.get(id)!), characterEvidence: people.map(({ id, wardrobe }) =>
+        ({ characterId: ids.get(id)!, wardrobe: wardrobe || cast.get(id)?.appearance || '' })),
       views: [], viewsMatchFrames: false, analysisPrompt: [description, details, primary?.prompt].filter(Boolean).join('\n') } satisfies Partial<WorkflowShot>)
     covered.push(shot.id)
   }
@@ -255,7 +341,7 @@ export function applyDramaAnalysis(value: StoryboardWorkflow, analysis: DramaAna
 }
 
 export function dramaDialogue(analysis: DramaAnalysis, durationMs: number): TimedDialogue[] {
-  return analysis.dialogue.flatMap(({ id, startMs, endMs, text, speaker, speakerId, emotion, emotionId, voice, translated }) =>
+  return analysis.dialogue.flatMap(({ id, startMs, endMs, text, speaker, speakerId, emotion, emotionId, voice, translated, delivery }) =>
     startMs < durationMs ? [{ startMs, endMs: Math.min(endMs, durationMs), text, kind: 'drama_analysis',
-      evidence: { id, speaker, speakerId, emotion, emotionId, voice, translated } }] : [])
+      evidence: { id, speaker, speakerId, emotion, emotionId, voice, translated, delivery } }] : [])
 }

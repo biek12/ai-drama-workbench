@@ -2,13 +2,13 @@ import { rename, rm } from 'node:fs/promises'
 import { minimumShotMs } from '../../shared/storyboard-workflow'
 import { mediaTool, probeVideo } from './production-media'
 
-export function physicalCutIntervals(durationMs: number, cuts: number[], strict = false): [number, number][] {
+export function physicalCutIntervals(durationMs: number, cuts: number[], strict = false, minimumMs = minimumShotMs): [number, number][] {
   if (!Number.isSafeInteger(durationMs) || durationMs <= 0) throw new Error('视频时长无效')
   if (!Array.isArray(cuts) || cuts.length > 6000) throw new Error('切点数量超出上限')
   const edges = [0]
   for (const cut of strict ? cuts : [...cuts].sort((a, b) => a - b)) {
-    if (!Number.isSafeInteger(cut) || cut - edges.at(-1)! < minimumShotMs || durationMs - cut < minimumShotMs) {
-      if (strict) throw new Error('切点必须依次递增，每个片段至少 0.1 秒')
+    if (!Number.isSafeInteger(cut) || cut - edges.at(-1)! < minimumMs || durationMs - cut < minimumMs) {
+      if (strict) throw new Error(`切点必须依次递增，每个片段至少 ${minimumMs} 毫秒`)
       continue
     }
     edges.push(cut)
@@ -28,7 +28,8 @@ export async function writeSourceClip(file: string, destination: string, begin: 
   try {
     await mediaTool('ffmpeg', ['-nostdin', '-y', '-v', 'error', '-xerror', '-ss', String(Math.max(0, begin - 0.0005)), '-i', file,
       '-t', String(end - begin), '-map', '0:V:0', '-map', '0:a:0?', '-c:v', 'libx264', '-threads', '2', '-preset', 'veryfast',
-      '-crf', '18', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-pix_fmt', 'yuv420p', '-fps_mode', 'passthrough',
+      // VFR sources can contain frames closer together than the average frame period.
+      '-crf', '18', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-pix_fmt', 'yuv420p', '-fps_mode', 'passthrough', '-enc_time_base:v', 'demux',
       '-c:a', 'aac', '-movflags', '+faststart', pending], 300000)
     await probeVideo(pending)
     await rename(pending, destination)

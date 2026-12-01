@@ -4,6 +4,7 @@ param(
     [string]$BinaryPath = (Join-Path $PSScriptRoot 'server/ginadmin.exe'),
     [ValidateRange(1024, 65535)]
     [int]$Port = 8040,
+    [string]$DramaCacheSeeds = $env:GINADMIN_DRAMA_CACHE_SEEDS,
     [ValidateSet('local', 'oss')]
     [string]$AssetStorage = $(if ($env:GINADMIN_ASSET_STORAGE) { $env:GINADMIN_ASSET_STORAGE } else { 'local' })
 )
@@ -31,6 +32,7 @@ $serviceEnv = @{
     GINADMIN_AUTH_KEY = $settings.AuthKey
     GINADMIN_ORIGIN = "http://127.0.0.1:$Port"
     GINADMIN_ASSET_STORAGE = $AssetStorage
+    GINADMIN_DRAMA_CACHE_SEEDS = if ($DramaCacheSeeds) { (Resolve-Path -LiteralPath $DramaCacheSeeds).Path } else { $null }
     GINADMIN_POSTGRES_DSN = $settings.PostgresDsn
     GINADMIN_REDIS_ADDR = $settings.RedisAddress
     GINADMIN_REDIS_DB = $settings.RedisDb

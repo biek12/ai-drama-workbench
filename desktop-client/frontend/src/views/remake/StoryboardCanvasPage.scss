@@ -143,3 +143,10 @@
     grid-row: auto;
   }
 }
+.shot-source {
+  display: block;
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  background: var(--media-background);
+}

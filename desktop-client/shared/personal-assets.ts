@@ -1,7 +1,10 @@
+import type { DramaAnalysisMode, DramaAnalysisPerson, DramaPersonAppearance } from './drama-analysis'
+
 export const assetKinds = {
   person: { label: '人物', angles: ['正面', '侧面', '背面'], review: '核对脸部、体型、服饰和配件' },
   scene: { label: '场景', angles: ['正向机位', '反向机位', '俯视布局'], review: '核对空间布局、门窗和固定陈设' },
   costume: { label: '服饰', angles: ['正面', '侧面', '背面'], review: '核对版型、颜色、材质和纹样' },
+  prop: { label: '道具', angles: ['正面', '侧面', '背面'], review: '核对物件的形状、材质和细节' },
   face: { label: '人脸参考', angles: ['正面', '左侧', '右侧'], review: '核对五官、发际线与脸型' },
 } as const
 
@@ -22,8 +25,34 @@ export interface PersonalAsset extends AssetDraft, AssetVersion {
   projectId?: string
   roleName?: string
   sources?: { face: AssetVersion & { name: string }; costume: AssetVersion & { name: string } }
+  originalSource?: AssetSourceSelection & { episode: string }
 }
-export interface AssetDetail extends PersonalAsset { views: (string | null)[]; portrait?: string }
+export interface AssetPersonProfile extends Pick<DramaAnalysisPerson, 'names' | 'aliases' | 'gender' | 'age' | 'actor' |
+  'description' | 'appearance' | 'wardrobe' | 'position' | 'expression' | 'microExpression' | 'action' | 'presence'> {
+  appearances: (Omit<DramaPersonAppearance, 'personId'> & { startMs: number; endMs: number })[]
+  voices: { description?: string; emotion?: string; delivery?: string }[]
+}
+export interface AssetOriginalReference {
+  kind: 'face' | 'frame'
+  startMs?: number
+  endMs?: number
+}
+export interface AssetDetail extends PersonalAsset {
+  views: (string | null)[]
+  portrait?: string
+}
+export interface AssetSourceSelection {
+  canvasId: string
+  sourceId: string
+}
+export interface OriginalAsset extends AssetDraft {
+  id: string
+  analysisSource: { provider: DramaAnalysisMode; episode: string }
+  profile?: AssetPersonProfile
+  originalReferences: (AssetOriginalReference & { url: string })[]
+  generated?: AssetVersion
+  generation?: AssetGeneration
+}
 
 export function assetSummary(detail: AssetDetail): PersonalAsset {
   const summary: PersonalAsset & Partial<Pick<AssetDetail, 'views' | 'portrait'>> = { ...detail }
@@ -64,6 +93,7 @@ export interface AssetGeneration {
   result?: AssetVersion
   mode?: AssetGenerationMode
   target?: AssetVersion
+  original?: AssetSourceSelection
 }
 
 export interface AssetOperations {
@@ -80,7 +110,8 @@ export interface AssetOperations {
   'controller/assets/bindings': [{ dramaId: string }, ProjectAssetBinding[]]
   'controller/assets/usage': [{ id: string }, ProjectAssetBinding[]]
   'controller/assets/unbind': [ProjectAssetBinding, boolean]
-  'controller/assets/quote': [{ asset: AssetVersion; mode?: AssetGenerationMode } | { composition: AssetComposition }, AssetGeneration]
+  'controller/assets/quote': [{ asset: AssetVersion; mode?: AssetGenerationMode } | { composition: AssetComposition } |
+    { original: AssetSourceSelection & { description?: string } }, AssetGeneration]
   'controller/assets/submit': [{ id: string }, AssetGeneration]
   'controller/assets/check': [{ id: string }, AssetGeneration]
   'controller/assets/cancel': [{ id: string }, AssetGeneration]

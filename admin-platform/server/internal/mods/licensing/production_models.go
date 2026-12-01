@@ -24,17 +24,19 @@ type ProductionTask struct {
 }
 
 type ProductionEpisode struct {
-	ID             string    `gorm:"type:uuid;primaryKey" json:"episode_id"`
-	TaskID         string    `gorm:"type:uuid;uniqueIndex:production_episode_number" json:"task_id"`
-	Number         int       `gorm:"uniqueIndex:production_episode_number" json:"number"`
-	Fingerprint    string    `gorm:"size:64" json:"input_fingerprint"`
-	DurationMS     int64     `json:"duration_ms"`
-	State          string    `gorm:"size:24" json:"state"`
-	Stage          string    `gorm:"size:40" json:"stage"`
-	ArtifactSHA256 string    `gorm:"size:64" json:"artifact_sha256,omitempty"`
-	ArtifactBytes  int64     `json:"artifact_bytes,omitempty"`
-	Revision       int       `json:"revision"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID                string    `gorm:"type:uuid;primaryKey" json:"episode_id"`
+	TaskID            string    `gorm:"type:uuid;uniqueIndex:production_episode_number" json:"task_id"`
+	Number            int       `gorm:"uniqueIndex:production_episode_number" json:"number"`
+	Fingerprint       string    `gorm:"size:64" json:"input_fingerprint"`
+	SourceSizeBytes   int64     `json:"source_size_bytes,omitempty"`
+	SourceContentType string    `gorm:"size:100" json:"source_content_type,omitempty"`
+	DurationMS        int64     `json:"duration_ms"`
+	State             string    `gorm:"size:24" json:"state"`
+	Stage             string    `gorm:"size:40" json:"stage"`
+	ArtifactSHA256    string    `gorm:"size:64" json:"artifact_sha256,omitempty"`
+	ArtifactBytes     int64     `json:"artifact_bytes,omitempty"`
+	Revision          int       `json:"revision"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 type ExecutionLease struct {
@@ -194,6 +196,7 @@ type AIQuote struct {
 	InputDigest      string           `gorm:"size:64" json:"-"`
 	JobID            *string          `gorm:"type:uuid" json:"-"`
 	DramaReuse       bool             `gorm:"not null;default:false" json:"-"` // Zero-cost snapshot; it never authorizes an upstream request.
+	DramaLookupKey   string           `gorm:"size:64" json:"-"`                // Validated source digest and provider settings for a quote without an upload.
 	DramaJoinJobID   *string          `gorm:"type:uuid" json:"-"`              // Job still active when this quote was issued.
 	ExpiresAt        time.Time        `gorm:"index" json:"expires_at"`
 }

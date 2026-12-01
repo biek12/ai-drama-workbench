@@ -40,7 +40,7 @@ export class Lifecycle {
     registerMediaIpc(window, previewMedia)
     registerMaterialsIpc(window, previewMedia)
     registerPersonalAssetsIpc(window)
-    registerStoryboardCanvasIpc(window)
+    registerStoryboardCanvasIpc(window, previewMedia)
     registerStylePresetsIpc(window)
     registerJianyingIpc(window)
     registerProductionIpc(window)
