@@ -4,6 +4,7 @@ import { App } from 'ant-design-vue'
 import { computed, onMounted, ref } from 'vue'
 import { assetBindingKey, assetKinds, assetRoleKey } from '../../../../shared/personal-assets'
 import type { AssetBindingChange, PersonalAsset, ProjectAssetBinding } from '../../../../shared/personal-assets'
+import ProjectSourceAssets from './ProjectSourceAssets.vue'
 import { assetRequest } from '../../api/personal-assets'
 import { errorMessage } from '../../api/settings'
 import RouteButton from '../../components/RouteButton.vue'
@@ -94,7 +95,8 @@ function confirmSelection() {
   if (!asset || !canSave.value || asset.kind === 'face') return
   const input: AssetBindingChange = { id: asset.id, version: asset.version, dramaId: props.dramaId,
     roleName: asset.kind === 'person' ? selectedRole.value.trim() : undefined }
-  const key = assetBindingKey({ dramaId: input.dramaId, kind: asset.kind, name: asset.name, roleName: input.roleName, asset: input })
+  const key = assetBindingKey({ dramaId: input.dramaId, kind: asset.kind, name: asset.name, roleName: input.roleName, asset: input,
+    projectSource: asset.projectSource })
   const current = replacing.value ?? references.value.find((binding) => assetBindingKey(binding) === key)
   if (current && (current.asset.id !== asset.id || current.asset.version !== asset.version)) {
     confirmReplacement(current, asset, input)
@@ -129,6 +131,7 @@ defineExpose({ openPicker })
 
 <template>
   <section class="project-assets" aria-labelledby="project-assets-heading">
+    <ProjectSourceAssets :drama-id="dramaId" />
     <div class="project-assets-line">
       <h3 id="project-assets-heading">本剧引用的资产</h3>
       <a-button type="primary" @click="openPicker()"><PlusOutlined aria-hidden="true" /> 从资产库选用</a-button>

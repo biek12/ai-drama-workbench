@@ -2,7 +2,6 @@ import { App } from 'ant-design-vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import type { StoryboardProject } from '../../../../shared/materials'
-import type { EpisodeReverseOptions } from '../../../../shared/drama-analysis'
 import { storyboardOriginal, newPipelineProject, pipelineGenre, pipelineVideoPresets, workflowInProgress,
   type PipelineProject, type StoryboardWorkflow, type WorkflowLimit, type WorkflowSummary } from '../../../../shared/storyboard-workflow'
 import { sourceStyle, systemStyles, type StylePreset } from '../../../../shared/style-presets'
@@ -13,6 +12,8 @@ import { styleRequest } from '../../api/style-presets'
 import { ipcMode } from '../../utils/ipcRenderer.js'
 import type ProjectAssetPanel from './ProjectAssetPanel.vue'
 import { useRemakeLibrary } from './useRemakeLibrary'
+
+const defaultReverseBudgetMicros = 10_000_000
 
 /**
  * 剧本工厂详情页的状态与请求。
@@ -156,7 +157,7 @@ export function useScriptFactoryDetailPage() {
   }), { original: 0, adapted: 0, boards: 0, assets: 0, artwork: 0, images: 0, videos: 0, previews: 0, exports: 0 }))
   const fullOriginal = computed(() => totals.value.original > 0 && totals.value.original === episodes.value.length)
   const fullAdaptation = computed(() => totals.value.adapted > 0 && totals.value.adapted === episodes.value.length)
-  const videoPresets = Object.entries(pipelineVideoPresets).map(([value, label]) => ({ value, label: 'Seedance 2.0 · ' + label }))
+  const videoPresets = Object.entries(pipelineVideoPresets).map(([value, label]) => ({ value, label }))
   const ratioOptions = ['9:16', '16:9', '1:1'].map((value) => ({ value, label: value }))
   const labels: Partial<Record<WorkflowLimit, string>> = { script: '剧本反推', adaptation: '改编剧本与分镜', boards: '确认改编分镜',
     artwork: '生成改编素材', stills: '生成分镜画面', pipelineVideo: '生成分镜视频', pipelineExport: '合成成片' }
@@ -329,8 +330,7 @@ export function useScriptFactoryDetailPage() {
 
   const closesTarget = (open: boolean) => { if (!open && !running.value) target.value = undefined }
 
-  async function startEpisodes(through: WorkflowLimit, episodes: string[], micros: number, restart: boolean,
-    analysis?: EpisodeReverseOptions) {
+  async function startEpisodes(through: WorkflowLimit, episodes: string[], micros: number, restart: boolean) {
     if (running.value || !episodes.length) return
     running.value = true
     error.value = ''
@@ -343,8 +343,7 @@ export function useScriptFactoryDetailPage() {
         if (!eligible(through, existing)) continue
         try {
           await materialRequest('controller/materials/startWorkflow', { ...selection(episode), style: existing?.style ?? 'source',
-            budget: micros, through, restart, transcribe: demo ? undefined : analysis?.transcribe,
-            analysisMode: demo ? undefined : analysis?.mode, scriptFormat: demo ? undefined : analysis?.format })
+            budget: micros, through, restart, analysisMode: through === 'script' && !demo ? 'volc' : undefined })
         } catch (cause) {
           failures.push(episode + ' · ' + errorMessage(cause))
         }
@@ -368,8 +367,8 @@ export function useScriptFactoryDetailPage() {
     await startEpisodes(target.value, selectedEpisodes.value, Math.round(budget.value * 1_000_000), repeat.value)
   }
 
-  function runReverse(episodes: string[], options: EpisodeReverseOptions, restart = false) {
-    return startEpisodes('script', episodes, options.budget, restart, options)
+  function runReverse(episodes: string[], restart: boolean) {
+    return startEpisodes('script', episodes, defaultReverseBudgetMicros, restart)
   }
 
   async function exportOriginal(run: WorkflowSummary) {

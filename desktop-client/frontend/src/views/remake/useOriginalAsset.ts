@@ -32,7 +32,7 @@ export function useOriginalAsset(selection: Readonly<Ref<AssetSourceSelection>>)
       if (version !== request) return
       asset.value = source
       job.value = source.generation
-      description.value = source.kind === 'person' && !source.profile?.appearance && !source.originalReferences.length ? '' : source.description
+      description.value = source.kind === 'person' && !source.state && !source.profile?.appearance && !source.originalReferences.length ? '' : source.description
       schedule()
     } catch (cause) {
       if (version === request) error.value = errorMessage(cause)
@@ -66,7 +66,7 @@ export function useOriginalAsset(selection: Readonly<Ref<AssetSourceSelection>>)
     }
   }
 
-  watch([() => selection.value.canvasId, () => selection.value.sourceId], () => void load(), { immediate: true })
+  watch([() => selection.value.canvasId, () => selection.value.sourceId, () => selection.value.stateId], () => void load(), { immediate: true })
   onUnmounted(() => { ++request; window.clearTimeout(timer) })
   return { asset, job, description, error, busy, loading, act }
 }

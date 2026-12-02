@@ -48,7 +48,11 @@ function advance(value: StoryboardWorkflow): StoryboardWorkflow {
   if (stage.key === 'script') {
     value.script = '第 1 场 · 旧街\n\n' + value.shots.map((shot, index) => `镜头 ${index + 1}：${shot.description}`).join('\n\n')
     value.reverseScript = { dialogueSource: { kind: 'unavailable', label: '浏览器演示' },
-      scenes: [{ id: 'scene-demo', location: '旧街', shotIds: value.shots.map(({ id }) => id) }], cues: [] }
+      scenes: [{ id: 'scene-demo', location: '旧街', shotIds: value.shots.map(({ id }) => id) }], cues: [],
+      cards: [{ id: 'scene-demo', title: '旧街', atmosphere: '街灯亮起，窗内透出暖光。', shots: value.shots.map((shot) => ({
+        id: shot.id, shotId: shot.id, startMs: Math.round(shot.beginSeconds! * 1000), endMs: Math.round(shot.endSeconds! * 1000),
+        action: shot.description, camera: ['平视', '轻推'], people: [], props: [], dialogue: [], visual: ['暖调'],
+      })) }] }
     if (value.outputId === storyboardOriginal) {
       const project = readDemoPipelineProject(value.dramaId, '')
       sessionStorage.setItem('preview-pipeline-project:' + value.dramaId, JSON.stringify({ ...project, detectedGenre: '悬疑' }))

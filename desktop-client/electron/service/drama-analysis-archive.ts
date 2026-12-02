@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { extract, list as tarEntries } from 'tar'
 import type { DramaAnalysisProvider } from '../../shared/drama-analysis'
 import { normalizeDramaResult } from './drama-analysis'
+import { checkDramaMarkdown } from './drama-markdown-check'
 import type { MaterialAsset } from './material-cloud'
 import { fileDigest } from './production-media'
 
@@ -70,7 +71,16 @@ export async function prepareDramaArchive(root: string, version: number, provide
 async function readDramaResult(content: string, files: Map<string, string>, provider: DramaAnalysisProvider, durationMs: number) {
   const [receipt, raw] = await Promise.all([receiptName, 'result.json'].map(async (name) =>
     JSON.parse(await readFile(path.join(content, name), 'utf8')) as unknown))
-  return normalizeDramaResult(receipt, raw, files, provider, durationMs)
+  const analysis = normalizeDramaResult(receipt, raw, files, provider, durationMs)
+  if (provider === 'volc') await auditArchivedDramaMarkdown(analysis, content)
+  return analysis
+}
+
+export async function auditArchivedDramaMarkdown(analysis: ReturnType<typeof normalizeDramaResult>, content: string) {
+  const md = path.join(content, 'script.md')
+  const info = await lstat(md).catch(() => undefined)
+  const text = info?.isFile() && info.size <= 16 * 1024 * 1024 ? await readFile(md, 'utf8').catch(() => undefined) : undefined
+  analysis.markdownCheck = checkDramaMarkdown(analysis, text)
 }
 
 export async function dramaVideoInput(file: string, sourceHash?: string): Promise<Extract<MaterialAsset, { purpose: 'source_video' }>> {

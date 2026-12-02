@@ -4,7 +4,9 @@ import type { DramaAnalysis, DramaAnalysisMode, DramaAnalysisSegment } from '../
 import { assetKinds, assetRoleKey, type AssetOriginalReference, type AssetPersonProfile } from '../../shared/personal-assets'
 import { canvasMentionIds, canvasMentionToken, newCanvasShot, type CanvasAsset, type CanvasProject } from '../../shared/storyboard-canvas'
 import type { StoryboardWorkflow } from '../../shared/storyboard-workflow'
+import { reverseShotFields } from '../../shared/reverse-script-cards'
 import { dramaCharacterId } from './drama-analysis'
+import { buildEpisodeReverseCards } from './reverse-shot-cards'
 import { saveCanvasSources, type StoredSourceAsset } from './storyboard-source-assets'
 
 const stableId = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32)
@@ -125,6 +127,12 @@ export function importDramaEpisode(value: StoryboardWorkflow, license: string, d
     return { id, name, kind, mention, aliases: profile?.aliases }
   })
   const byId = new Map(catalog.map((asset) => [asset.id, asset]))
+  const references = (ids: Map<string, string>) => new Map([...ids].map(([key, id]) => [key, byId.get(id)!]))
+  const cards = buildEpisodeReverseCards(value, value.reverseScript!, { ...analysis, props: observedProps },
+    { people: references(personIds), scenes: references(sceneIds), props: references(propIds) }, shotImages)
+  const cardFields = new Map(cards.flatMap((scene) => scene.shots.map((shot) => [
+    `${shot.shotId}:${shot.startMs}:${shot.endMs}`, reverseShotFields(scene, shot, (asset) => canvasMentionToken(asset.mention)),
+  ] as const)))
   const provider = value.dramaAnalysis?.provider
   const personByWorkflowId = new Map(analysis.people.map(({ id }) => [provider ? dramaCharacterId(value.id, provider, id) : id, id]))
   const sceneByShot = new Map(value.reverseScript?.scenes.flatMap((scene) => scene.shotIds.map((id) => [id, scene.id] as const)))
@@ -146,10 +154,13 @@ export function importDramaEpisode(value: StoryboardWorkflow, license: string, d
     const roles = [...characterIds].flatMap((id) => byId.get(personIds.get(id) ?? '') ?? [])
     const props = observedProps.flatMap((prop) => prop.segments.some((span) => span.startMs < endMs && span.endMs > startMs)
       ? byId.get(propIds.get(prop.id) ?? '') ?? [] : [])
-    const references = [...(sceneAsset ? [sceneAsset] : []), ...roles, ...props]
-    const promptReferences = references.map(({ mention }) => canvasMentionToken(mention)).join(' ')
-    const prompt = limited([promptReferences, shot.analysisPrompt || shot.prompt || shot.description,
-      scene?.description && '场景：' + scene.description, shot.ambience && '声音：' + shot.ambience].filter(Boolean).join('\n'), 16000)
+    const fields = cardFields.get(`${shot.id}:${startMs}:${endMs}`) ?? [
+      roles.length && '出场人物：' + roles.map(({ mention }) => canvasMentionToken(mention)).join('、'),
+      sceneAsset && '场景氛围：' + [canvasMentionToken(sceneAsset.mention), scene?.description].filter(Boolean).join(' · '),
+      '动作：' + shot.description, shot.ambience && '声音：' + shot.ambience,
+      props.length && '道具：' + props.map(({ mention }) => canvasMentionToken(mention)).join('、'),
+    ]
+    const prompt = limited(fields.filter(Boolean).join('\n'), 16000)
     const dialogue = limited(lines.map(({ text, evidence }) => {
       const speaker = evidence?.speakerId ? byId.get(personIds.get(evidence.speakerId) ?? '') : undefined
       const name = speaker ? canvasMentionToken(speaker.mention) : evidence?.speaker
@@ -164,6 +175,5 @@ export function importDramaEpisode(value: StoryboardWorkflow, license: string, d
     template: null, archived: false, revision: 0, updatedAt: new Date().toISOString(), shots, assets: catalog,
     source: { workflowId: value.id, dramaId: value.dramaId, episode: value.episode, provider: analysis.provider } }
   saveCanvasSources(license, project, sources)
-  return { summary: { canvasId, sourceCatalog: true },
-    references: new Map(shots.map((shot) => [shot.id, shot.mentions.map((id) => canvasMentionToken(byId.get(id)!.mention)).join(' ')])) }
+  return { summary: { canvasId, sourceCatalog: true }, cards }
 }

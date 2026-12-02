@@ -370,6 +370,12 @@ func (s *Service) selectProvider(tx *gorm.DB, capability string, request aiRouti
 	var selectedLoad int64
 	var available bool
 	var incompatible error
+	var openDesignReferences bool
+	if capability == "video_generation" && request.budget != nil {
+		var input openDesignVideoInput
+		_ = json.Unmarshal(request.input, &input)
+		openDesignReferences = len(request.assets) > 1 || len(input.ReferenceRoles) > 0
+	}
 	for _, provider := range providers {
 		models := providerModelsFor(provider, capability)
 		if len(models) == 0 || s.providerRoutingState(provider) != "ready" {
@@ -384,7 +390,17 @@ func (s *Service) selectProvider(tx *gorm.DB, capability string, request aiRouti
 			}
 			var cost AIModelCost
 			if request.budget != nil {
-				if provider.Adapter == argoLink {
+				if provider.Adapter == openDesign {
+					if _, err := parseOpenDesignVideo(request.input, request.assets); err != nil {
+						incompatible = err
+						continue
+					}
+				} else if openDesignReferences {
+					if incompatible == nil {
+						incompatible = bad("多张参考图或指定参考图角色需要 OpenDesign MAGI-2 路线")
+					}
+					continue
+				} else if provider.Adapter == argoLink {
 					if _, err := newMagi2Request(request.input, request.assets); err != nil {
 						incompatible = err
 						continue
@@ -466,12 +482,10 @@ func validateCapabilityRequest(capability string, raw json.RawMessage, assets []
 		_, err := visualQuoteModel(ProviderModel{Capability: capability}, raw, assets)
 		return err
 	case "video_generation":
-		var input struct {
-			Prompt string `json:"prompt"`
-		}
-		if json.Unmarshal(raw, &input) != nil || !boundedText(input.Prompt, 4000) ||
-			len(assets) > 1 || len(assets) == 1 && assets[0].Purpose != "reference_image" {
-			return bad("请填写生成提示词，可附一张参考图")
+		var input openDesignVideoInput
+		if json.Unmarshal(raw, &input) != nil || !boundedText(input.Prompt, 4000) || len(assets) > openDesignMaxImages ||
+			slices.ContainsFunc(assets, func(asset CloudAsset) bool { return asset.Purpose != "reference_image" }) {
+			return bad("请填写生成提示词，可附参考图，数量上限由生成路线决定")
 		}
 	}
 	return nil
@@ -499,7 +513,7 @@ func standardAIInput(capability string, raw json.RawMessage) json.RawMessage {
 	case "image_generation":
 		keys = []string{"prompt", "aspect_ratio"}
 	case "video_generation":
-		keys = []string{"prompt", "duration_ms", "aspect_ratio", "generate_audio"}
+		keys = []string{"prompt", "duration_ms", "aspect_ratio", "generate_audio", "reference_roles"}
 	}
 	standard := make(map[string]json.RawMessage)
 	for _, key := range keys {

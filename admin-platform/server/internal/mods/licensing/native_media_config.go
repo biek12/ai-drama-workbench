@@ -22,7 +22,8 @@ type nativeCredentials struct {
 }
 
 func nativeAdapter(adapter string) bool {
-	return unifiedVolcProvider(adapter) || adapter == volcASR || adapter == aliyunASR || adapter == volcVisual || adapter == argoLink || adapter == aliyunDrama
+	return unifiedVolcProvider(adapter) || adapter == volcASR || adapter == aliyunASR || adapter == volcVisual ||
+		adapter == argoLink || adapter == openDesign || adapter == aliyunDrama
 }
 
 func providerModelFor(provider AIProvider, capability string) (ProviderModel, bool) {
@@ -136,6 +137,8 @@ func nativeEndpoint(adapter, region string) *url.URL {
 	switch adapter {
 	case argoLink:
 		return &url.URL{Scheme: "https", Host: "argolink.io", Path: "/v1"}
+	case openDesign:
+		return &url.URL{Scheme: "https", Host: "amr-link.open-design.ai", Path: "/api/v1/media"}
 	case volcVisual:
 		return &url.URL{Scheme: "https", Host: "openapi.cv.volces.com"}
 	case volcEngine, volcMediaKit:
@@ -184,7 +187,7 @@ func (s *Service) nativeSettings(item AIProvider) (*url.URL, nativeCredentials, 
 }
 
 func (c nativeCredentials) valid(adapter string) bool {
-	if unifiedVolcProvider(adapter) || adapter == argoLink || adapter == aliyunDrama {
+	if unifiedVolcProvider(adapter) || adapter == argoLink || adapter == openDesign || adapter == aliyunDrama {
 		return validConnectionCredential(c.APIKey, 1024) &&
 			c.AccessKey == "" && c.SecretKey == "" && c.AppKey == ""
 	}
@@ -261,7 +264,7 @@ func (s *Service) configureNativeProvider(item *AIProvider, previous AIProvider,
 	if input.SecretRef != "" || input.Endpoint != "" && item.Adapter != aliyunDrama {
 		return bad("直连云服务使用内置适配器地址")
 	}
-	if input.Models != nil || item.Adapter == volcEngine || item.Adapter == argoLink || item.Adapter == aliyunDrama {
+	if input.Models != nil || item.Adapter == volcEngine || item.Adapter == argoLink || item.Adapter == openDesign || item.Adapter == aliyunDrama {
 		if input.Capabilities != nil || input.EraseMode != "" {
 			return bad("请使用标准能力与模型路由配置")
 		}

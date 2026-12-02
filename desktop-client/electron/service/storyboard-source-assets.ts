@@ -26,7 +26,7 @@ export function readSavedCanvas(license: string, id: string): CanvasProject | nu
   return typeof row?.value === 'string' ? JSON.parse(row.value) as CanvasProject : null
 }
 
-export function storyboardSourceRoot(source: NonNullable<CanvasProject['source']>) {
+export function storyboardSourceRoot(source: Pick<NonNullable<CanvasProject['source']>, 'workflowId'>) {
   return path.join(app.getPath('userData'), 'workbench-data', 'storyboard', source.workflowId)
 }
 

@@ -344,8 +344,11 @@ func (s *Service) changeProvider(c *gin.Context) {
 				item.Health = "configuration_missing"
 				if endpoint, credentials, ok := s.nativeSettings(item); ok {
 					item.Health = "configured"
-					if item.Adapter == argoLink {
+					switch item.Adapter {
+					case argoLink:
 						item.Health = s.testArgolink(c.Request.Context(), endpoint, credentials.APIKey)
+					case openDesign:
+						item.Health = s.testOpenDesign(c.Request.Context(), endpoint, credentials.APIKey)
 					}
 				}
 			} else {
@@ -581,7 +584,7 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 		payload["output_count"] = 1
 	}
 	if reply.State == "" && route == "ensure" && (!native ||
-		!claim.attempt.SubmitStarted && protocol != volcArkResponses && protocol != argoLink) {
+		!claim.attempt.SubmitStarted && protocol != volcArkResponses && protocol != argoLink && protocol != openDesign) {
 		var err error
 		inlineSeedEditReference := native && protocol == volcVisual && claim.job.Model == volcImageToImage
 		ttl := 10 * time.Minute

@@ -25,8 +25,9 @@ import { buildReverseScript, mergeRecognizedDialogue, parseScriptSubtitles, read
 import { recognizeLocalDialogue } from './script-recognition'
 import { generateWhiteModel, whiteModelFiles } from './white-model'
 import { applyDramaAnalysis, dramaDialogue } from './drama-analysis'
-import { dramaVideoInput, prepareDramaArchive } from './drama-analysis-archive'
+import { auditArchivedDramaMarkdown, dramaVideoInput, prepareDramaArchive } from './drama-analysis-archive'
 import { importDramaEpisode } from './drama-episode-import'
+import { writeReverseCardClips } from './reverse-shot-cards'
 import { WhiteModelPlanError } from './white-model-agent'
 import { whiteModelRuntime } from './white-model-runtime'
 
@@ -68,6 +69,8 @@ const text = (value: unknown, maximum = 4000) => typeof value === 'string' ? val
 const rootFor = (value: StoredWorkflow) => path.join(app.getPath('userData'), 'workbench-data', 'storyboard', value.id)
 const whiteModelFolder = (root: string, shot: string, version: string) => path.join(root, 'white-model', shot, version)
 const whiteModelSignals = new Map<string, AbortController>()
+const pendingReverseClips = new Map<string, Promise<void>>()
+const reverseCardsVersion = 1
 
 function storage() {
   const db = database()
@@ -599,6 +602,7 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
     value.reverseScript = reverseScript
     if (value.outputId === storyboardOriginal) {
       saveEpisodeSource(value, reverseScript)
+      if (!await writeReverseCardClips(file, root, reverseScript.sourceHash, reverseScript.cards!, pauseRequested)) return
       const hints = value.shots.flatMap(({ genreHint }) => genreHint ? [genreHint] : [])
       const genre = pipelineGenres.find((candidate) => {
         const votes = hints.filter((hint) => hint === candidate).length
@@ -642,7 +646,7 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
     }
     if (value.shots.some((shot) => !shot.novel)) return '已自动检索本地原文，部分镜头未命中相关段落。'
   } else if (stage === 'prompts') {
-    const directions = projectAssetDirections(value.license, value.dramaId)
+    const directions = projectAssetDirections(value.license, value.dramaId, value.episode)
     for (const shot of value.shots) {
       const characters = value.characters.filter((item) => shot.characters.includes(item.id))
       shot.analysisPrompt ||= shot.prompt || shot.description
@@ -728,7 +732,7 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
       const saved = projectRow ? JSON.parse(String(projectRow.value)) as { scripts?: Record<string, string> } : undefined
       const edited = saved?.scripts?.[JSON.stringify([value.outputId, value.episode])]?.trim()
       value.adaptationInput = {
-        text: edited || value.script, edited: !!edited, assetDirections: projectAssetDirections(value.license, value.dramaId).slice(0, 2400),
+        text: edited || value.script, edited: !!edited, assetDirections: projectAssetDirections(value.license, value.dramaId, value.episode).slice(0, 2400),
       }
       checkpoint()
     }
@@ -800,12 +804,17 @@ function publicValue(value: StoredWorkflow, preview: (file: string) => string): 
   const { images } = value
   const result: StoryboardWorkflow = { id: value.id, dramaId: value.dramaId, outputId: value.outputId, episode: value.episode, revision: value.revision,
     state: value.state, queuePosition: runner.position(value.id), through: value.through, style: value.style, stylePreset: value.stylePreset, budget: value.budget, reserved: value.reserved, createdAt: value.createdAt, updatedAt: value.updatedAt,
-    stages: value.stages, characters: value.characters, shots: [], script: value.script, reverseScript: value.reverseScript,
+    stages: value.stages, characters: value.characters, shots: [], script: value.script,
     cloudState: value.cloudState, analysisImport: value.analysisImport,
     physicalCuts: value.physicalCuts, whiteModelMode: value.whiteModelJob?.options.mode, error: value.error, analysisMode: value.analysisMode }
   const root = rootFor(value)
   const pipeline = value.pipeline
   const media = (file?: string) => file ? preview(path.join(root, file)) : undefined
+  const reverseScript = value.reverseScript && structuredClone(value.reverseScript)
+  for (const scene of reverseScript?.cards ?? []) for (const shot of scene.shots) {
+    shot.image = media(shot.image)
+    shot.clip = media(shot.clip)
+  }
   const analysis = value.dramaAnalysis && structuredClone(value.dramaAnalysis)
   if (analysis) {
     for (const item of [...analysis.scenes, ...analysis.people]) item.images = item.images.slice(0, 4).map((file) => media(file)!)
@@ -818,7 +827,7 @@ function publicValue(value: StoredWorkflow, preview: (file: string) => string): 
       video.background = media(video.background)
     }
   }
-  return { ...structuredClone(result), preview: media(value.preview), dramaAnalysis: analysis,
+  return { ...structuredClone(result), reverseScript, preview: media(value.preview), dramaAnalysis: analysis,
     characters: value.characters.map((person) => ({ ...structuredClone(person), reference: media(person.reference) })),
     pipeline: pipeline && { ...structuredClone(pipeline), preview: media(pipeline.preview),
       assets: pipeline.assets.map((asset) => ({ ...asset, image: media(asset.image), sourceImage: media(asset.sourceImage) })),
@@ -835,19 +844,60 @@ function publicValue(value: StoredWorkflow, preview: (file: string) => string): 
 function saveEpisodeSource(value: StoredWorkflow, script: ReverseScript) {
   const entry = getLibraryDrama(value.dramaId)
   const result = importDramaEpisode(value, value.license, entry?.drama.outputTitle || entry?.drama.name || '原片分镜', value.images)
+  const key = (sceneId: string, shot: { id: string; startMs: number; endMs: number }) => JSON.stringify([sceneId, shot.id, shot.startMs, shot.endMs])
+  const clips = new Map(script.cards?.flatMap((scene) => scene.shots.map((shot) => [key(scene.id, shot), shot.clip] as const)))
+  for (const scene of result.cards) for (const shot of scene.shots) shot.clip = clips.get(key(scene.id, shot))
   value.analysisImport = result.summary
-  value.script = [value.dramaAnalysis?.plot, renderReverseScript(script, value.shots, result.references)].filter(Boolean).join('\n\n')
+  script.cards = result.cards
+  script.cardsVersion = reverseCardsVersion
+  value.script = [value.dramaAnalysis?.plot, renderReverseScript(script, value.shots)].filter(Boolean).join('\n\n')
 }
 
-export async function readStoryboardWorkflow(input: OutputEpisodeSelection, preview: (file: string) => string) {
-  const value = load(input)
-  if (value?.outputId === storyboardOriginal && scriptReady(value) && !value.analysisImport?.sourceCatalog &&
+/** Upgrade a completed episode from its existing analysis and original file. */
+async function prepareReverseClips(value: StoredWorkflow) {
+  const cards = value.reverseScript?.cards
+  if (!cards?.some((scene) => scene.shots.some((shot) => !shot.clip))) return
+  let pending = pendingReverseClips.get(value.id)
+  if (!pending) {
+    const copy = structuredClone(cards)
+    const version = value.pipelineVersions?.script
+    const isCurrent = () => licensing.currentLicenseID() === value.license && !runner.current(value.id)
+    pending = Promise.resolve().then(async () => {
+      if (!isCurrent()) return
+      const file = await source(value)
+      const sourceHash = value.reverseScript?.sourceHash ?? value.sourceHash ?? (await fileDigest(file)).sha256
+      if (!await writeReverseCardClips(file, rootFor(value), sourceHash, copy, () => !isCurrent()) || !isCurrent()) return
+      const latest = load(value)
+      if (latest?.id !== value.id || !latest.reverseScript || !scriptReady(latest) || latest.pipelineVersions?.script !== version) return
+      latest.reverseScript.cards = copy
+      latest.reverseScript.sourceHash ??= sourceHash
+      runner.checkpoint(latest)
+    }).finally(() => { pendingReverseClips.delete(value.id) })
+    pendingReverseClips.set(value.id, pending)
+  }
+  await pending
+}
+
+export async function readStoryboardWorkflow(input: StoryboardWorkflowOperations['controller/materials/readWorkflow'][0], preview: (file: string) => string) {
+  let value = load(input)
+  if (value?.dramaAnalysis?.provider === 'volc' && !value.dramaAnalysis.markdownCheck && value.dramaArchive && !runner.current(value.id)) {
+    const revision = value.revision
+    await auditArchivedDramaMarkdown(value.dramaAnalysis, path.join(rootFor(value), path.dirname(value.dramaArchive), 'content'))
+    const latest = load(input)
+    if (latest?.revision === revision && !runner.current(value.id)) runner.checkpoint(value)
+    else value = latest
+  }
+  if (value?.outputId === storyboardOriginal && scriptReady(value) && (!value.analysisImport?.sourceCatalog || value.reverseScript?.cardsVersion !== reverseCardsVersion) &&
     value.reverseScript && value.shots.length && !runner.current(value.id)) {
     const entry = getLibraryDrama(value.dramaId)
     if (entry?.drama.available) {
       saveEpisodeSource(value, value.reverseScript)
       runner.checkpoint(value)
     }
+  }
+  if (input.prepareReverseClips === true && value?.outputId === storyboardOriginal && scriptReady(value)) {
+    await prepareReverseClips(value)
+    value = load(input)
   }
   return value ? publicValue(value, preview) : null
 }

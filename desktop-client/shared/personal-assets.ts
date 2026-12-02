@@ -26,6 +26,7 @@ export interface PersonalAsset extends AssetDraft, AssetVersion {
   roleName?: string
   sources?: { face: AssetVersion & { name: string }; costume: AssetVersion & { name: string } }
   originalSource?: AssetSourceSelection & { episode: string }
+  projectSource?: ProjectAssetOrigin
 }
 export interface AssetPersonProfile extends Pick<DramaAnalysisPerson, 'names' | 'aliases' | 'gender' | 'age' | 'actor' |
   'description' | 'appearance' | 'wardrobe' | 'position' | 'expression' | 'microExpression' | 'action' | 'presence'> {
@@ -44,10 +45,36 @@ export interface AssetDetail extends PersonalAsset {
 export interface AssetSourceSelection {
   canvasId: string
   sourceId: string
+  stateId?: string
+}
+export interface ProjectSourceState {
+  selection: AssetSourceSelection
+  label: string
+  episode: string
+  startMs?: number
+  endMs?: number
+}
+export interface ProjectSourceAsset {
+  id: string
+  kind: 'person' | 'scene' | 'prop'
+  name: string
+  scope: 'project' | 'episode'
+  episodes: string[]
+  selection: AssetSourceSelection
+  states: ProjectSourceState[]
+}
+export interface ProjectAssetOrigin {
+  id: string
+  stateId?: string
+  scope: 'project' | 'episode'
+  episode: string
+  startMs?: number
+  endMs?: number
 }
 export interface OriginalAsset extends AssetDraft {
   id: string
   analysisSource: { provider: DramaAnalysisMode; episode: string }
+  state?: { id: string; label: string; startMs?: number; endMs?: number }
   profile?: AssetPersonProfile
   originalReferences: (AssetOriginalReference & { url: string })[]
   generated?: AssetVersion
@@ -67,6 +94,7 @@ export interface ProjectAssetBinding {
   name: string
   roleName?: string
   cover?: string
+  projectSource?: ProjectAssetOrigin
 }
 export interface AssetBindingChange extends AssetVersion {
   dramaId: string
@@ -75,8 +103,9 @@ export interface AssetBindingChange extends AssetVersion {
 }
 
 export const assetRoleKey = (name: string) => name.trim().normalize('NFKC').toLowerCase()
-export const assetBindingKey = ({ kind, roleName, asset }: ProjectAssetBinding) =>
-  roleName ? 'person:' + assetRoleKey(roleName) : kind + ':' + asset.id
+export const assetBindingKey = ({ kind, roleName, asset, projectSource }: ProjectAssetBinding) =>
+  projectSource?.stateId ? 'state:' + projectSource.stateId : roleName ? 'person:' + assetRoleKey(roleName)
+    : kind + ':' + (projectSource?.id ?? asset.id)
 export interface AssetComposition {
   dramaId: string
   roleName: string
@@ -94,6 +123,7 @@ export interface AssetGeneration {
   mode?: AssetGenerationMode
   target?: AssetVersion
   original?: AssetSourceSelection
+  projectSource?: ProjectAssetOrigin
 }
 
 export interface AssetOperations {

@@ -161,6 +161,9 @@ function providerConnectivityAction(adapter) {
     if (adapter === 'ARGOLINK') {
         return state('test', '测试连通性', [], '向 ArgoLink 查询余额以验证 API Key。此操作不创建视频任务。')
     }
+    if (adapter === 'OPEN_DESIGN') {
+        return state('test', '测试连通性', [], '读取 OpenDesign Go 工作区的媒体模型并检查 MAGI-2 权限。')
+    }
     if (findProviderPreset(adapter)?.native) {
         return state('test', '检查配置', [], '检查本地凭证与参数是否完整。提交真实作业时会验证云服务权限。')
     }

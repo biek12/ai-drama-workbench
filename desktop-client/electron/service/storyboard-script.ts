@@ -1,4 +1,5 @@
 import { minimumShotMs, type AdaptationRowEdit, type DialogueKind, type PipelineBoard, type ReverseScript, type StoryboardWorkflow, type TimedDialogue, type WorkflowShot } from '../../shared/storyboard-workflow'
+import { reverseShotFields, reverseTimecode as scriptTimecode } from '../../shared/reverse-script-cards'
 
 export const scriptSubtitleExtensions = ['.srt', '.ass', '.ssa', '.vtt']
 
@@ -95,14 +96,9 @@ export function mergeRecognizedDialogue(ocr: TimedDialogue[], speech: TimedDialo
   return [...ocr, ...supplemental].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs)
 }
 
-function scriptTimecode(milliseconds: number): string {
-  const wholeSeconds = Math.floor(milliseconds / 1000)
-  return [Math.floor(wholeSeconds / 3600), Math.floor(wholeSeconds / 60) % 60, wholeSeconds % 60]
-    .map((part) => String(part).padStart(2, '0')).join(':') + '.' + String(milliseconds % 1000).padStart(3, '0')
-}
-
-export function renderReverseScript(script: ReverseScript, shots: WorkflowShot[], references?: ReadonlyMap<string, string>): string {
+export function renderReverseScript(script: ReverseScript, shots: WorkflowShot[]): string {
   const byId = new Map(shots.map((shot, index) => [shot.id, { shot, index }]))
+  const fields = new Map(script.cards?.flatMap((scene) => scene.shots.map((shot) => [`${shot.shotId}:${shot.startMs}:${shot.endMs}`, reverseShotFields(scene, shot)] as const)))
   const dialogueByShot = new Map<string, ReverseScript['cues']>()
   for (const cue of script.cues) {
     const cues = dialogueByShot.get(cue.primaryShotId) ?? []
@@ -112,7 +108,9 @@ export function renderReverseScript(script: ReverseScript, shots: WorkflowShot[]
   const scenes = script.scenes.map((scene, index) => {
     const entries = scene.shotIds.map((id) => {
       const { shot, index } = byId.get(id)!
-      const time = [shot.beginSeconds!, shot.endSeconds!].map((at) => scriptTimecode(Math.round(at * 1000))).join('–')
+      const startMs = Math.round(shot.beginSeconds! * 1000)
+      const endMs = Math.round(shot.endSeconds! * 1000)
+      const time = scriptTimecode(startMs) + '–' + scriptTimecode(endMs)
       const dialogue = dialogueByShot.get(id)?.map(({ startMs, endMs, text, kind, shotIds, evidence }) => {
         const speaker = [evidence?.speaker, evidence?.emotion].filter(Boolean).join(' · ')
         return `[${scriptTimecode(startMs)}–${scriptTimecode(endMs)}${kind ? ' · ' + dialogueNames[kind] : ''}${shotIds.length > 1 ? ' · 跨镜' : ''}] ${speaker ? speaker + '：' : ''}${text}`
@@ -126,20 +124,21 @@ export function renderReverseScript(script: ReverseScript, shots: WorkflowShot[]
       const visual = Object.values(shot.dramaEvidence?.visual ?? {}).filter(Boolean).join(' · ')
       return [
         `镜头 ${index + 1} [${time}]`,
-        references?.get(id),
-        shot.roles && '出场人物：' + shot.roles,
-        shot.scene && '场景氛围：' + shot.scene,
-        '动作：' + shot.description,
-        camera && '镜头语言：' + camera,
-        visual && '视觉：' + visual,
-        shot.ambience && '声音：' + shot.ambience,
+        ...(fields.get(`${id}:${startMs}:${endMs}`) ?? [
+          shot.roles && '出场人物：' + shot.roles,
+          shot.scene && '场景氛围：' + shot.scene,
+          '动作：' + shot.description,
+          camera && '镜头语言：' + camera,
+          visual && '视觉：' + visual,
+          shot.ambience && '声音：' + shot.ambience,
+        ]),
         frames.length ? '画面细节：\n' + frames.join('\n') : '',
         dialogue?.length ? '对白记录：\n' + dialogue.join('\n') : '',
       ].filter(Boolean).join('\n')
     })
     return [`第 ${index + 1} 场 · ${scene.location || scene.title || '地点待确认'}`, scene.plot, ...entries].filter(Boolean).join('\n\n')
   })
-  return ['对白来源 · ' + script.dialogueSource.label, ...scenes].join('\n\n')
+  return scenes.join('\n\n')
 }
 
 /** 优先在段落、行和句子边界分批，所有正文字符都进入请求。 */

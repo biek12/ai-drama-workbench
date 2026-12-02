@@ -7,13 +7,6 @@ export interface DramaScriptFormat {
   example?: string
 }
 
-export interface EpisodeReverseOptions {
-  mode: DramaAnalysisMode
-  budget: number
-  transcribe?: boolean
-  format?: DramaScriptFormat
-}
-
 export interface DramaAnalysisDialogue {
   id: string
   /** Episode-local milliseconds, including leading silence. */
@@ -116,6 +109,8 @@ export interface DramaAnalysis {
     size?: number; storeUri?: string; speechFile?: string; backgroundFile?: string }[]
   props: { id: string; name: string; description: string; segments: { startMs: number; endMs: number }[] }[]
   warnings: { code?: string; scope?: string; field?: string; message: string }[]
+  markdownCheck?: { status: 'matched' | 'different' | 'unrecognized' | 'missing'; sceneCount: number; characterCount: number;
+    differences: { kind: 'scene' | 'person'; names: string[] }[] }
 }
 
 export const dramaProviderNames: Record<DramaAnalysisMode, string> = {

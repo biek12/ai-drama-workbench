@@ -407,7 +407,7 @@ func (s *Service) stageNativeArtifact(ctx context.Context, claim claimedAttempt,
 			}
 			reply.ArtifactRef = "clean-mp4"
 		} else {
-			client.CheckRedirect = argolinkDownloadRedirect
+			client.CheckRedirect = videoDownloadRedirect
 		}
 		response, err := client.Do(request)
 		if err != nil {
@@ -491,6 +491,14 @@ func (s *Service) checkNativeAttempt(ctx context.Context, claim claimedAttempt, 
 	submit := route == "ensure" && !claim.attempt.SubmitStarted
 	var textInput arkTextInput
 	var videoInput magi2Request
+	var openDesignInput openDesignVideoRequest
+	if submit && protocol == openDesign {
+		var diagnostic string
+		openDesignInput, diagnostic = s.prepareOpenDesignVideo(ctx, endpoint, credentials.APIKey, claim.job)
+		if diagnostic != "" {
+			return providerReply{State: "failed", rejection: diagnostic, notSubmitted: true}, ""
+		}
+	}
 	if submit && protocol == argoLink {
 		var diagnostic string
 		videoInput, diagnostic = s.prepareMagi2(ctx, endpoint, credentials.APIKey, claim.job)
@@ -523,7 +531,7 @@ func (s *Service) checkNativeAttempt(ctx context.Context, claim claimedAttempt, 
 		if !claim.attempt.SubmitStarted {
 			if route == "cancel" {
 				reply.State = "canceled"
-				reply.notSubmitted = protocol == argoLink
+				reply.notSubmitted = protocol == argoLink || protocol == openDesign
 				return reply, ""
 			}
 			if protocol == argoLink && route == "status" {
@@ -551,6 +559,8 @@ func (s *Service) checkNativeAttempt(ctx context.Context, claim claimedAttempt, 
 		result, diagnostic = s.aliyunDramaAnalysis(ctx, endpoint, credentials.APIKey, claim, route, submit, links)
 	case argoLink:
 		result, diagnostic = s.argolinkVideo(ctx, endpoint, credentials.APIKey, claim, submit, videoInput)
+	case openDesign:
+		result, diagnostic = s.openDesignVideo(ctx, endpoint, credentials.APIKey, claim, submit, openDesignInput)
 	case volcVisual:
 		result, diagnostic = s.visualDrawing(ctx, endpoint, credentials, claim, submit, links)
 	case volcArkResponses:

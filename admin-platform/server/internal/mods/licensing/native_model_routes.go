@@ -78,6 +78,9 @@ func nativeModelOptions(provider string) []nativeModelOption {
 	if provider == argoLink {
 		add("video_generation", magi2Model, "v1", argoLink, "MAGI-2", "text_or_reference")
 	}
+	if provider == openDesign {
+		add("video_generation", magi2Model, "v1", openDesign, "MAGI-2", "text_or_reference")
+	}
 	if provider == aliyunDrama {
 		add(dramaAnalysis, "video-storyboards", "v1", aliyunDrama, "ADB 视频分镜", "")
 	}

@@ -1,6 +1,7 @@
 import { rename, rm } from 'node:fs/promises'
 import { minimumShotMs } from '../../shared/storyboard-workflow'
 import { mediaTool, probeVideo } from './production-media'
+import type { VideoProcessor } from './video-processing'
 
 export function physicalCutIntervals(durationMs: number, cuts: number[], strict = false, minimumMs = minimumShotMs): [number, number][] {
   if (!Number.isSafeInteger(durationMs) || durationMs <= 0) throw new Error('视频时长无效')
@@ -23,15 +24,25 @@ export async function detectShotCuts(file: string): Promise<number[]> {
   return Array.from(stderr.toString().matchAll(/pts_time:([\d.e+-]+)/g), ([, seconds]) => Math.round(Number(seconds) * 1000))
 }
 
-export async function writeSourceClip(file: string, destination: string, begin: number, end: number) {
+export async function writeSourceClip(file: string, destination: string, begin: number, end: number, gpu?: { processor: VideoProcessor; format: Awaited<ReturnType<typeof probeVideo>> }) {
   const pending = destination + '.pending.mp4'
   try {
-    await mediaTool('ffmpeg', ['-nostdin', '-y', '-v', 'error', '-xerror', '-ss', String(Math.max(0, begin - 0.0005)), '-i', file,
-      '-t', String(end - begin), '-map', '0:V:0', '-map', '0:a:0?', '-c:v', 'libx264', '-threads', '2', '-preset', 'veryfast',
+    const args = (input: string[], encoding: string[]) => ['-nostdin', '-v', 'error', '-xerror',
+      '-ss', Math.max(0, begin - 0.0005).toFixed(6), ...input, '-i', file,
+      '-t', (end - begin).toFixed(6), '-map', '0:V:0', '-map', '0:a:0?', ...encoding,
       // VFR sources can contain frames closer together than the average frame period.
-      '-crf', '18', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-pix_fmt', 'yuv420p', '-fps_mode', 'passthrough', '-enc_time_base:v', 'demux',
-      '-c:a', 'aac', '-movflags', '+faststart', pending], 300000)
-    await probeVideo(pending)
+      '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-fps_mode', 'passthrough', '-enc_time_base:v', 'demux',
+      '-c:a', 'aac', '-movflags', '+faststart']
+    if (gpu) {
+      await rm(pending, { force: true })
+      const { width, height, fps } = gpu.format
+      await gpu.processor.render((input, encoding) => args(input(file), encoding),
+        { sources: [file], output: pending, timeout: 300_000, signal: new AbortController().signal,
+          requireHardwareEncoding: true, width, height, fps, crf: 18 }, () => probeVideo(pending))
+    } else {
+      await mediaTool('ffmpeg', [...args([], ['-c:v', 'libx264', '-threads', '2', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p']), '-y', pending], 300_000)
+      await probeVideo(pending)
+    }
     await rename(pending, destination)
   } finally {
     await rm(pending, { force: true }).catch(() => undefined)

@@ -1,22 +1,25 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { assetKinds, type AssetKind } from '../../../../shared/personal-assets'
-import { canvasMentionParts, canvasMentionToken, type CanvasProject } from '../../../../shared/storyboard-canvas'
-import { storyboardOriginal, type StoryboardWorkflow, type WorkflowSummary } from '../../../../shared/storyboard-workflow'
+import type { CanvasProject } from '../../../../shared/storyboard-canvas'
+import { storyboardOriginal, type ReverseAssetReference, type StoryboardWorkflow, type WorkflowSummary } from '../../../../shared/storyboard-workflow'
 import RouteButton from '../../components/RouteButton.vue'
 import { RouteName } from '../../router/names'
 import { canvasRequest } from '../../api/storyboard-canvas'
 import { materialRequest } from '../../api/materials'
 import { errorMessage } from '../../api/settings'
+import { ipcMode } from '../../utils/ipcRenderer'
+import EpisodeShotCards from './EpisodeShotCards.vue'
 import OriginalAssetDetails from './OriginalAssetDetails.vue'
 
 const props = defineProps<{ run: WorkflowSummary; view: 'script' | 'assets'; scriptRevision: number }>()
 const emit = defineEmits<{ edit: []; export: [] }>()
 const analysis = ref<StoryboardWorkflow>()
 const canvas = ref<CanvasProject>()
-const script = ref('')
 const loading = ref(false)
 const error = ref('')
+const preparingClips = ref(false)
+const clipError = ref('')
 const tab = ref(props.view)
 const kind = ref<AssetKind>('person')
 const sourceId = ref('')
@@ -24,18 +27,16 @@ const sources = computed(() => canvas.value?.assets ?? [])
 const kinds = ['person', 'scene', 'prop'] as const
 const counts = computed(() => new Map<AssetKind, number>(kinds.map((kind) => [kind, sources.value.filter((item) => item.kind === kind).length])))
 const visible = computed(() => sources.value.filter((asset) => asset.kind === kind.value))
-const scriptParts = computed(() => {
-  const manual = new Map(canvas.value?.shots.filter((shot) => shot.sourcePropIds?.length).map((shot) => [shot.id, shot.sourcePropIds]))
+const cards = computed(() => analysis.value?.reverseScript?.cards ?? [])
+const needsClips = computed(() => ipcMode === 'electron' && cards.value.some((scene) => scene.shots.some((shot) => !shot.clip)))
+const selection = computed(() => ({ dramaId: props.run.dramaId, episode: props.run.episode, outputId: storyboardOriginal }))
+const manualProps = computed(() => {
   const byId = new Map(sources.value.map((item) => [item.id, item]))
-  const text = manual.size ? script.value.replace(/^镜头 (\d+) \[[^\r\n]+\]$/gm, (heading, index) => {
-    const shot = analysis.value?.shots[Number(index) - 1]
-    const tokens = shot ? manual.get(shot.id)?.flatMap((id) => {
-      const asset = byId.get(id)
-      return asset ? [canvasMentionToken(asset.mention)] : []
-    }) : undefined
-    return tokens?.length ? heading + '\n' + tokens.join(' ') : heading
-  }) : script.value
-  return canvasMentionParts(text, sources.value)
+  const result = new Map<string, ReverseAssetReference[]>()
+  for (const shot of canvas.value?.shots ?? []) {
+    if (shot.sourcePropIds?.length) result.set(shot.id, shot.sourcePropIds.flatMap((id) => byId.get(id) ?? []))
+  }
+  return result
 })
 
 function selectSource(id: string) {
@@ -46,22 +47,38 @@ function selectSource(id: string) {
   tab.value = 'assets'
 }
 
+let clipRequest = 0
+async function prepareClips() {
+  if (!needsClips.value || preparingClips.value) return
+  const request = ++clipRequest
+  preparingClips.value = true
+  clipError.value = ''
+  try {
+    const workflow = await materialRequest('controller/materials/readWorkflow', { ...selection.value, prepareReverseClips: true })
+    if (request !== clipRequest) return
+    analysis.value = workflow ?? undefined
+    if (needsClips.value) clipError.value = '本集正在处理，稍后可重试切片'
+  } catch (cause) {
+    if (request === clipRequest) clipError.value = errorMessage(cause)
+  } finally {
+    if (request === clipRequest) preparingClips.value = false
+  }
+}
+
+onUnmounted(() => { clipRequest++ })
 watch(() => props.view, (next) => { tab.value = next })
-watch(() => [props.run.dramaId, props.run.episode, props.run.scriptReady, props.scriptRevision] as const, async ([dramaId, episode, ready], _, onCleanup) => {
+watch([tab, needsClips], ([active, missing]) => { if (active === 'script' && missing && !clipError.value) void prepareClips() })
+watch(() => [props.run.dramaId, props.run.episode, props.run.scriptReady, props.scriptRevision] as const, async ([, , ready], _, onCleanup) => {
   let current = true
   onCleanup(() => { current = false })
   if (!ready) return
   loading.value = true
   error.value = ''
   try {
-    const [workflow, saved] = await Promise.all([
-      materialRequest('controller/materials/readWorkflow', { dramaId, episode, outputId: storyboardOriginal }),
-      materialRequest('controller/materials/getStoryboardProject', { dramaId }),
-    ])
+    const workflow = await materialRequest('controller/materials/readWorkflow', selection.value)
     const board = workflow?.analysisImport && await canvasRequest('controller/canvas/read', { id: workflow.analysisImport.canvasId })
     if (!current) return
     analysis.value = workflow ?? undefined
-    script.value = saved.scripts?.[JSON.stringify([storyboardOriginal, episode])] ?? workflow?.script ?? ''
     canvas.value = board || undefined
     if (!counts.value.get(kind.value)) kind.value = kinds.find((entry) => counts.value.get(entry)) ?? 'person'
   } catch (cause) {
@@ -78,11 +95,15 @@ watch(() => [props.run.dramaId, props.run.episode, props.run.scriptReady, props.
     <a-tabs v-else-if="analysis" v-model:active-key="tab" size="small">
       <a-tab-pane key="script" tab="原版剧本">
         <a-space wrap class="episode-tools">
-          <a-button size="small" @click="emit('edit')">编辑剧本</a-button>
+          <a-button size="small" @click="emit('edit')">编辑剧本文稿</a-button>
           <RouteButton v-if="canvas" size="small" :to="{ name: RouteName.storyboardCanvas, params: { canvasId: canvas.id } }">打开分镜画布</RouteButton>
           <a-button v-if="analysis.dramaAnalysis" size="small" @click="emit('export')">导出原始资料</a-button>
+          <a-spin v-if="preparingClips" size="small" aria-label="正在切片" />
+          <a-button v-if="clipError" size="small" @click="prepareClips">重试切片</a-button>
         </a-space>
-        <div class="episode-script"><template v-for="(part, index) in scriptParts" :key="index"><button v-if="part.asset" class="episode-mention" type="button" @click="selectSource(part.asset.id)">{{ part.text }}</button><template v-else>{{ part.text }}</template></template></div>
+        <a-alert v-if="clipError" type="warning" show-icon :message="clipError" class="episode-tools" />
+        <EpisodeShotCards v-if="cards.length" :scenes="cards" :manual-props="manualProps" @select="selectSource" />
+        <a-empty v-else description="本集暂无带时间范围的镜头" />
       </a-tab-pane>
       <a-tab-pane key="assets" tab="原片素材">
         <a-radio-group v-model:value="kind" size="small" aria-label="原片类型" @change="sourceId = ''">
@@ -107,24 +128,4 @@ watch(() => [props.run.dramaId, props.run.episode, props.run.scriptReady, props.
   margin-block: var(--sp-2);
 }
 
-.episode-script {
-  overflow: auto;
-  max-height: 480px;
-  padding: var(--sp-3);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  line-height: 1.65;
-}
-
-.episode-mention {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--primary-fill);
-  font: inherit;
-  cursor: pointer;
-  text-decoration: underline;
-}
 </style>

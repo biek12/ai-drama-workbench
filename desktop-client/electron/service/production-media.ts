@@ -31,6 +31,7 @@ interface Stream {
   duration?: string
   width?: number
   height?: number
+  avg_frame_rate?: string
   disposition?: { attached_pic?: number }
   side_data_list?: { rotation?: number }[]
 }
@@ -44,8 +45,10 @@ export async function probeVideo(file: string, signal?: AbortSignal) {
     throw new Error('视频缺少可用的画面、尺寸或时长')
   }
   const rotated = Math.abs(video.side_data_list?.find(({ rotation }) => rotation !== undefined)?.rotation ?? 0) % 180 === 90
+  const [frames = 0, interval = 0] = (video.avg_frame_rate ?? '').split('/').map(Number)
   return {
     seconds, width: rotated ? video.height : video.width, height: rotated ? video.width : video.height,
+    fps: frames > 0 && interval > 0 ? frames / interval : 30,
     codec: video.codec_name, audio: data.streams?.some((stream) => stream.codec_type === 'audio') ?? false,
   }
 }

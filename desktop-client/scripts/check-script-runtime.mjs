@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises'
 import Module, { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
@@ -174,7 +174,9 @@ try {
   const { recognizeLocalDialogue } = require(path.join(project, 'electron/service/script-recognition.ts'))
   const { StoryboardRunner } = require(path.join(project, 'electron/service/storyboard-runner.ts'))
   const { addSourceProp, readCanvasSource } = require(path.join(project, 'electron/service/storyboard-source-assets.ts'))
-  const { listPersonalAssets } = require(path.join(project, 'electron/service/personal-asset-store.ts'))
+  const { readProjectSources, groupProjectSources, resolveProjectSource } = require(path.join(project, 'electron/service/project-source-assets.ts'))
+  const { checkDramaMarkdown } = require(path.join(project, 'electron/service/drama-markdown-check.ts'))
+  const { approveAssetViews, bindPersonalAsset, assetBindings, listPersonalAssets } = require(path.join(project, 'electron/service/personal-asset-store.ts'))
   const { quoteAssetGeneration, updateAssetGeneration } = require(path.join(project, 'electron/service/personal-asset-jobs.ts'))
   const { newStoryboardWorkflow, workflowInProgress } = require(path.join(project, 'shared/storyboard-workflow.ts'))
   const { startStoryboardWorkflow, readStoryboardWorkflow, controlStoryboardWorkflow, savePhysicalCuts, saveAdaptationReview, restoreStoryboardQueue } =
@@ -315,7 +317,7 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
       StoreUri: 'provider-store', Plot: '单集剧情', SpeechAudioFile: 'speech.mp3', BackgroundAudioFile: 'bg.mp3' }],
     People: [{ Id: 'p1', Name: '来客', Names: ['小客', { Type: '昵称', Language: '中文', Name: '小朋友' }], Looks: '短发', Desc: '来排练的人', Gender: '女', Age: '青年',
       RealName: '演员甲', Position: '靠左', Expression: '惊讶', MicroExpression: '皱眉', Action: '伸手' }],
-    Scenes: [{ Id: 0, Start: 0, End: 1, Title: '门口', StartTime: 0, EndTime: 4000, Desc: '走廊', Plot: '寻找钥匙',
+    Scenes: [{ Id: 0, Start: 0, End: 1, Title: '门口', Location: '排练楼走廊', StartTime: 0, EndTime: 4000, Desc: '走廊', Plot: '寻找钥匙',
       Segments: [[0, 2000], [2000, 4000]].map(([Start, End], Id) => ({ Id, Vid: 'vid-1', Start, End, StartInVideo: Start,
         EndInVideo: End, Plot: Id ? '她握住钥匙' : '来客靠近门口', AudioDesc: '脚步声', Camera: camera, Visual: visual,
         FramePath: Id ? 'scene_frames/000/0002.jpg' : 'scene_frames/000/0001.jpg',
@@ -433,7 +435,36 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
   assert.ok(autoResult.physicalCuts.fromAnalysis && autoResult.physicalCuts.confirmed)
   assert.ok(autoResult.shots.every(({ sourceClip }) => !!sourceClip))
   assert.match(autoResult.script, /@来客/)
+  assert.doesNotMatch(autoResult.script, /对白来源/)
+  const cardShots = autoResult.reverseScript.cards.flatMap(({ shots }) => shots)
+  const providerShots = autoResult.dramaAnalysis.scenes.flatMap(({ segments }) => segments)
+  const ranges = (shots) => shots.map(({ startMs, endMs }) => [startMs, endMs])
+  assert.deepEqual(ranges(cardShots), ranges(providerShots))
+  const markdown = '## 第一部分：人设卡片\n【来客】\n## 第二部分：剧本正文\n**场景1-1 门口**\n**场景1-2 排练室**'
+  assert.equal(checkDramaMarkdown(autoResult.dramaAnalysis, markdown).status, 'matched')
+  assert.equal(checkDramaMarkdown(autoResult.dramaAnalysis, markdown.replace('门口', '屋顶')).status, 'different')
+  assert.equal(new Set(cardShots.map(({ clip }) => clip)).size, cardShots.length)
+  for (const { clip } of cardShots) assert.ok((await readFile(clip)).byteLength > 0)
   const autoCanvas = JSON.parse(workflowDb.prepare('SELECT value FROM storyboard_canvas WHERE id = ?').get(autoResult.analysisImport.canvasId).value)
+  const projectSources = () => readProjectSources('script-runtime-test', automatic.dramaId)
+  const cast = projectSources().find(({ kind, name }) => kind === 'person' && name === '来客')
+  assert.equal(cast.scope, 'project')
+  assert.ok(cast.episodes.includes('volc.mp4') && cast.episodes.includes(automatic.episode))
+  const corridor = projectSources().find(({ kind, name }) => kind === 'scene' && name === '排练楼走廊')
+  assert.equal(corridor.scope, 'project')
+  const episodeRoom = projectSources().find(({ kind, name, episodes }) => kind === 'scene' && name === '排练室' && episodes.includes(automatic.episode))
+  assert.equal(episodeRoom.scope, 'episode')
+  groupProjectSources('script-runtime-test', { dramaId: automatic.dramaId, id: episodeRoom.id, scope: 'project' })
+  assert.equal(projectSources().find(({ id }) => id === episodeRoom.id).scope, 'project')
+  const otherRoom = projectSources().find(({ kind, name, episodes }) => kind === 'scene' && name === '排练室' && episodes.includes('volc.mp4'))
+  groupProjectSources('script-runtime-test', { dramaId: automatic.dramaId, id: otherRoom.id, target: episodeRoom.id })
+  const sharedRoom = projectSources().find(({ id }) => id === episodeRoom.id)
+  assert.deepEqual(sharedRoom.episodes, ['volc-auto.mp4', 'volc.mp4'])
+  assert.ok(sharedRoom.states.some(({ episode }) => episode === 'volc.mp4'))
+  const selectedState = corridor.states.find(({ episode, startMs }) => episode === automatic.episode && startMs === 2000)
+  const resolved = resolveProjectSource('script-runtime-test', selectedState.selection)
+  assert.equal(resolved.source.state.startMs, 2000)
+  assert.equal(path.join(resolved.root, resolved.source.originalReferences[0].file), providerShots[1].image)
   const updated = addSourceProp('script-runtime-test', { id: autoCanvas.id, revision: autoCanvas.revision, shotId: autoCanvas.shots[0].id,
     name: '铜钥匙', description: '黄铜钥匙，圆形挂孔' })
   const manual = updated.assets.find(({ name }) => name === '铜钥匙')
@@ -458,6 +489,23 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
   assert.equal(generated.viewCount, 3)
   assert.equal(generated.originalSource.sourceId, manual.id)
   assert.equal(readCanvasSource('script-runtime-test', sourceSelection).source.id, manual.id)
+  const stateQuote = await quoteAssetGeneration('script-runtime-test', { original: selectedState.selection })
+  const generatedState = await updateAssetGeneration('script-runtime-test', stateQuote.id, true)
+  assert.equal(generatedState.state, 'succeeded')
+  assert.equal(generatedState.projectSource.id, corridor.id)
+  assert.equal(generatedState.projectSource.episode, automatic.episode)
+  assert.equal(generatedState.projectSource.startMs, 2000)
+  const baseQuote = await quoteAssetGeneration('script-runtime-test', { original: corridor.selection })
+  const generatedBase = await updateAssetGeneration('script-runtime-test', baseQuote.id, true)
+  assert.equal(generatedBase.state, 'succeeded')
+  for (const { result } of [generatedBase, generatedState]) {
+    approveAssetViews('script-runtime-test', result)
+    bindPersonalAsset('script-runtime-test', { ...result, dramaId: automatic.dramaId })
+  }
+  const corridorBindings = assetBindings('script-runtime-test', automatic.dramaId).filter(({ projectSource }) => projectSource?.id === corridor.id)
+  assert.equal(corridorBindings.length, 2)
+  assert.equal(corridorBindings.find(({ projectSource }) => !projectSource.stateId).projectSource.scope, 'project')
+  assert.equal(corridorBindings.find(({ projectSource }) => projectSource.stateId).projectSource.scope, 'episode')
   const adaptedOriginal = await start(automatic, 'adaptation')
   assert.ok(adaptedOriginal.pipeline.boards[0].assets.includes('铜钥匙'))
   assert.equal(adaptedOriginal.pipeline.assets.find(({ name }) => name === '铜钥匙').kind, '道具')
@@ -554,6 +602,8 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
     const changedBytes = Buffer.from(transferVideo)
     changedBytes[0] ^= 1
     await writeFile(changedFile, changedBytes)
+    // Make the timestamp change observable on Windows even when both writes complete in the same clock tick.
+    await utimes(changedFile, new Date(0), new Date(0))
     const beforeFileChange = transferRoutes.length
     await assert.rejects(quoteFor(changedSource), /请重新扫描原片/)
     await assert.rejects(dramaVideoInput(changedFile, fingerprint.sha256), /请重新扫描原片/)
@@ -616,7 +666,7 @@ for dll in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_
   const audioTime = performance.now()
   const audio = await start(audioInput)
   assert.equal(audio.reverseScript.dialogueSource.speechDevice, 'cuda')
-  assert.match(audio.script, /GPU/)
+  assert.doesNotMatch(audio.script, /对白来源/)
   assert.match(audio.script, /开始排练/)
   assert.match(audio.script, /蓝色的门打开/)
   assert.equal(audio.reverseScript.sourceHash, createHash('sha256').update(await readFile(sourceFile(audioInput.episode))).digest('hex'))

@@ -94,18 +94,8 @@ func (s *Service) prepareMagi2(ctx context.Context, endpoint *url.URL, key strin
 		return input, ""
 	}
 	asset := assets[0]
-	store, err := s.files.storageFor(tx, asset)
-	if err != nil {
-		return input, "input_storage_unavailable"
-	}
-	object, err := store.read(ctx, asset.storageKey(), asset.StorageVersion)
-	if err != nil {
-		return input, "input_storage_unavailable"
-	}
-	defer object.Close()
-	image, err := io.ReadAll(io.LimitReader(contextFileReader{ctx, object}, asset.SizeBytes+1))
-	digest := sha256.Sum256(image)
-	if err != nil || int64(len(image)) != asset.SizeBytes || hex.EncodeToString(digest[:]) != asset.SHA256 {
+	image, ok := s.readMagi2Reference(ctx, asset)
+	if !ok {
 		return input, "input_storage_unavailable"
 	}
 	link, diagnostic := s.uploadMagi2Image(ctx, endpoint, key, asset.ContentType, image)
@@ -116,7 +106,22 @@ func (s *Service) prepareMagi2(ctx context.Context, endpoint *url.URL, key strin
 	return input, ""
 }
 
-func argolinkMediaURL(value string) (*url.URL, bool) {
+func (s *Service) readMagi2Reference(ctx context.Context, asset CloudAsset) ([]byte, bool) {
+	store, err := s.files.storageFor(s.db.WithContext(ctx), asset)
+	if err != nil {
+		return nil, false
+	}
+	object, err := store.read(ctx, asset.storageKey(), asset.StorageVersion)
+	if err != nil {
+		return nil, false
+	}
+	defer object.Close()
+	image, err := io.ReadAll(io.LimitReader(contextFileReader{ctx, object}, asset.SizeBytes+1))
+	digest := sha256.Sum256(image)
+	return image, err == nil && int64(len(image)) == asset.SizeBytes && hex.EncodeToString(digest[:]) == asset.SHA256
+}
+
+func signedVideoMediaURL(value string) (*url.URL, bool) {
 	u, err := url.Parse(value)
 	if err != nil {
 		return nil, false
@@ -128,8 +133,8 @@ func argolinkMediaURL(value string) (*url.URL, bool) {
 	return u, ok
 }
 
-func argolinkDownloadRedirect(request *http.Request, via []*http.Request) error {
-	if _, ok := argolinkMediaURL(request.URL.String()); !ok || len(via) > 5 {
+func videoDownloadRedirect(request *http.Request, via []*http.Request) error {
+	if _, ok := signedVideoMediaURL(request.URL.String()); !ok || len(via) > 5 {
 		return http.ErrUseLastResponse
 	}
 	if request.URL.Host != via[0].URL.Host {
@@ -214,8 +219,8 @@ func (s *Service) uploadMagi2Image(ctx context.Context, endpoint *url.URL, key, 
 	if diagnostic != "" {
 		return "", diagnostic
 	}
-	target, ok := argolinkMediaURL(ticket.UploadURL)
-	media, validMedia := argolinkMediaURL(ticket.MediaURL)
+	target, ok := signedVideoMediaURL(ticket.UploadURL)
+	media, validMedia := signedVideoMediaURL(ticket.MediaURL)
 	if !ok || !validMedia {
 		return "", "invalid_provider_response"
 	}

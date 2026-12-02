@@ -7,7 +7,9 @@ import { licensing } from './license-session'
 import { listAssetJobs } from './personal-asset-jobs'
 import { generatedAssetForSource } from './personal-asset-store'
 import { database } from './settings-store'
-import { addSourceProp, readCanvasSource, readSavedCanvas, storyboardSourceRoot } from './storyboard-source-assets'
+import { addSourceProp, readSavedCanvas, storyboardSourceRoot } from './storyboard-source-assets'
+import { groupProjectSources, readProjectSources, resolveProjectSource } from './project-source-assets'
+import { validAssetProject } from './personal-asset-store'
 
 function previewCanvas(project: CanvasProject, preview: (file: string) => string): CanvasProject {
   if (!project.source) return project
@@ -43,11 +45,22 @@ export function registerStoryboardCanvasIpc(window: BrowserWindow, preview: (fil
     return project && previewCanvas(project, preview)
   })
   handle('controller/canvas/readSource', (license, input) => {
-    const { source, root } = readCanvasSource(license, input)
+    const { source, root, identity } = resolveProjectSource(license, input)
+    const sourceIds = identity?.sourceIds ?? [source.id]
     return { ...source, originalReferences: source.originalReferences.map(({ file, ...timing }) => ({ ...timing, url: preview(path.join(root, file)) })),
-      generated: generatedAssetForSource(license, source.id),
-      generation: listAssetJobs(license).find((job) => job.original?.sourceId === source.id &&
+      generated: generatedAssetForSource(license, sourceIds, identity?.id, input.stateId),
+      generation: listAssetJobs(license).find((job) => job.original && job.original.stateId === input.stateId &&
+        (identity && job.projectSource?.id === identity.id || sourceIds.includes(job.original.sourceId)) &&
         (job.state === 'working' || job.state === 'quoted' && Date.parse(job.expiresAt) > Date.now())) }
+  })
+  handle('controller/canvas/projectSources', (license, { dramaId }) => {
+    validAssetProject(dramaId)
+    return readProjectSources(license, dramaId)
+  })
+  handle('controller/canvas/groupSources', (license, input) => {
+    validAssetProject(input.dramaId)
+    groupProjectSources(license, input)
+    return readProjectSources(license, input.dramaId)
   })
   handle('controller/canvas/addSourceProp', (license, input) => previewCanvas(addSourceProp(license, input), preview))
   handle('controller/canvas/create', (license, input) => {

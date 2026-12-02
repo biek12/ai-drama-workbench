@@ -79,7 +79,7 @@ function insert(license: string, value: StoredAsset) {
   return value
 }
 
-export type AssetScope = Pick<StoredAsset, 'projectId' | 'roleName' | 'sources' | 'originalSource'>
+export type AssetScope = Pick<StoredAsset, 'projectId' | 'roleName' | 'sources' | 'originalSource' | 'projectSource'>
 
 export function createPersonalAsset(license: string, input: AssetDraft, project?: AssetScope, id: string = randomUUID()) {
   if (!Object.hasOwn(assetKinds, input?.kind)) throw new Error('请选择有效的资产类别')
@@ -143,9 +143,11 @@ export function listPersonalAssets(license: string): PersonalAsset[] {
   return rows.map(({ record }) => publicAsset(license, JSON.parse(String(record)) as StoredAsset))
 }
 
-export function generatedAssetForSource(license: string, sourceId: string): AssetVersion | undefined {
+export function generatedAssetForSource(license: string, sourceIds: string[], groupId?: string, stateId?: string): AssetVersion | undefined {
   const row = assetDatabase().prepare(`SELECT id, version FROM personal_asset WHERE license_id = ?
-    AND json_extract(record, '$.originalSource.sourceId') = ? ORDER BY rowid DESC LIMIT 1`).get(license, sourceId)
+    AND (json_extract(record, '$.projectSource.id') = ? OR json_extract(record, '$.originalSource.sourceId') IN (SELECT value FROM json_each(?)))
+    AND json_extract(record, '$.originalSource.stateId') IS ? ORDER BY rowid DESC LIMIT 1`)
+    .get(license, groupId ?? null, JSON.stringify(sourceIds), stateId ?? null)
   if (typeof row?.id === 'string' && typeof row.version === 'number') return { id: row.id, version: row.version }
 }
 
@@ -219,8 +221,9 @@ export function unbindPersonalAsset(license: string, input: ProjectAssetBinding)
   return Number(result.changes) > 0
 }
 
-export function projectAssetDirections(license: string, dramaId: string): string {
-  const directions = assetBindings(license, dramaId).slice(0, 20).map((binding) => {
+export function projectAssetDirections(license: string, dramaId: string, episode?: string): string {
+  const directions = assetBindings(license, dramaId).filter(({ projectSource }) => !projectSource || !projectSource.stateId &&
+    (projectSource.scope === 'project' || projectSource.episode === episode)).slice(0, 20).map((binding) => {
     const asset = readPersonalAsset(license, binding.asset)
     const heading = binding.roleName ? '角色 ' + binding.roleName : assetKinds[binding.kind].label + ' ' + binding.name
     return heading + '（' + binding.name + ' v' + asset.version + '）：' + (asset.description || '遵循已核对的设定')
@@ -235,7 +238,8 @@ export function bindPersonalAsset(license: string, input: AssetBindingChange): P
   if (!value.reviewed) throw new Error('请先核对资产三视图')
   if (value.projectId && value.projectId !== input.dramaId) throw new Error('专属角色只能绑定到所属剧目')
   const roleName = value.kind === 'person' ? value.roleName || assetText(input.roleName, '剧中角色名', 80) : undefined
-  const binding: ProjectAssetBinding = { dramaId: input.dramaId, asset: { id: value.id, version: value.version }, kind: value.kind, name: value.name, roleName }
+  const binding: ProjectAssetBinding = { dramaId: input.dramaId, asset: { id: value.id, version: value.version }, kind: value.kind, name: value.name,
+    roleName, projectSource: value.projectSource }
   const slot = assetBindingKey(binding)
   const db = assetDatabase()
   const row = db.prepare('SELECT record FROM personal_asset_binding WHERE license_id = ? AND drama_id = ? AND slot = ?')

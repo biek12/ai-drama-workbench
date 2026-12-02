@@ -9,6 +9,7 @@ export const providerPresets = [
     { label: '阿里云 · 语音识别（可选）', value: 'ALIYUN_FILETRANS', native: true },
     { label: '阿里云 ADB · 视频分镜', value: 'ALIYUN_DRAMA', native: true },
     { label: 'ArgoLink · MAGI-2', value: 'ARGOLINK', native: true },
+    { label: 'OpenDesign Go · MAGI-2', value: 'OPEN_DESIGN', native: true },
     { label: 'OpenAI', value: 'OPENAI', endpoint: 'https://api.openai.com/v1' },
     { label: 'Azure OpenAI', value: 'AZURE_OPENAI', endpoint: `https://${azureResourcePlaceholder}.openai.azure.com/openai/v1` },
     { label: 'Anthropic Claude', value: 'ANTHROPIC', endpoint: 'https://api.anthropic.com/v1' },
@@ -39,6 +40,7 @@ export const executionAdapterNames = {
     ALIYUN_FILETRANS: '阿里云录音文件识别',
     ALIYUN_DRAMA: '阿里云 ADB 视频分镜',
     ARGOLINK: 'ArgoLink',
+    OPEN_DESIGN: 'OpenDesign Go',
 }
 
 export function providerCapabilities(record) {

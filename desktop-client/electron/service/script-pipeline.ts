@@ -9,6 +9,7 @@ import { licensing } from './license-session'
 import type { createMaterialQuote } from './material-cloud'
 import { assetRoleKey } from '../../shared/personal-assets'
 import { assetBindings, assetReferenceImage, assetReferenceSheet, projectAssetDirections, readPersonalAsset } from './personal-asset-store'
+import { projectSourceIdentities } from './project-source-assets'
 import { frameAt } from './material-media'
 import { decodeVideo, mediaTool, probeVideo } from './production-media'
 import { database } from './settings-store'
@@ -290,12 +291,32 @@ export async function executePipelineStage(stage: PipelineStage, value: Storyboa
   const style = output.stylePreset ?? legacyStyle
   const pausing = () => value.state === 'pausing'
   const bindings = ['artwork', 'stills', 'pipelineVideo'].includes(stage) ? assetBindings(value.license, value.dramaId) : []
-  function boundReference(asset: PipelineAsset) {
+  const sourceIdentities = bindings.some(({ projectSource }) => projectSource) ? projectSourceIdentities(value.license, value.dramaId) : undefined
+  const cardReferences = (value.reverseScript?.cards ?? []).flatMap((scene) => scene.shots.map((shot) => ({ scene: scene.asset, shot })))
+  const bindingAssets = bindings.map((binding) => ({ binding, asset: readPersonalAsset(value.license, binding.asset) }))
+  function boundReference(asset: PipelineAsset, board?: PipelineBoard) {
     const key = assetRoleKey(asset.originName ?? asset.name)
     const bindingKind = { 人物: 'person', 场景: 'scene', 道具: 'prop' }[asset.kind]
-    const match = bindings.find((binding) => binding.kind === bindingKind &&
-      assetRoleKey(binding.roleName ?? binding.name) === key)
-    return match ? assetReferenceImage(value.license, readPersonalAsset(value.license, match.asset)) : undefined
+    const available = board?.source ? cardReferences.filter(({ shot }) => shot.shotId === board.source!.shotId) : cardReferences
+    const names = available.flatMap(({ scene, shot }) => bindingKind === 'scene' ? scene ? [scene] : [] : bindingKind === 'person' ? shot.people : shot.props)
+    const matchedNames = names.filter((item) => assetRoleKey(item.name) === key)
+    const ids = new Set(matchedNames.flatMap(({ id }) => sourceIdentities?.get(id)?.id ?? []))
+    const matches = bindingAssets.filter(({ binding, asset }) => {
+      if (binding.kind !== bindingKind) return false
+      const origin = binding.projectSource
+      const named = assetRoleKey(binding.roleName ?? binding.name) === key
+      if (!origin) return named
+      const latest = asset.originalSource && sourceIdentities?.get(asset.originalSource.sourceId)
+      const scope = latest?.scope ?? origin.scope
+      if (!ids.has(latest?.id ?? origin.id) && (!named || ids.size)) return false
+      if (origin.stateId) return !!board?.source && origin.episode === value.episode &&
+        matchedNames.some(({ id }) => id === asset.originalSource?.sourceId) &&
+        (origin.startMs === undefined || origin.endMs === undefined || origin.startMs < board.source.endMs && origin.endMs > board.source.startMs)
+      return scope === 'project' || origin.episode === value.episode
+    })
+    const match = matches.find(({ binding }) => binding.projectSource?.stateId && binding.projectSource.startMs !== undefined) ??
+      matches.find(({ binding }) => binding.projectSource?.stateId) ?? matches[0]
+    return match ? assetReferenceImage(value.license, match.asset) : undefined
   }
   function originalReference(asset: PipelineAsset) {
     if (!asset.sourceImage) return
@@ -369,7 +390,7 @@ export async function executePipelineStage(stage: PipelineStage, value: Storyboa
         visualStyleDirection(style, 'image'),
         '仅返回 JSON {"assets":[{"kind":"人物、场景或道具，三选一","name":"","description":""}],"boards":[{"description":"","prompt":"","dialogue":"","assets":["资产名"]}]}。',
         '相同角色、场景和道具只出现一次。每镜必须有画面描述和视频提示词。提示词侧重这一镜的动作、位置、景别和机位，共用风格会在生成时添加。对白留空代表本镜无台词。',
-        projectAssetDirections(value.license, value.dramaId),
+        projectAssetDirections(value.license, value.dramaId, value.episode),
         '使用已绑定的资产时，人物名称严格采用绑定的剧中角色名，场景采用绑定的资产名。',
         '改编剧本：\n' + output.adaptation.slice(0, 14000),
       ].filter(Boolean).join('\n'),
@@ -417,7 +438,7 @@ export async function executePipelineStage(stage: PipelineStage, value: Storyboa
         if (board.image) continue
         const assets = output.assets.filter((item) => board.assets.includes(item.name))
         const bound = assets.flatMap((item) => {
-          const picture = boundReference(item)
+          const picture = boundReference(item, board)
           return picture ? [{ name: item.name, picture }] : []
         }).slice(0, 4)
         const existing = assets.find((item) => item.image)
@@ -439,7 +460,7 @@ export async function executePipelineStage(stage: PipelineStage, value: Storyboa
         const fromSource = linked.find((item) => item.sourceImage)
         const ref = board.image ? await readFile(path.join(root, board.image))
           : (continuity && previous ? await continuityFrame(path.join(root, previous)) : undefined) ??
-            linked.map(boundReference).find(Boolean) ?? (fromSource && originalReference(fromSource))
+            linked.map((item) => boundReference(item, board)).find(Boolean) ?? (fromSource && originalReference(fromSource))
         const sourceShot = value.shots.find(({ id }) => id === board.source?.shotId)
         const prompt = composeVisualPrompt([
           dialogue && board.dialogue ? '以自然人声清楚说出对白：' + board.dialogue : '不生成对白。',

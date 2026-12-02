@@ -153,7 +153,7 @@ function playSourceShot(shot: WorkflowShot) {
         </div>
         <a-space class="pipeline-actions" wrap>
           <a-button type="text" @click="openInfo">项目信息</a-button>
-          <a-button type="text" @click="showProjectAssets">剧本素材</a-button>
+          <a-button type="text" @click="showProjectAssets">项目资产</a-button>
           <a-button type="text" @click="logOpen = true"><FileTextOutlined /> 任务队列</a-button>
           <a-button type="text" @click="shareOpen = true">分享</a-button>
           <a-button :loading="refreshing || reading" @click="refresh(true)"><ReloadOutlined /> 刷新</a-button>
@@ -232,7 +232,7 @@ function playSourceShot(shot: WorkflowShot) {
             </div>
             <div v-if="fullOriginal" class="pipeline-row">
               <a-tag>原版反推</a-tag><div><strong>全剧剧本反推</strong><small>{{ totals.original }} 集</small></div>
-              <a-button type="link" size="small" @click="readScript('original')">阅读 <ArrowRightOutlined /></a-button>
+              <a-button type="link" size="small" @click="openReverse()">查看分镜 <ArrowRightOutlined /></a-button>
             </div>
             <template v-for="run in runs" :key="run.episode">
               <div v-if="run.pipeline?.adapted" class="pipeline-row">
@@ -240,8 +240,8 @@ function playSourceShot(shot: WorkflowShot) {
                 <a-button type="link" size="small" @click="readScript('adapted', run)">阅读 <ArrowRightOutlined /></a-button>
               </div>
               <div v-if="run.scriptReady" class="pipeline-row">
-                <a-tag>原版反推</a-tag><div><strong>{{ episodeLabel(run.episode) }}</strong><small>{{ run.scriptLength ?? 0 }} 字 · {{ run.shotCount }} 个原片镜头</small></div>
-                <a-button type="link" size="small" @click="openReverse('script', run.episode)">阅读 <ArrowRightOutlined /></a-button>
+                <a-tag>原版反推</a-tag><div><strong>{{ episodeLabel(run.episode) }}</strong><small>{{ run.reverseShotCount ?? run.shotCount }} 个原片镜头</small></div>
+                <a-button type="link" size="small" @click="openReverse('script', run.episode)">查看分镜 <ArrowRightOutlined /></a-button>
               </div>
             </template>
           </a-tab-pane>
@@ -321,8 +321,8 @@ function playSourceShot(shot: WorkflowShot) {
     <p>下载项目资料 JSON，包含剧本、分镜、资产描述和项目信息。视频可在「成片」中另存。</p>
   </a-modal>
 
-  <EpisodeReverseDrawer :open="reverseOpen" :view="reverseView" :rows="episodeRuns" :initial-episode="reverseEpisode" :demo="demo" :busy="running" :script-revision="scriptRevision"
-    @close="reverseOpen = false" @run="runReverse" @control="control" @edit="(run) => readScript('original', run)" @export="exportOriginal" />
+  <EpisodeReverseDrawer v-model:open="reverseOpen" :view="reverseView" :rows="episodeRuns" :initial-episode="reverseEpisode" :busy="running" :script-revision="scriptRevision"
+    @run="runReverse" @control="control" @edit="(run) => readScript('original', run)" @export="exportOriginal" />
 
   <a-modal :open="!!target" :title="target ? labels[target] : ''" ok-text="开始处理" cancel-text="取消"
     :confirm-loading="running" :closable="!running" :mask-closable="!running" :keyboard="!running"

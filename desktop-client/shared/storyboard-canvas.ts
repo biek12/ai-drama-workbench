@@ -1,4 +1,4 @@
-import type { AssetKind, AssetSourceSelection, OriginalAsset } from './personal-assets'
+import type { AssetKind, AssetSourceSelection, OriginalAsset, ProjectSourceAsset } from './personal-assets'
 import type { DramaAnalysisMode } from './drama-analysis'
 
 export const canvasTemplates = {
@@ -121,6 +121,8 @@ export interface CanvasOperations {
   'controller/canvas/create': [CanvasCreate, CanvasProject]
   'controller/canvas/update': [CanvasUpdate, CanvasProject]
   'controller/canvas/readSource': [AssetSourceSelection, OriginalAsset]
+  'controller/canvas/projectSources': [{ dramaId: string }, ProjectSourceAsset[]]
+  'controller/canvas/groupSources': [{ dramaId: string; id: string; target?: string; scope?: 'episode' | 'project' }, ProjectSourceAsset[]]
   'controller/canvas/addSourceProp': [{ id: string; revision: number; shotId: string; name: string; description: string }, CanvasProject]
 }
 

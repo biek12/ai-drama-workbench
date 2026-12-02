@@ -67,7 +67,7 @@ export function pipelineGenre(project: PipelineProject): string {
 }
 export function newPipelineProject(title: string): PipelineProject {
   return { title, genre: '', ratio: '9:16', adaptationNotes: '',
-    video: { preset: 'detail', duration: 12, dialogue: true, continuity: true } }
+    video: { preset: 'detail', duration: 5, dialogue: true, continuity: true } }
 }
 export interface PipelineAsset {
   id: string
@@ -191,11 +191,41 @@ export interface EpisodeAnalysisImport {
   /** Presence indicates references have been stored with the episode, outside the library. */
   sourceCatalog?: boolean
 }
+export interface ReverseAssetReference {
+  id: string
+  name: string
+  mention: string
+  aliases?: string[]
+}
+export interface ReverseShotCard {
+  id: string
+  startMs: number
+  endMs: number
+  shotId?: string
+  image?: string
+  clip?: string
+  people: (ReverseAssetReference & { appearance?: string })[]
+  props: ReverseAssetReference[]
+  action: string
+  camera: string[]
+  visual: string[]
+  sound?: string
+  dialogue: TimedDialogue[]
+}
+export interface ReverseSceneCards {
+  id: string
+  title?: string
+  atmosphere?: string
+  asset?: ReverseAssetReference
+  shots: ReverseShotCard[]
+}
 export interface ReverseScript {
   sourceHash?: string
   dialogueSource: { kind: DialogueKind | 'mixed' | 'unavailable'; label: string; speechDevice?: 'cuda' | 'cpu' }
   scenes: { id: string; location: string; shotIds: string[]; title?: string; plot?: string }[]
   cues: (TimedDialogue & { shotIds: string[]; primaryShotId: string })[]
+  cards?: ReverseSceneCards[]
+  cardsVersion?: number
 }
 
 export interface StoryboardWorkflow extends OutputEpisodeSelection {
@@ -229,7 +259,7 @@ export interface StoryboardWorkflow extends OutputEpisodeSelection {
 }
 export interface StoryboardWorkflowOperations {
   'controller/materials/listWorkflows': [{ dramaId: string }, WorkflowSummary[]]
-  'controller/materials/readWorkflow': [OutputEpisodeSelection, StoryboardWorkflow | null]
+  'controller/materials/readWorkflow': [OutputEpisodeSelection & { prepareReverseClips?: boolean }, StoryboardWorkflow | null]
   'controller/materials/startWorkflow': [OutputEpisodeSelection & { style: StoryboardStyle; budget: number; through?: WorkflowLimit; restart?: boolean; transcribe?: boolean; whiteModel?: WhiteModelRunOptions;
     analysisMode?: DramaAnalysisMode; scriptFormat?: DramaScriptFormat }, StoryboardWorkflow]
   'controller/materials/controlWorkflow': [OutputEpisodeSelection & { action: 'pause' | 'resume' | 'retry'; through?: WorkflowLimit }, StoryboardWorkflow]
@@ -251,6 +281,7 @@ export type WorkflowSummary = OutputEpisodeSelection & Pick<StoryboardWorkflow, 
   queuePosition?: number
   stage?: string
   shotCount: number
+  reverseShotCount?: number
   physicalCuts?: { confirmed: boolean; totalShots?: number }
   whiteModels?: { generated: number; reviewed: number; aiGenerated: number }
   characterCount?: number
@@ -271,7 +302,8 @@ export function summarizeWorkflow(value: StoryboardWorkflow): WorkflowSummary {
   const { dramaId, outputId, episode, state, updatedAt, stages, shots, pipeline, through, budget, style, error } = value
   return { dramaId, outputId, episode, state, queuePosition: value.queuePosition, updatedAt, through, budget, style, error, analysisMode: value.analysisMode,
     cloudState: value.cloudState, analysisImport: value.analysisImport,
-    shotCount: shots.length, generated: shots.filter((shot) => shot.video).length,
+    shotCount: shots.length, reverseShotCount: value.reverseScript?.cards?.reduce((total, scene) => total + scene.shots.length, 0),
+    generated: shots.filter((shot) => shot.video).length,
     physicalCuts: value.physicalCuts && { confirmed: value.physicalCuts.confirmed, totalShots: value.physicalCuts.cuts.length + 1 },
     characterCount: value.characters.length,
     whiteModels: value.physicalCuts && { generated: shots.filter(({ whiteModel }) => whiteModel).length,

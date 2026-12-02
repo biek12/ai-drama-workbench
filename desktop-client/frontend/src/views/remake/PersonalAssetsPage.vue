@@ -307,7 +307,8 @@ function bind() {
   if (!asset || asset.kind === 'face' || !bindTarget.dramaId) return
   const input = { ...reference(asset), dramaId: bindTarget.dramaId,
     roleName: asset.kind === 'person' ? asset.roleName ?? bindTarget.roleName.trim() : undefined }
-  const key = assetBindingKey({ dramaId: input.dramaId, kind: asset.kind, name: asset.name, roleName: input.roleName, asset: input })
+  const key = assetBindingKey({ dramaId: input.dramaId, kind: asset.kind, name: asset.name, roleName: input.roleName, asset: input,
+    projectSource: asset.projectSource })
   async function saveBinding(replaces?: AssetVersion) {
     const result = await assetRequest('controller/assets/bind', { ...input, replaces })
     bindOpen.value = false

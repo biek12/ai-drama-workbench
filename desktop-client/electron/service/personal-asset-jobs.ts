@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { nativeImage } from 'electron'
 import { assetKinds } from '../../shared/personal-assets'
+import { sourceStyle, visualStyleDirection } from '../../shared/style-presets'
 import type { AssetComposition, AssetDraft, AssetGeneration, AssetImageSlot, AssetOperations, AssetSourceSelection, AssetVersion } from '../../shared/personal-assets'
 import { CloudError } from './cloud'
 import { licensing } from './license-session'
@@ -13,7 +14,8 @@ import {
 } from './personal-asset-store'
 import type { AssetScope } from './personal-asset-store'
 import { readMaterialFile } from './material-media'
-import { readCanvasSource } from './storyboard-source-assets'
+import { resolveProjectSource } from './project-source-assets'
+import { readPipelineProject } from './script-pipeline'
 
 interface StoredJob extends AssetGeneration {
   quote: MaterialQuote
@@ -39,8 +41,8 @@ function save(license: string, job: StoredJob) {
 }
 
 function describe(job: StoredJob): AssetGeneration {
-  const { id, name, state, amount, expiresAt, error, result, mode, target, original } = job
-  return { id, name, state, amount, expiresAt, error, result, mode, target, original }
+  const { id, name, state, amount, expiresAt, error, result, mode, target, original, projectSource } = job
+  return { id, name, state, amount, expiresAt, error, result, mode, target, original, projectSource }
 }
 
 export function listAssetJobs(license: string): AssetGeneration[] {
@@ -48,7 +50,7 @@ export function listAssetJobs(license: string): AssetGeneration[] {
     ORDER BY json_extract(record, '$.expiresAt') DESC`).all(license).map(({ record }) => describe(JSON.parse(String(record)) as StoredJob))
 }
 
-function composition(license: string, input: AssetComposition) {
+function composition(license: string, input: AssetComposition): { draft: AssetDraft; scope: AssetScope; images: Buffer[] } {
   const drama = validAssetProject(input.dramaId)
   const roleName = assetText(input.roleName, '剧中角色名', 80)
   const face = readPersonalAsset(license, input.face)
@@ -68,8 +70,8 @@ function composition(license: string, input: AssetComposition) {
 }
 
 async function originalPlan(license: string, input: AssetSourceSelection & { description?: string }) {
-  const { canvasId, sourceId } = input
-  const { source, canvas, root } = readCanvasSource(license, input)
+  const { canvasId, sourceId, stateId } = input
+  const { source, canvas, root, identity } = resolveProjectSource(license, input)
   validAssetProject(canvas.dramaId)
   const images: Buffer[] = []
   for (const reference of source.originalReferences.slice(0, 2)) {
@@ -82,17 +84,21 @@ async function originalPlan(license: string, input: AssetSourceSelection & { des
   }
   const draft = { kind: source.kind, name: source.name, description }
   const scope: AssetScope = { projectId: canvas.dramaId, roleName: source.kind === 'person' ? source.name : undefined,
-    originalSource: { canvasId, sourceId, episode: canvas.episode } }
+    originalSource: { canvasId, sourceId, stateId, episode: canvas.episode }, projectSource: identity && { id: identity.id, stateId,
+      scope: source.state ? 'episode' : identity.scope, episode: canvas.episode, startMs: source.state?.startMs, endMs: source.state?.endMs } }
   return { draft, scope, images }
 }
 
 export async function quoteAssetGeneration(license: string, input: AssetOperations['controller/assets/quote'][0]) {
   if (!input || typeof input !== 'object') throw new Error('资产生成参数无效')
   if (!('original' in input)) return makeAssetQuote(license, input)
-  const { sourceId, canvasId } = input.original ?? {}
+  const { sourceId, canvasId, stateId } = input.original ?? {}
   if (typeof sourceId !== 'string' || typeof canvasId !== 'string') throw new Error('原片引用无效')
-  const key = license + ':' + sourceId
-  const existing = listAssetJobs(license).find((job) => job.original?.sourceId === sourceId &&
+  const { identity } = resolveProjectSource(license, input.original)
+  const key = JSON.stringify([license, identity?.id ?? sourceId, stateId])
+  const sourceIds = identity?.sourceIds ?? [sourceId]
+  const existing = listAssetJobs(license).find((job) => job.original && job.original.stateId === stateId &&
+    (identity && job.projectSource?.id === identity.id || sourceIds.includes(job.original.sourceId)) &&
     (job.state === 'working' || job.state === 'quoted' && Date.parse(job.expiresAt) > Date.now()))
   if (existing) return existing
   if (quotingSources.has(key)) throw new Error('正在获取报价')
@@ -112,14 +118,18 @@ async function makeAssetQuote(license: string, input: AssetOperations['controlle
   const images = plan?.images ?? (reference ? [reference] : [])
   if (!images.length && !draft.description.trim()) throw new Error('请先填写资产的外观与设定，或添加一张参考图')
   const type = assetKinds[draft.kind]
+  const styling = 'original' in input && plan?.scope.projectId
+    ? visualStyleDirection(readPipelineProject(plan.scope.projectId).stylePreset ?? sourceStyle, 'image') : ''
   const prompt = (mode === 'portrait' ? [
     '为短剧制作一张人物定妆照。单人正面全身，头到脚完整可见，面部、发型、服装、配饰清晰，背景干净，无文字、水印和拼图。',
     draft.description,
+    styling,
     images.length ? '忠实保留输入图中的面孔、体型、发型、服装和配饰。' : '',
   ] : [
     `制作同一个${type.label}的三视图供短剧创作参考。只输出一张横向三联图，三个等宽画格紧贴排布，无标题、文字、编号和边框。`,
     `从左至右严格为：${type.angles.join('、')}。三格必须为同一个主体，${type.review}。`,
     draft.description,
+    styling,
     composed ? '输入左图是人脸身份参考，右图是服饰参考。三个角度都必须使用此人脸和该套服装。'
       : images.length ? '按设定识别并保留输入图中的目标主体及细节，去除无关人物和物件。' : '',
   ]).filter(Boolean).join('\n')
@@ -130,7 +140,8 @@ async function makeAssetQuote(license: string, input: AssetOperations['controlle
     if (assetLicense() !== license) throw new Error('激活账号已切换，请重新打开素材资产库')
     const job: StoredJob = { id: randomUUID(), name: draft.name, target: asset ? { id: asset.id, version: asset.version } : undefined,
       composition: plan ? { draft: plan.draft, scope: plan.scope } : undefined,
-      original: 'original' in input ? { canvasId: input.original.canvasId, sourceId: input.original.sourceId } : undefined,
+      original: 'original' in input ? { canvasId: input.original.canvasId, sourceId: input.original.sourceId, stateId: input.original.stateId } : undefined,
+      projectSource: plan?.scope.projectSource,
       state: 'quoted', mode, requestId: randomUUID(), amount: quote.amount, expiresAt: quote.expiresAt, quote }
     save(license, job)
     return describe(job)

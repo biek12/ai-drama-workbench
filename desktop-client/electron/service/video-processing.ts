@@ -5,7 +5,7 @@ import { mediaTool } from './production-media'
 
 type VideoPreferences = Pick<Preferences, 'videoDecoding' | 'videoEncoding'>
 type VideoFormat = { width: number; height: number; fps: number; crf: number }
-type RenderOptions = VideoFormat & { sources: string[]; output: string; timeout: number; signal: AbortSignal; cwd?: string }
+type RenderOptions = VideoFormat & { sources: string[]; output: string; timeout: number; signal: AbortSignal; cwd?: string; requireHardwareEncoding?: boolean }
 
 const encoders = {
   h264_nvenc: 'NVIDIA NVENC',
@@ -95,10 +95,11 @@ export function createVideoProcessor(preferences: VideoPreferences, batchSignal:
   return {
     async render<T>(buildArguments: (input: (file: string) => string[], encoding: string[]) => string[], options: RenderOptions,
       validate: () => Promise<T>): Promise<{ data: T; notes: string[] }> {
-      const { cwd, output, signal, timeout } = options
+      const { cwd, output, signal, timeout, requireHardwareEncoding } = options
       signal.throwIfAborted()
-      const detected = preferences.videoEncoding === 'hardware' ? await (detection ??= detectEncoder(batchSignal)) : undefined
+      const detected = preferences.videoEncoding === 'hardware' || requireHardwareEncoding ? await (detection ??= detectEncoder(batchSignal)) : undefined
       const encoder = detected?.encoder
+      if (requireHardwareEncoding && !encoder) throw new Error('没有可用的 GPU 视频编码器' + (detected?.reason ? '：' + detected.reason : ''))
       const decoders = new Map<string, HardwareDecoder>()
       const notes: string[] = []
       if (detected?.reason) notes.push(`硬件编码不可用，已回退 CPU（${detected.reason}）`)
@@ -117,11 +118,14 @@ export function createVideoProcessor(preferences: VideoPreferences, batchSignal:
       }
       const useDecoders = decoders.size > 0
       const attempts = [{ useDecoders, encoder }]
-      if (useDecoders && encoder) attempts.push({ useDecoders: false, encoder }, { useDecoders, encoder: undefined })
-      if (useDecoders || encoder) attempts.push({ useDecoders: false, encoder: undefined })
+      if (useDecoders && encoder) attempts.push({ useDecoders: false, encoder })
+      if (!requireHardwareEncoding) {
+        if (useDecoders && encoder) attempts.push({ useDecoders, encoder: undefined })
+        if (useDecoders || encoder) attempts.push({ useDecoders: false, encoder: undefined })
+      }
 
       let firstFailure: string | undefined
-      for (const attempt of attempts) {
+      for (const [index, attempt] of attempts.entries()) {
         signal.throwIfAborted()
         try {
           // Keep decoded frames in system memory for the existing software filters.
@@ -139,7 +143,8 @@ export function createVideoProcessor(preferences: VideoPreferences, batchSignal:
           return { data, notes }
         } catch (error) {
           signal.throwIfAborted()
-          if (!attempt.useDecoders && !attempt.encoder) {
+          if (index === attempts.length - 1) {
+            if (requireHardwareEncoding) throw new Error(`GPU 编码（${encoders[encoder!]}）失败：${failureDetail(error)}`, { cause: error })
             const hardwareIssue = firstFailure ?? detected?.reason
             if (!hardwareIssue || !(error instanceof Error)) throw error
             throw new Error(`${error.message}（硬件处理：${hardwareIssue}）`, { cause: error })

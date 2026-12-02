@@ -165,7 +165,7 @@ func validAIModelCosts(provider AIProvider, costs []AIModelCost) bool {
 		if !allowed[cost.ProviderModel.identity()] || cost.RateMicros < 0 || cost.RateMicros > aiMaxRate ||
 			cost.OutputRateMicros < 0 || cost.OutputRateMicros > aiMaxRate ||
 			cost.MaximumCostMicros < 0 || cost.MaximumCostMicros > aiMaxCost ||
-			provider.Adapter == argoLink && (cost.Meter != aiDurationMeter || cost.RateMicros == 0) {
+			(provider.Adapter == argoLink || provider.Adapter == openDesign) && (cost.Meter != aiDurationMeter || cost.RateMicros == 0) {
 			return false
 		}
 		delete(allowed, cost.ProviderModel.identity())

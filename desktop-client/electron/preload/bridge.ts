@@ -66,6 +66,8 @@ const channels = new Set([
   'controller/canvas/list',
   'controller/canvas/read',
   'controller/canvas/readSource',
+  'controller/canvas/projectSources',
+  'controller/canvas/groupSources',
   'controller/canvas/addSourceProp',
   'controller/canvas/create',
   'controller/canvas/update',
