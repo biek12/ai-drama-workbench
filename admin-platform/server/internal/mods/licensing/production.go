@@ -395,7 +395,7 @@ func refreshTask(tx *gorm.DB, task ProductionTask) error {
 		return err
 	}
 	var pending int64
-	if err := tx.Model(&AIJob{}).Where("task_id = ? AND state IN ?", task.ID, []string{"queued", "running", "canceling", "reconciling"}).Count(&pending).Error; err != nil {
+	if err := tx.Model(&AIJob{}).Where("task_id = ? AND state IN ?", task.ID, []string{"queued", "running", "canceling"}).Count(&pending).Error; err != nil {
 		return err
 	}
 	var failedJob AIJob
@@ -451,9 +451,9 @@ func refreshMaterialTask(tx *gorm.DB, task ProductionTask) error {
 		state = "running"
 	case "succeeded":
 		state, completed = "succeeded", 1
-	case "failed":
+	case "failed", "reconciling":
 		state, stage = "failed", job.Capability
-	case "canceling", "canceled", "reconciling":
+	case "canceling", "canceled":
 		state = job.State
 	}
 	if task.State == "canceling" || task.State == "canceled" {
@@ -466,12 +466,44 @@ func refreshMaterialTask(tx *gorm.DB, task ProductionTask) error {
 	return saveRevision(tx, &task, task.Revision, map[string]any{"state": state, "completed_count": completed, "failed_stage": stage})
 }
 
+// backfillMaterialTaskReconciliation 把历史「结果待核实」作业改为失败并退回预占。
+// 待核实会挡住同一分集的新提交，也会让草稿任务一直显示为运行中。
 func backfillMaterialTaskReconciliation(db *gorm.DB) error {
-	tasks := db.NamingStrategy.TableName("ProductionTask")
-	latestState := db.Model(&AIJob{}).Select("state").Where("task_id = " + tasks + ".id").
-		Order("created_at DESC, id DESC").Limit(1)
-	return db.Model(&ProductionTask{}).Where("kind = ? AND state = ? AND (?) = ?", "materials", "running", latestState, "reconciling").
-		Updates(map[string]any{"state": "reconciling", "revision": gorm.Expr("revision + 1")}).Error
+	var ids []string
+	if err := db.Model(&AIJob{}).Where("state = ?", "reconciling").Pluck("id", &ids).Error; err != nil {
+		return err
+	}
+	for _, id := range ids {
+		err := db.Transaction(func(tx *gorm.DB) error {
+			var job AIJob
+			if err := tx.Where("id = ? AND state = ?", id, "reconciling").Take(&job).Error; err != nil {
+				return err
+			}
+			if err := moveJobQuota(tx, &job, "release"); err != nil {
+				return err
+			}
+			if job.ResultFileID != nil {
+				if err := tx.Model(&CloudAsset{}).Where("id = ? AND state = ?", *job.ResultFileID, "reserved").Update("state", "canceled").Error; err != nil {
+					return err
+				}
+			}
+			if err := tx.Model(&AIAttempt{}).Where("job_id = ? AND state = ?", job.ID, "reconciling").Update("state", "failed").Error; err != nil {
+				return err
+			}
+			if err := saveRevision(tx, &job, job.Revision, map[string]any{"state": "failed"}); err != nil {
+				return err
+			}
+			task, err := loadTask(tx, job.TaskID, "", true)
+			if err != nil {
+				return err
+			}
+			return refreshTask(tx, task)
+		})
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) expireExecutionLeases(ctx context.Context) error {

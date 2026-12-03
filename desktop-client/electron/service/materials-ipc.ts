@@ -21,6 +21,7 @@ import { costFiles, storyboardFiles, type MaterialFile, type ShotAnalysis } from
 import { controlStoryboardWorkflow, exportDramaAnalysis, exportPipelineVideo, exportWhiteModel, listStoryboardWorkflows, readStoryboardWorkflow, reviewWhiteModel, saveAdaptationReview, savePhysicalCuts, startStoryboardWorkflow } from './storyboard-workflow'
 import { installWhiteModelBlender, whiteModelStatus } from './white-model-runtime'
 import { listPipelineTitles, readPipelineProject, savePipelineProject } from './script-pipeline'
+import { sourceEpisodeFormats } from './source-episode-formats'
 import { createMaterialQuote, discardMaterialQuote, readMaterialJob, readStoryboardPrice, submitMaterialQuote, type MaterialAsset, type MaterialQuote } from './material-cloud'
 import {
   analyzeOriginalNovel, listOverviewVersions, parseSynopsis, readNovel, readOverviewPoster,
@@ -582,7 +583,10 @@ async function checkRun(id: string): Promise<MaterialRun> {
           step.state = 'succeeded'
           step.settledAmount = result.settledAmount
         }
-        if (result.state === 'reconciling') record.run.message = '云端结果待核实'
+        if (result.state === 'reconciling') {
+          step.state = 'failed'
+          record.run.message = '云端结果待核实，本步已失败，可重新生成'
+        }
         if (result.state === 'failed' || result.state === 'canceled') {
           step.state = 'failed'
           if (result.diagnostic === 'visual_request_rejected') record.run.message = '火山智能绘图拒绝请求，请核对服务权限、提示词或参考图'
@@ -758,6 +762,7 @@ export function registerMaterialsIpc(window: BrowserWindow, preview: (file: stri
   handle('controller/materials/exportWhiteModel', (input) => exportWhiteModel(window, input))
   handle('controller/materials/saveAdaptationReview', (input) => saveAdaptationReview(input, preview))
   handle('controller/materials/readPipelineProject', ({ dramaId }) => readPipelineProject(dramaId))
+  handle('controller/materials/sourceEpisodeFormats', ({ dramaId }) => sourceEpisodeFormats(dramaId))
   handle('controller/materials/listPipelineTitles', listPipelineTitles)
   handle('controller/materials/savePipelineProject', ({ dramaId, project, styleSelection }) => savePipelineProject(dramaId, project, styleSelection))
   handle('controller/materials/exportPipelineVideo', (input) => exportPipelineVideo(window, input))

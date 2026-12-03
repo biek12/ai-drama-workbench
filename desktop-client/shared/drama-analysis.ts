@@ -54,6 +54,7 @@ export interface DramaPersonAppearance {
   personId: string
   description?: string
   appearance?: string
+  wardrobe?: string
   position?: string
   expression?: string
   microExpression?: string

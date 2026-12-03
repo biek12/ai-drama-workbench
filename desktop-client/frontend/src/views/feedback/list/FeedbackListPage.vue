@@ -46,7 +46,7 @@ watch([() => auth.authorization?.license.license_id, page], load, { immediate: t
     <RouteButton :to="{ name: RouteName.feedbackCreate }" type="primary">提交反馈</RouteButton>
   </PageHeading>
 
-  <a-card title="我的工单">
+  <a-card title="我的工单" class="workbench-panel">
     <a-alert v-if="error" type="error" show-icon :message="error" />
     <a-list v-if="!preview.active && !error" :data-source="items" :loading="loading" :locale="{ emptyText: '暂无工单' }">
       <template #renderItem="{ item }">

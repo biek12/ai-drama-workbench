@@ -54,7 +54,7 @@ function canExpand(drama: ProductionDramaResult): boolean {
   <a-card class="workbench-panel" :class="{ 'transcode-results': isTranscode }" :title="isTranscode ? '转码结果' : '剪映草稿结果'">
     <template #extra>
       <a-tag :color="run.pauseState === 'paused' ? 'default' : productionStateColors[run.state]">
-        {{ isTranscode ? transcodeStateLabel(run.state, run.pauseState) : productionStateLabels[run.state] }}
+        <span class="status-dot"></span>{{ isTranscode ? transcodeStateLabel(run.state, run.pauseState) : productionStateLabels[run.state] }}
       </a-tag>
     </template>
     <PaginatedTableRegion v-slot="{ records }" class="production-result-list" :items="sortedDramas" :page-sizes="[6, 12, 24]" label="剧目" unit="部">
@@ -78,7 +78,7 @@ function canExpand(drama: ProductionDramaResult): boolean {
         <a-table-column title="状态" :width="104">
           <template #default="{ record }">
             <a-tag :color="record.state === 'working' && run.pauseState === 'paused' ? 'default' : stateColor(record.state)">
-              {{ isTranscode ? transcodeStateLabel(record.state, run.pauseState) : stateLabel(record.state) }}
+              <span class="status-dot"></span>{{ isTranscode ? transcodeStateLabel(record.state, run.pauseState) : stateLabel(record.state) }}
             </a-tag>
           </template>
         </a-table-column>
@@ -206,6 +206,24 @@ function canExpand(drama: ProductionDramaResult): boolean {
 .production-result-table :deep(.ant-table-tbody > .ant-table-expanded-row > td.ant-table-cell) {
   padding: var(--sp-2) var(--sp-3) var(--sp-3) 40px;
   background: var(--surface-alt);
+}
+
+:root[data-material='softglass'] .production-result-list {
+  border-color: var(--line);
+  background: rgb(255 255 255 / 2.5%);
+}
+
+:root[data-material='softglass'][data-scheme='light'] .production-result-list {
+  background: rgb(255 255 255 / 42%);
+}
+
+:root[data-material='softglass'] .production-result-table :deep(.ant-table-tbody > .ant-table-expanded-row > td.ant-table-cell) {
+  padding: var(--sp-3) var(--sp-4) var(--sp-3) 44px;
+  background: rgb(0 0 0 / 12%) !important;
+}
+
+:root[data-material='softglass'][data-scheme='light'] .production-result-table :deep(.ant-table-tbody > .ant-table-expanded-row > td.ant-table-cell) {
+  background: rgb(20 32 44 / 3%) !important;
 }
 
 .workbench-panel :deep(.ant-btn-link) { padding-inline: var(--sp-1); }

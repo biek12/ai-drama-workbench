@@ -17,6 +17,7 @@ import {
   Progress,
   Radio,
   Result,
+  Segmented,
   Select,
   Space,
   Spin,
@@ -34,6 +35,7 @@ import './assets/global.css'
 import 'virtual:uno.css'
 import './styles/utilities.css'
 import './styles/layout.scss'
+import './styles/_glass.scss'
 import App from './App.vue'
 import globalComponents from './components/global/index.js'
 import { createAppRouter } from './router/index.js'
@@ -41,7 +43,7 @@ import { useAppearanceStore } from './stores/appearance'
 
 // 桌面端：禁止用鼠标选中文本。CSS（global.css 的 user-select: none）为主，
 // 这里在事件层兜底，避免第三方组件内联样式意外覆盖；表单/可编辑区域照常放行。
-const SELECTABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
+const SELECTABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), code, pre, .selectable, .ant-alert-message, .ant-alert-description, .notice-body, .issue-message, .pipeline-script'
 document.addEventListener('selectstart', (event) => {
   const target = event.target
   if (target instanceof Element && target.closest(SELECTABLE)) return
@@ -58,7 +60,7 @@ app.use(router)
 
 const antComponents = [
   Alert, AntApp, Button, Card, Checkbox, ConfigProvider, Descriptions, Divider, Empty,
-  Form, Input, InputNumber, Layout, List, Modal, Progress, Radio, Result, Select, Space, Spin,
+  Form, Input, InputNumber, Layout, List, Modal, Progress, Radio, Result, Segmented, Select, Space, Spin,
   Statistic, Steps, Table, Tabs, Tag, Typography,
 ]
 

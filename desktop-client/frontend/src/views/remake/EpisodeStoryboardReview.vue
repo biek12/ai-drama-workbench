@@ -107,7 +107,7 @@ function timeLimit(row: AdaptationRowEdit, index: number) {
     <a-alert v-else-if="workflow.state === 'failed' && workflow.error" type="error" show-icon :message="workflow.error" />
     <template v-if="mode === 'source' && physical">
       <div class="episode-review-actions">
-        <a-tag :color="physical.confirmed ? 'green' : 'gold'">{{ physical.confirmed ? '切点已确认' : '切点待确认' }}</a-tag>
+        <a-tag :color="physical.confirmed ? 'success' : 'warning'">{{ physical.confirmed ? '切点已确认' : '切点待确认' }}</a-tag>
         <template v-if="canEditCuts">
           <a-button type="primary" :loading="pending" :disabled="cutsChanged || physical.confirmed || !showPhysical" @click="save('cuts-confirm')">确认切点</a-button>
           <a-button :loading="pending" :disabled="!cutsChanged" @click="save('cuts')">按新切点重新切割</a-button>
@@ -173,7 +173,7 @@ function timeLimit(row: AdaptationRowEdit, index: number) {
     </template>
     <template v-else-if="mode === 'adaptation' && review">
       <div class="episode-review-actions">
-        <a-tag :color="review.confirmed ? 'green' : 'gold'">{{ review.confirmed ? '已确认' : '待确认' }}</a-tag>
+        <a-tag :color="review.confirmed ? 'success' : 'warning'">{{ review.confirmed ? '已确认' : '待确认' }}</a-tag>
         <span>{{ rows.length }} 镜 · {{ (rows.reduce((sum, row) => sum + (row.durationMs || 0), 0) / 1000).toFixed(2) }} 秒</span>
         <a-button v-if="canEditRows" :loading="pending" @click="save('rows')">保存修改</a-button>
         <a-button v-if="canEditRows" type="primary" :disabled="!!unresolved" :loading="pending" @click="save('rows-confirm')">确认分镜表</a-button>
@@ -232,7 +232,7 @@ function timeLimit(row: AdaptationRowEdit, index: number) {
 .episode-review-boundary small { flex-basis: 100%; white-space: pre-line; }
 .episode-review summary { cursor: pointer; margin-bottom: 8px; }
 .episode-review-clips { list-style: none; margin: 0; padding: 0; }
-.episode-review-clips li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--ant-color-border-secondary, #80808035); }
+.episode-review-clips li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .episode-review-clips li > div { grid-column: 2; }
 .episode-review-clips li p { margin: 4px 0; }
 .episode-review-thumbnail, .episode-review-face { padding: 0; border: 0; background: transparent; cursor: pointer; }
@@ -243,7 +243,7 @@ function timeLimit(row: AdaptationRowEdit, index: number) {
 .episode-review small { display: block; margin-top: 4px; overflow-wrap: anywhere; }
 .episode-review-table { overflow-x: auto; }
 .episode-review-table table { width: 100%; min-width: 820px; table-layout: fixed; border-collapse: collapse; text-align: left; }
-.episode-review-table th, .episode-review-table td { padding: 8px; vertical-align: top; border-bottom: 1px solid var(--ant-color-border-secondary, #80808035); }
+.episode-review-table th, .episode-review-table td { padding: 8px; vertical-align: top; border-bottom: 1px solid var(--line); }
 .episode-review-table th:first-child { width: 175px; }
 .episode-review-table th small, .episode-review-table td > * { margin-bottom: 6px; }
 .episode-review-table td > :deep(.ant-select), .episode-review-table td > :deep(.ant-input-number-group-wrapper) { width: 100%; }

@@ -64,7 +64,7 @@ func (s *Service) chooseDramaResult(tx *gorm.DB, licenseID, key string, now time
 		return choice, nil
 	}
 	jobs := tx.Model(&AIJob{}).Where("license_id = ? AND drama_cache_key = ?", licenseID, key)
-	if err := jobs.Session(&gorm.Session{}).Where("state IN ?", []string{"queued", "running", "canceling", "reconciling"}).
+	if err := jobs.Session(&gorm.Session{}).Where("state IN ?", []string{"queued", "running", "canceling"}).
 		Order("created_at DESC, id DESC").Limit(1).Find(&choice.active).Error; err != nil || choice.active.ID != "" {
 		return choice, err
 	}

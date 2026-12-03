@@ -63,8 +63,7 @@ export function buildEpisodeReverseCards(value: StoryboardWorkflow, script: Reve
           if (!asset) return []
           const person = people.get(id)
           const observed = segment.appearances?.find(({ personId }) => personId === id)
-          const appearance = person?.appearance || observed?.appearance || person?.wardrobe || observed?.description || person?.description
-          return [{ ...asset, appearance }]
+          return [{ ...asset, appearance: observed?.appearance || person?.appearance, wardrobe: observed?.wardrobe }]
         }),
         action: segment.description || (shot && shot.dramaEvidence?.segmentIds.length === 1 ? shot.description : '') || '',
         camera: [camera?.angle, camera?.height, camera?.direction, camera?.lens, camera?.scale, camera?.movement].filter(isText),
@@ -83,9 +82,8 @@ export function buildEpisodeReverseCards(value: StoryboardWorkflow, script: Reve
         people: shot.characters.flatMap((id) => {
           const asset = catalog.people.get(id)
           const person = characters.get(id)
-          const wardrobe = shot.characterEvidence?.find(({ characterId }) => characterId === id)?.wardrobe || person?.wardrobe
-          const appearance = [...new Set([person?.appearance, wardrobe].filter(isText))].join(' · ')
-          return asset ? [{ ...asset, appearance }] : []
+          const wardrobe = shot.characterEvidence?.find(({ characterId }) => characterId === id)?.wardrobe
+          return asset ? [{ ...asset, appearance: [...new Set([person?.appearance, wardrobe || person?.wardrobe].filter(isText))].join(' · '), wardrobe }] : []
         }),
         action: shot.description, camera: [shot.angle, shot.scale, shot.camera].filter(isText), visual: [],
         sound: shot.ambience, image: images[id]?.main,

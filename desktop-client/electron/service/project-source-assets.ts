@@ -1,14 +1,15 @@
 import { createHash } from 'node:crypto'
-import { assetRoleKey, type AssetSourceSelection, type ProjectSourceAsset, type ProjectSourceState } from '../../shared/personal-assets'
+import { assetRoleKey, type AssetPersonProfile, type AssetSourceSelection, type CharacterAnalysis, type ProjectSourceAsset, type ProjectSourceState } from '../../shared/personal-assets'
 import { reverseTimecode } from '../../shared/reverse-script-cards'
-import type { ReverseSceneCards, ReverseScript, StoryboardWorkflow } from '../../shared/storyboard-workflow'
+import type { ReverseSceneCards, ReverseScript, StoryboardWorkflow, WorkflowShot } from '../../shared/storyboard-workflow'
+import { characterAnalysisJob, characterAnalysisKey, pendingCharacterAnalysis, readCharacterAnalysis, type CharacterEvidence } from './character-analysis'
 import { database } from './settings-store'
 import { readCanvasSource, type StoredSourceAsset } from './storyboard-source-assets'
 
 type Evidence = { canvasId: string; workflowId: string; episode: string; source: StoredSourceAsset; cards?: ReverseSceneCards[];
-  locations?: Record<string, string> }
-type State = ProjectSourceState & { description: string; file?: string }
-type Group = Omit<ProjectSourceAsset, 'states'> & { evidence: Evidence[]; states: State[] }
+  locations?: Record<string, string>; shotWardrobe?: Map<string, Map<string, string>> }
+type State = ProjectSourceState & { description: string; file?: string; wardrobe?: string }
+type Group = Omit<ProjectSourceAsset, 'states'> & { evidence: Evidence[]; states: State[]; analysis?: CharacterAnalysis }
 
 const identity = (...pieces: string[]) => createHash('sha256').update(JSON.stringify(pieces)).digest('hex').slice(0, 32)
 const key = (value: string) => assetRoleKey(value).replace(/\s+/gu, '')
@@ -32,7 +33,8 @@ function readSources(license: string, dramaId: string): Evidence[] {
   if (tables?.total !== 2) return []
   const workflows = db.prepare(`SELECT w.id AS workflowId, json_extract(w.value, '$.analysisImport.canvasId') AS canvasId,
       json_extract(w.value, '$.episode') AS episode, json_extract(w.value, '$.reverseScript') AS script,
-      json_extract(w.value, '$.dramaAnalysis.scenes') AS scenes
+      json_extract(w.value, '$.dramaAnalysis.scenes') AS scenes,
+      CASE WHEN json_type(w.value, '$.dramaAnalysis') IS NULL THEN json_extract(w.value, '$.shots') END AS frameShots
     FROM storyboard_workflow w
     WHERE w.drama_id = ? AND json_extract(w.value, '$.license') = ? AND json_extract(w.value, '$.outputId') = 'original'
       AND json_type(w.value, '$.analysisImport.canvasId') = 'text'
@@ -44,14 +46,17 @@ function readSources(license: string, dramaId: string): Evidence[] {
     const script = typeof row.script === 'string' ? JSON.parse(row.script) as ReverseScript : undefined
     const scenes = typeof row.scenes === 'string' ? JSON.parse(row.scenes) as NonNullable<StoryboardWorkflow['dramaAnalysis']>['scenes'] : script?.scenes ?? []
     const locations = Object.fromEntries(scenes.flatMap(({ id, location }) => location ? [[id, location]] : []))
+    const shotWardrobe = typeof row.frameShots === 'string' ? new Map((JSON.parse(row.frameShots) as WorkflowShot[]).map((shot) =>
+      [shot.id, new Map(shot.characterEvidence?.map(({ characterId, wardrobe }) =>
+        [identity(workflowId, 'frames', 'person', characterId), wardrobe]))])) : undefined
     return sources.all(license, canvasId).flatMap(({ value }) => {
       const source = JSON.parse(String(value)) as StoredSourceAsset
-      return ['person', 'scene', 'prop'].includes(source.kind) ? [{ episode, workflowId, canvasId, source, cards: script?.cards, locations }] : []
+      return ['person', 'scene', 'prop'].includes(source.kind) ? [{ episode, workflowId, canvasId, source, cards: script?.cards, locations, shotWardrobe }] : []
     })
   })
 }
 
-function groupEvidence(dramaId: string, evidence: Evidence[], overrides: ReadonlyMap<string, Override>, includeStates: boolean): Group[] {
+function groupEvidence(dramaId: string, evidence: Evidence[], overrides: ReadonlyMap<string, Override>): Group[] {
   const people = evidence.filter(({ source }) => source.kind === 'person')
   const namedPeople = new Map<string, Evidence[]>()
   const aliases = new Map<string, Set<string>>()
@@ -108,8 +113,71 @@ function groupEvidence(dramaId: string, evidence: Evidence[], overrides: Readonl
     if (kind === 'scene' && group.episodes.length > 1) group.scope = 'project'
     groups.set(id, group)
   }
-  if (includeStates) for (const group of groups.values()) group.states = group.evidence.flatMap((item) => sourceStates(group, item))
   return [...groups.values()]
+}
+
+function characterEvidence(group: Group): CharacterEvidence {
+  const observations = group.evidence.flatMap(({ source, cards, canvasId, workflowId, episode, shotWardrobe }) => {
+    const interval = ({ startMs, endMs }: { startMs: number; endMs: number }) => `${startMs}:${endMs}`
+    const cardsByTime = new Map((cards ?? []).flatMap((scene) => scene.shots.flatMap((shot) => {
+      const person = shot.people.find(({ id }) => id === source.id)
+      return person ? [[interval(shot), { shot, scene: scene.title, person }] as const] : []
+    })))
+    const appearances = new Map(source.profile?.appearances.map((appearance) => [interval(appearance), appearance]))
+    return [...new Set([...appearances.keys(), ...cardsByTime.keys()])].flatMap((span) => {
+      const evidence = appearances.get(span)
+      const card = cardsByTime.get(span)
+      const timing = evidence ?? card?.shot
+      const wardrobe = evidence?.wardrobe || card?.person.wardrobe || shotWardrobe?.get(card?.shot.shotId ?? '')?.get(source.id)
+      if (!timing || timing.endMs <= timing.startMs) return []
+      const { startMs, endMs } = timing
+      const file = card?.shot.image ?? source.originalReferences.find((ref) => ref.kind === 'frame' && ref.startMs === startMs && ref.endMs === endMs)?.file
+      return [{ id: identity(source.id, String(startMs), String(endMs)).slice(0, 16), episode, startMs, endMs, scene: card?.scene, wardrobe,
+        appearance: evidence?.appearance, action: evidence?.action || evidence?.description || card?.shot.action, file, workflowId, canvasId, sourceId: source.id }]
+    })
+  })
+  const uniqueShots = new Map(observations.map((shot) => [shot.id, shot]))
+  return { id: group.id, name: group.name, profiles: group.evidence.map(({ episode, source: { profile } }) => ({
+    episode, aliases: profile?.aliases, appearance: profile?.appearance, wardrobe: profile?.wardrobe,
+    description: profile?.description, age: profile?.age, gender: profile?.gender, actor: profile?.actor,
+    voices: profile?.voices.flatMap(({ description }) => description?.slice(0, 60) || []).slice(0, 2),
+  })), faces: group.evidence.flatMap(({ episode, workflowId, source }) =>
+    source.originalReferences.filter(({ kind }) => kind === 'face').slice(0, 1).map(({ file }) => ({ episode, workflowId, file }))),
+  observations: [...uniqueShots.values()].sort((a, b) => a.episode.localeCompare(b.episode, 'zh-CN', { numeric: true }) || a.startMs - b.startMs) }
+}
+
+function loadCharacterAnalysis(license: string, dramaId: string, group: Group) {
+  const evidence = characterEvidence(group)
+  const record = readCharacterAnalysis(license, characterAnalysisKey(dramaId, evidence)) ??
+    pendingCharacterAnalysis(license, dramaId, group.id)
+  group.analysisJob = record && characterAnalysisJob(record)
+  group.analysis = record?.result
+  if (!group.analysis) return
+  const byId = new Map(evidence.observations.map((shot) => [shot.id, shot]))
+  group.states = group.analysis.looks.flatMap(({ name, wardrobe, shots, reference }) => {
+    const matches = shots.flatMap((id) => byId.get(id) ?? [])
+    const frame = byId.get(reference)
+    const best = frame ?? matches[0]
+    if (!best) return []
+    return [{ selection: { canvasId: best.canvasId, sourceId: best.sourceId, stateId: identity(group.id, 'wardrobe', key(name)) },
+      label: name, description: wardrobe, wardrobe, file: frame?.file, episode: best.episode, startMs: best.startMs, endMs: best.endMs,
+      evidence: matches.map(({ episode, scene, startMs, endMs }) => ({ episode, scene, startMs, endMs })) }]
+  })
+}
+
+function personProfile(group: Group | undefined, original: StoredSourceAsset): AssetPersonProfile | undefined {
+  const profiles = (group?.evidence.map(({ source, episode }) => ({ profile: source.profile, episode })) ??
+    [{ profile: original.profile, episode: original.analysisSource.episode }])
+    .flatMap(({ profile, episode }) => profile ? [{ profile, episode }] : [])
+  const primary = original.profile ?? profiles[0]?.profile
+  if (!primary) return
+  return { ...primary,
+    aliases: [...new Set(profiles.flatMap(({ profile }) => profile.aliases ?? []))],
+    names: [...new Map(profiles.flatMap(({ profile }) => (profile.names ?? []).map((name) => [JSON.stringify(name), name] as const))).values()],
+    appearances: profiles.flatMap(({ profile, episode }) => profile.appearances.map((appearance) => ({ ...appearance, episode }))),
+    voices: [...new Map(profiles.flatMap(({ profile }) => profile.voices.map((voice) => [JSON.stringify(voice), voice] as const))).values()],
+    episodeNotes: profiles.flatMap(({ profile, episode }) => profile.description ? [{ episode, description: profile.description }] : []),
+  }
 }
 
 function sourceStates(group: Group, item: Evidence): State[] {
@@ -151,8 +219,14 @@ function sourceStates(group: Group, item: Evidence): State[] {
   return states
 }
 
-function projectGroups(license: string, dramaId: string, includeStates = false) {
-  return groupEvidence(dramaId, readSources(license, dramaId), readOverrides(license, dramaId), includeStates)
+function projectGroups(license: string, dramaId: string) {
+  return groupEvidence(dramaId, readSources(license, dramaId), readOverrides(license, dramaId))
+}
+
+export function projectCharacterEvidence(license: string, { dramaId, roleId }: { dramaId: string; roleId: string }) {
+  const group = projectGroups(license, dramaId).find(({ id, kind }) => id === roleId && kind === 'person')
+  if (!group) throw new Error('找不到该角色的原片资料')
+  return characterEvidence(group)
 }
 
 export function projectSourceIdentities(license: string, dramaId: string) {
@@ -162,10 +236,13 @@ export function projectSourceIdentities(license: string, dramaId: string) {
 }
 
 export function readProjectSources(license: string, dramaId: string): ProjectSourceAsset[] {
-  return projectGroups(license, dramaId, true).map((group) => ({ id: group.id, kind: group.kind, name: group.name,
-    scope: group.scope, episodes: group.episodes, selection: group.selection, states: group.states.map((state) => ({
-      selection: state.selection, label: state.label, episode: state.episode, startMs: state.startMs, endMs: state.endMs,
-    })) }))
+  return projectGroups(license, dramaId).map((group) => {
+    if (group.kind === 'person') loadCharacterAnalysis(license, dramaId, group)
+    else group.states = group.evidence.flatMap((item) => sourceStates(group, item))
+    return { id: group.id, kind: group.kind, name: group.name, scope: group.scope, episodes: group.episodes,
+      selection: group.selection, analysisJob: group.analysisJob, states: group.states.map(({ selection, label, episode, startMs, endMs, evidence }) =>
+        ({ selection, label, episode, startMs, endMs, evidence })) }
+  })
 }
 
 export function groupProjectSources(license: string, input: { dramaId: string; id: string; target?: string; scope?: 'episode' | 'project' }) {
@@ -192,14 +269,33 @@ export function groupProjectSources(license: string, input: { dramaId: string; i
 
 export function resolveProjectSource(license: string, selection: AssetSourceSelection) {
   const original = readCanvasSource(license, selection)
-  const group = projectGroups(license, original.canvas.dramaId, !!selection.stateId)
+  const group = projectGroups(license, original.canvas.dramaId)
     .find(({ evidence }) => evidence.some(({ canvasId, source }) => canvasId === selection.canvasId && source.id === selection.sourceId))
-  const state = selection.stateId && group?.states.find(({ selection: ref }) => ref.canvasId === selection.canvasId && ref.sourceId === selection.sourceId && ref.stateId === selection.stateId)
+  if (group?.kind === 'person') loadCharacterAnalysis(license, original.canvas.dramaId, group)
+  else if (group && selection.stateId) group.states = group.evidence.flatMap((item) => sourceStates(group, item))
+  const state = selection.stateId && group && (group.states.find(({ selection: ref }) => ref.stateId === selection.stateId &&
+    (group.kind === 'person' || ref.canvasId === selection.canvasId && ref.sourceId === selection.sourceId)) ??
+    (group.kind === 'person' ? group.evidence.filter(({ canvasId, source }) => canvasId === selection.canvasId && source.id === selection.sourceId)
+      .flatMap((item) => sourceStates(group, item)).find(({ selection: ref }) => ref.stateId === selection.stateId) : undefined))
   if (selection.stateId && !state) throw new Error('找不到该镜头的资产状态，请刷新项目资产')
-  const source = state ? { ...original.source, name: group!.name, description: [...state.description].slice(0, 2000).join(''),
+  const selected = state && (state.selection.canvasId !== selection.canvasId || state.selection.sourceId !== selection.sourceId)
+    ? readCanvasSource(license, state.selection) : original
+  const source: StoredSourceAsset = state ? { ...selected.source, name: group!.name, description: [...state.description].slice(0, 2000).join(''),
     state: { id: selection.stateId!, label: state.label, startMs: state.startMs, endMs: state.endMs },
-    originalReferences: state.file ? [{ file: state.file, kind: 'frame' as const, startMs: state.startMs, endMs: state.endMs }] : original.source.originalReferences }
+    originalReferences: state.file ? [{ file: state.file, kind: 'frame', startMs: state.startMs, endMs: state.endMs },
+      ...selected.source.originalReferences.filter(({ kind }) => kind === 'face').slice(0, 1)] : selected.source.originalReferences.filter(({ kind }) => !state.wardrobe || kind === 'face') }
     : { ...original.source, name: group?.name ?? original.source.name }
-  return { ...original, source, identity: group ? { id: group.id, scope: group.scope,
+  if (source.kind === 'person') {
+    const analysis = group?.analysis
+    if (analysis) {
+      source.characterAnalysis = { role: analysis.role, uncertainties: analysis.uncertainties }
+      source.characterSettings = { identity: analysis.identity, wardrobe: state ? state.wardrobe ?? '' : '' }
+    }
+    source.description = analysis ? [analysis.identity, state && state.wardrobe].filter(Boolean).join('\n')
+      : [source.profile?.appearance, source.profile?.wardrobe].filter(Boolean).join('\n').slice(0, 2000)
+    source.profile = personProfile(group, source)
+  }
+  return { ...selected, source, look: state && state.wardrobe ? state : undefined, lookCount: group?.analysis?.looks.length,
+    identity: group ? { id: group.id, scope: group.scope,
     sourceIds: group.evidence.map(({ source }) => source.id) } : undefined }
 }

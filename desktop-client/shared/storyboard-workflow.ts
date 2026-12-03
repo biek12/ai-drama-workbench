@@ -51,6 +51,15 @@ export interface PipelineProject {
   video: PipelineVideoOptions
   stylePreset?: StylePreset
 }
+export interface SourceEpisodeFormat {
+  episode: string
+  width: number
+  height: number
+  ratio: string
+  fps?: number
+  seconds: number
+  codec?: string
+}
 export const pipelineGenres = ['都市', '古装', '甜宠', '逆袭', '悬疑', '家庭', '奇幻', '科幻', '喜剧', '年代', '武侠'] as const
 export type PipelineGenre = typeof pipelineGenres[number]
 
@@ -158,6 +167,7 @@ export interface WorkflowShot extends StoryboardShot {
   startsScene?: boolean
   viewsMatchFrames?: boolean
   genreHint?: PipelineGenre
+  sourceLook?: { style?: string; color?: string; lighting?: string }
   scale?: string
   angle?: string
   camera?: string
@@ -204,7 +214,7 @@ export interface ReverseShotCard {
   shotId?: string
   image?: string
   clip?: string
-  people: (ReverseAssetReference & { appearance?: string })[]
+  people: (ReverseAssetReference & { appearance?: string; wardrobe?: string })[]
   props: ReverseAssetReference[]
   action: string
   camera: string[]
@@ -271,12 +281,14 @@ export interface StoryboardWorkflowOperations {
   'controller/materials/exportWhiteModel': [OutputEpisodeSelection & { shotId: string; version: string }, boolean]
   'controller/materials/saveAdaptationReview': [OutputEpisodeSelection & { revision: number; rows: AdaptationRowEdit[]; confirm: boolean; feedback?: string }, StoryboardWorkflow]
   'controller/materials/readPipelineProject': [{ dramaId: string }, PipelineProject]
+  'controller/materials/sourceEpisodeFormats': [{ dramaId: string }, SourceEpisodeFormat[]]
   'controller/materials/listPipelineTitles': [undefined, Record<string, string>]
   'controller/materials/savePipelineProject': [{ dramaId: string; project: PipelineProject; styleSelection?: StyleVersion }, PipelineProject]
   'controller/materials/exportPipelineVideo': [OutputEpisodeSelection, number | null]
   'controller/materials/exportDramaAnalysis': [OutputEpisodeSelection, boolean]
 }
 export type WorkflowSummary = OutputEpisodeSelection & Pick<StoryboardWorkflow, 'state' | 'updatedAt'> & {
+  sourceProfile?: { genre?: PipelineGenre; look: string[] }
   cloudState?: StoryboardWorkflow['cloudState']
   queuePosition?: number
   stage?: string

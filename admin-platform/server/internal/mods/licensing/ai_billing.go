@@ -26,6 +26,7 @@ type AIUsage struct {
 	InputTokens       int64 `json:"input_tokens,omitempty"`
 	OutputTokens      int64 `json:"output_tokens,omitempty"`
 	CachedInputTokens int64 `json:"cached_input_tokens,omitempty"`
+	InputImages       int64 `json:"input_images,omitempty"`
 }
 
 type AIBillingBudget struct {
@@ -36,18 +37,20 @@ type AIBillingBudget struct {
 
 type AIModelCost struct {
 	ProviderModel
-	Meter             string `json:"meter"`
-	RateMicros        int64  `json:"rate_micros"`
-	OutputRateMicros  int64  `json:"output_rate_micros,omitempty"`
-	CachedRateMicros  int64  `json:"cached_rate_micros,omitempty"`
-	MaximumCostMicros int64  `json:"maximum_cost_micros,omitempty"`
-	BlockedReason     string `json:"blocked_reason,omitempty"`
-	RateUnit          string `json:"rate_unit,omitempty"`
-	SourceURL         string `json:"source_url,omitempty"`
+	Meter                string `json:"meter"`
+	RateMicros           int64  `json:"rate_micros"`
+	InputImageRateMicros int64  `json:"input_image_rate_micros,omitempty"`
+	OutputRateMicros     int64  `json:"output_rate_micros,omitempty"`
+	CachedRateMicros     int64  `json:"cached_rate_micros,omitempty"`
+	MaximumCostMicros    int64  `json:"maximum_cost_micros,omitempty"`
+	BlockedReason        string `json:"blocked_reason,omitempty"`
+	RateUnit             string `json:"rate_unit,omitempty"`
+	SourceURL            string `json:"source_url,omitempty"`
 }
 
 func (c *AIModelCost) clearManagedFields() {
 	c.BlockedReason, c.RateUnit, c.SourceURL, c.CachedRateMicros = "", "", "", 0
+	c.InputImageRateMicros = 0
 }
 
 func defaultAIMeter(capability string) string {
@@ -112,6 +115,8 @@ func newAIBillingBudget(price AIPriceVersion, episode ProductionEpisode, raw jso
 	case "storyboard":
 		budget.Limit.InputTokens = int64(len(raw))*6 + 4096 + int64(len(assets))*arkStoryboardImageTokens
 		budget.Limit.OutputTokens = arkOutputTokens(price.Capability)
+	case "image_generation":
+		budget.Limit.InputImages = int64(len(assets))
 	}
 	return budget, nil
 }
@@ -204,7 +209,7 @@ func (c AIModelCost) compute(usage AIUsage) int64 {
 	case aiReceiptMeter:
 		return c.MaximumCostMicros
 	default:
-		return c.RateMicros
+		return c.RateMicros + c.InputImageRateMicros*usage.InputImages
 	}
 }
 
@@ -250,7 +255,7 @@ func (b AIBillingBudget) validUsage(usage AIUsage, meter string) bool {
 	if usage.DurationMS < 0 || usage.InputTokens < 0 || usage.OutputTokens < 0 ||
 		usage.CachedInputTokens < 0 || usage.CachedInputTokens > usage.InputTokens ||
 		usage.DurationMS > b.Limit.DurationMS || usage.InputTokens > b.Limit.InputTokens ||
-		usage.OutputTokens > b.Limit.OutputTokens {
+		usage.OutputTokens > b.Limit.OutputTokens || usage.InputImages < 0 || usage.InputImages > b.Limit.InputImages {
 		return false
 	}
 	return (meter != aiDurationMeter || usage.DurationMS > 0) &&

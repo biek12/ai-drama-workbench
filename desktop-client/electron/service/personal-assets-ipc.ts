@@ -6,10 +6,12 @@ import type { IPCResult } from '../../shared/settings'
 import { readMaterialFile } from './material-media'
 import {
   approveAssetViews, assetBindings, assetDetails, assetLicense, bindPersonalAsset, createPersonalAsset, editPersonalAsset,
-  assetUsage, listPersonalAssets, readPersonalAsset, requireCurrentAsset, saveAssetViews, splitAssetViews, unbindPersonalAsset, validAssetProject,
+  assetUsage, listPersonalAssets, promotePersonalAsset, readPersonalAsset, requireCurrentAsset, saveAssetViews, splitAssetViews, unbindPersonalAsset, validAssetProject,
 } from './personal-asset-store'
-import { cancelAssetQuote, listAssetJobs, quoteAssetGeneration, updateAssetGeneration } from './personal-asset-jobs'
+import { acceptAssetCandidate, cancelAssetQuote, listAssetJobs, projectAssetJobs, quoteAssetGeneration, readAssetCandidate, updateAssetGeneration } from './personal-asset-jobs'
 import { discardAssetPolish, polishAsset, quoteAssetPolish } from './personal-asset-polish'
+import { quoteCharacterAnalysis, updateCharacterAnalysis } from './character-analysis'
+import { projectCharacterEvidence } from './project-source-assets'
 
 export function registerPersonalAssetsIpc(window: BrowserWindow) {
   const channels: (keyof AssetOperations)[] = []
@@ -24,13 +26,20 @@ export function registerPersonalAssetsIpc(window: BrowserWindow) {
     })
     channels.push(channel)
   }
-  handle('controller/assets/list', (license) => ({ assets: listPersonalAssets(license), jobs: listAssetJobs(license) }))
+  handle('controller/assets/list', (license) => ({ assets: listPersonalAssets(license), jobs: listAssetJobs(license).filter(({ reviewRequired }) => !reviewRequired) }))
   handle('controller/assets/read', (license, input) => assetDetails(license, readPersonalAsset(license, input)))
   handle('controller/assets/create', (license, input) => assetDetails(license, createPersonalAsset(license, input)))
   handle('controller/assets/edit', (license, input) => assetDetails(license, editPersonalAsset(license, input)))
+  handle('controller/assets/promote', (license, input) => assetDetails(license, promotePersonalAsset(license, input)))
   handle('controller/assets/quotePolish', quoteAssetPolish)
   handle('controller/assets/polish', polishAsset)
   handle('controller/assets/discardPolish', discardAssetPolish)
+  handle('controller/assets/quoteCharacterAnalysis', (license, input) => {
+    validAssetProject(input?.dramaId)
+    return quoteCharacterAnalysis(license, input.dramaId, projectCharacterEvidence(license, input))
+  })
+  handle('controller/assets/updateCharacterAnalysis', (license, input) =>
+    updateCharacterAnalysis(license, input, (dramaId, roleId) => projectCharacterEvidence(license, { dramaId, roleId })))
   handle('controller/assets/review', (license, input) => assetDetails(license, approveAssetViews(license, input)))
   handle('controller/assets/importView', async (license, input) => {
     const asset = requireCurrentAsset(license, input)
@@ -53,6 +62,9 @@ export function registerPersonalAssetsIpc(window: BrowserWindow) {
   handle('controller/assets/usage', (license, { id }) => assetUsage(license, id))
   handle('controller/assets/unbind', unbindPersonalAsset)
   handle('controller/assets/quote', quoteAssetGeneration)
+  handle('controller/assets/projectJobs', (license, { dramaId }) => projectAssetJobs(license, dramaId))
+  handle('controller/assets/candidate', (license, { id }) => readAssetCandidate(license, id))
+  handle('controller/assets/acceptCandidate', (license, { id }) => acceptAssetCandidate(license, id))
   handle('controller/assets/submit', (license, { id }) => updateAssetGeneration(license, id, true))
   handle('controller/assets/check', (license, { id }) => updateAssetGeneration(license, id))
   handle('controller/assets/cancel', (license, { id }) => cancelAssetQuote(license, id))

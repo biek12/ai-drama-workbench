@@ -75,6 +75,10 @@ func nativeJSONRequest(ctx context.Context, method string, endpoint *url.URL, pa
 }
 
 func nativeHTTP(client *http.Client, request *http.Request, response, failure any) (int, http.Header, string) {
+	return nativeHTTPWithLimit(client, request, response, failure, 8<<20)
+}
+
+func nativeHTTPWithLimit(client *http.Client, request *http.Request, response, failure any, limit int64) (int, http.Header, string) {
 	reply, err := client.Do(request)
 	if err != nil {
 		return 0, nil, "provider_unreachable"
@@ -87,9 +91,8 @@ func nativeHTTP(client *http.Client, request *http.Request, response, failure an
 		return reply.StatusCode, reply.Header, "provider_http_error"
 	}
 	if response != nil {
-		const limit = 8 << 20
 		data, err := io.ReadAll(io.LimitReader(reply.Body, limit+1))
-		if err != nil || len(data) > limit || json.Unmarshal(data, response) != nil {
+		if err != nil || int64(len(data)) > limit || json.Unmarshal(data, response) != nil {
 			return reply.StatusCode, reply.Header, "invalid_provider_response"
 		}
 	}
@@ -388,6 +391,9 @@ func (s *Service) stageNativeArtifact(ctx context.Context, claim claimedAttempt,
 	var source io.Reader = bytes.NewReader(result.subtitle)
 	if claim.job.Capability == "erase" || result.videoRequest != nil {
 		client := *s.externalHTTP
+		if claim.job.executionAdapter(claim.provider) == openDesign {
+			client = *s.openDesignClient()
+		}
 		client.Timeout = 2 * time.Minute
 		request := result.videoRequest
 		reply.ArtifactRef = "generated-mp4"
@@ -426,7 +432,7 @@ func (s *Service) stageNativeArtifact(ctx context.Context, claim claimedAttempt,
 	} else if claim.job.Capability == dramaAnalysis && result.archive != nil {
 		source = result.archive
 		reply.ArtifactRef = "drama-analysis-tar"
-	} else if claim.job.executionAdapter(claim.provider) == volcVisual {
+	} else if claim.job.executionAdapter(claim.provider) == volcVisual || claim.job.executionAdapter(claim.provider) == volcArkImages {
 		source = bytes.NewReader(result.image)
 		reply.ArtifactRef = "drawing-image"
 	} else if claim.job.executionAdapter(claim.provider) == volcArkResponses {
@@ -482,7 +488,7 @@ func (s *Service) checkNativeAttempt(ctx context.Context, claim claimedAttempt, 
 		return reply, "configuration_missing"
 	}
 	protocol := claim.job.executionAdapter(claim.provider)
-	if protocol != claim.provider.Adapter && protocol != volcArkResponses {
+	if protocol != claim.provider.Adapter && protocol != volcArkResponses && protocol != volcArkImages {
 		endpoint = nativeEndpoint(protocol, claim.provider.Region)
 		if endpoint == nil {
 			return reply, "configuration_missing"
@@ -490,6 +496,7 @@ func (s *Service) checkNativeAttempt(ctx context.Context, claim claimedAttempt, 
 	}
 	submit := route == "ensure" && !claim.attempt.SubmitStarted
 	var textInput arkTextInput
+	var imageInput arkImageRequest
 	var videoInput magi2Request
 	var openDesignInput openDesignVideoRequest
 	if submit && protocol == openDesign {
@@ -520,6 +527,13 @@ func (s *Service) checkNativeAttempt(ctx context.Context, claim claimedAttempt, 
 		}
 		if diagnostic != "" {
 			return reply, diagnostic
+		}
+	}
+	if submit && protocol == volcArkImages {
+		var diagnostic string
+		imageInput, diagnostic = s.arkImageInput(ctx, claim.job)
+		if diagnostic != "" {
+			return providerReply{State: "failed", rejection: diagnostic, notSubmitted: true}, ""
 		}
 	}
 	if submit {
@@ -565,6 +579,8 @@ func (s *Service) checkNativeAttempt(ctx context.Context, claim claimedAttempt, 
 		result, diagnostic = s.visualDrawing(ctx, endpoint, credentials, claim, submit, links)
 	case volcArkResponses:
 		result, diagnostic = s.arkText(ctx, claim, credentials.APIKey, submit, textInput)
+	case volcArkImages:
+		result, diagnostic = s.arkImage(ctx, claim, credentials.APIKey, submit, imageInput)
 	case volcMediaKit:
 		if claim.job.Capability == dramaAnalysis {
 			result, diagnostic = s.volcDramaAnalysis(ctx, endpoint, credentials.APIKey, claim, submit, links)

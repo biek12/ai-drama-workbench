@@ -88,6 +88,12 @@ npm run dev
 
 升级前请为在售套餐和标准能力发布人民币版本，并补齐模型成本。原去字幕时长和 AI 点数保存在历史账本，原单位的充值码由发码方核对处理。升级前的未确认报价需要重新获取，已提交作业按原快照处理。
 
+#### OpenDesign Go MAGI-2
+
+在「任务与 AI → 供应商与模型」添加「OpenDesign Go · MAGI-2」，配置「视频生成 → MAGI-2」，登记按秒的供应商成本，通过连通性测试后启用。桌面端可提交 4 秒或 5 秒的 1080p 分镜视频。
+
+Windows 开发机的代理如果为 OpenDesign 域名返回 `198.18.0.0/15` 合成地址，可在运行 `Start-RemoteLocal.ps1` 前设置 `$env:GINADMIN_OPEN_DESIGN_PUBLIC_DNS = '1'`。该设置仅在 OpenDesign 媒体连接收到此类地址时通过 Google Public DNS 查询 IPv4，服务端继续校验实际连接地址。 [Google Public DNS JSON API](https://developers.google.com/speed/public-dns/docs/doh/json)
+
 #### 剧情解析
 
 在火山引擎供应商的「配置能力与模型」中添加「剧情解析 → MediaKit 剧本还原」，并确认 API Key 有 AI MediaKit 调用权限。使用阿里云时新增「阿里云 ADB · 视频分镜」供应商，填写已开通的多模创作平台 HTTPS 服务域名及 API Key，配置该模型的实际成本后启用。若「剧情解析」使用手动路由，同时加入需要开放的模型。发布「剧情解析」的按秒价格，并确认后端的 `ffprobe` 可用、私有对象的签名 HTTPS 下载地址能被供应商访问。 [火山剧本还原 API](https://docs.volcengine.com/docs/intelligent-processing/drama-script?lang=zh) · [阿里云 ADB 视频分镜](https://help.aliyun.com/zh/analyticdb/analyticdb-for-mysql/1-capacity-overview)

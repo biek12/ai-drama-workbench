@@ -139,7 +139,7 @@ async function waitForJob(licenseId: string, job: DraftCloudJob, destination: st
       await downloadJob(licenseId, job.jobId, destination, job.capability === 'erase' ? 2 * 1024 ** 3 : 2_000_000, signal)
       return
     }
-    if (state === 'reconciling') throw new Error('云端结果待对账，可在后台核对作业')
+    if (state === 'reconciling') throw new Error('云端结果待核实，本步已失败')
     if (!['queued', 'running', 'canceling'].includes(state)) throw new Error('供应商未返回可用成果')
     await delay(iteration < 10 ? 5000 : 20_000, undefined, { signal })
   }

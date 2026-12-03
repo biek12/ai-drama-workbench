@@ -90,7 +90,7 @@ func (s *Service) openDesignJSON(ctx context.Context, method string, endpoint *u
 	if idempotencyKey != "" {
 		request.Header.Set("Idempotency-Key", idempotencyKey)
 	}
-	response, err := s.externalHTTP.Do(request)
+	response, err := s.openDesignClient().Do(request)
 	if err != nil {
 		return 0, "provider_unreachable"
 	}
@@ -190,7 +190,7 @@ func (s *Service) uploadOpenDesignImage(ctx context.Context, endpoint *url.URL, 
 		return "", "invalid_provider_response"
 	}
 	request.Header.Set("Content-Type", contentType)
-	client := *s.externalHTTP
+	client := *s.openDesignClient()
 	client.Timeout = 45 * time.Second
 	response, err := client.Do(request)
 	if err != nil {

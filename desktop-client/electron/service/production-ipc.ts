@@ -415,19 +415,28 @@ async function resolveDraftSelection(prefs: Preferences, input: Pick<DraftCloudS
   })
 }
 
+type ActiveRun = { controller: AbortController; dramas: Set<string>; license: string; runID?: string }
+
 export function registerProductionIpc(window: BrowserWindow) {
   const channels: Channel[] = []
-  let controller: AbortController | undefined
-  let activeTranscode: { run: ProductionRun; license: string; pause: TranscodePause } | undefined
+  // 进行中的制作按剧目占位。一部剧未结束时只拒绝这一部，其他剧目和报价可以继续。
+  const activeRuns = new Set<ActiveRun>()
+  const transcodes = new Map<string, { run: ProductionRun; license: string; pause: TranscodePause }>()
+  let quoting = false
   let preparedBatch: PreparedBatch | undefined
   const onClose = () => {
-    controller?.abort(new Error('工作台已关闭，本次处理中断'))
+    for (const run of activeRuns) run.controller.abort(new Error('工作台已关闭，本次处理中断'))
     if (preparedBatch) void discardQuote(preparedBatch)
   }
 
+  function dramaBusy(id: string) {
+    for (const run of activeRuns) if (run.dramas.has(id)) return true
+    return false
+  }
+
   function interruptUnownedTranscode(license: string | undefined) {
-    if (activeTranscode && activeTranscode.license !== license) {
-      controller?.abort(new Error('任务授权已切换，本次转码中断'))
+    for (const run of activeRuns) {
+      if (run.license && run.license !== license) run.controller.abort(new Error('任务授权已切换，本次转码中断'))
     }
   }
 
@@ -451,9 +460,8 @@ export function registerProductionIpc(window: BrowserWindow) {
 
   async function start(kind: ProductionKind, resolve: (prefs: Preferences, license: string) => Promise<StartPlan>, batch?: PreparedBatch): Promise<ProductionRun> {
     interruptUnownedTranscode(licensing.currentLicenseID())
-    if (controller) throw new Error('已有转码或剪映草稿任务正在处理，请等待当前任务结束')
     const active = new AbortController()
-    controller = active
+    const current: ActiveRun = { controller: active, dramas: new Set(), license: '' }
     try {
       const prefs = getPreferences().values
       const video = createVideoProcessor(prefs, active.signal)
@@ -465,6 +473,11 @@ export function registerProductionIpc(window: BrowserWindow) {
         throw new Error('报价已失效或授权已切换，请重新获取报价')
       }
       const { candidates, retrySource } = await resolve(prefs, license)
+      const busyDrama = candidates.find(({ id }) => dramaBusy(id))
+      if (busyDrama) throw new Error(`${busyDrama.title} 已有制作任务正在处理，其他剧目可以继续`)
+      for (const candidate of candidates) current.dramas.add(candidate.id)
+      current.license = license
+      activeRuns.add(current)
       active.signal.throwIfAborted()
       if (license !== licensing.currentLicenseID() || batch && (batch !== preparedBatch || Date.parse(batch.quote.expiresAt) <= Date.now())) {
         throw new Error('授权已切换或报价已失效，请重新提交')
@@ -498,7 +511,8 @@ export function registerProductionIpc(window: BrowserWindow) {
           throw error
         }
       }) : undefined
-      if (pause) activeTranscode = { run, license, pause }
+      current.runID = run.id
+      if (pause) transcodes.set(run.id, { run, license, pause })
       if (batch) {
         clearTimeout(batch.timer)
         preparedBatch = undefined
@@ -541,12 +555,12 @@ export function registerProductionIpc(window: BrowserWindow) {
         interruptRun(run, reason(error))
         update()
       }).finally(() => {
-        activeTranscode = undefined
-        controller = undefined
+        transcodes.delete(run.id)
+        activeRuns.delete(current)
       }).catch((error: unknown) => console.error('保存制作任务状态失败', error))
       return run
     } catch (error) {
-      controller = undefined
+      activeRuns.delete(current)
       throw error
     }
   }
@@ -581,7 +595,7 @@ export function registerProductionIpc(window: BrowserWindow) {
   })))
 
   handle('controller/production/controlTranscode', (input): true => {
-    const current = activeTranscode
+    const current = transcodes.get(input?.id)
     if (!current || current.run.id !== input?.id || current.license !== licensing.currentLicenseID() ||
       !busy(current.run.state) || input.dramaId !== undefined && !current.run.dramas.some(({ id, state }) => id === input.dramaId && state === 'working')) {
       throw new Error('该转码任务当前不可暂停或继续')
@@ -609,12 +623,13 @@ export function registerProductionIpc(window: BrowserWindow) {
 
   handle('controller/production/quoteDraft', async (input) => {
     interruptUnownedTranscode(licensing.currentLicenseID())
-    if (controller) throw new Error('已有制作任务或报价正在处理')
+    if (quoting) throw new Error('已有报价正在生成，其他制作可以继续')
     if (typeof input?.deepProcessing !== 'boolean' || typeof input.speechToText !== 'boolean' || !input.deepProcessing && !input.speechToText) {
       throw new Error('请先选择云端去字幕或语音识别')
     }
+    quoting = true
     const active = new AbortController()
-    controller = active
+    const current: ActiveRun = { controller: active, dramas: new Set(), license: '' }
     const drafts: DraftPreparation[] = []
     let license = ''
     try {
@@ -622,9 +637,14 @@ export function registerProductionIpc(window: BrowserWindow) {
       const prefs = getPreferences().values
       const root = await realpath(prefs.draftDir)
       const candidates = await resolveDraftSelection(prefs, input)
+      const busyDrama = candidates.find(({ id }) => dramaBusy(id))
+      if (busyDrama) throw new Error(`${busyDrama.title} 已有制作任务正在处理，其他剧目可以继续`)
+      for (const candidate of candidates) current.dramas.add(candidate.id)
+      activeRuns.add(current)
       const auth = await licensing.run(() => licensing.status())
       if (auth?.license.state !== 'active') throw new Error('请先激活有效授权，再开始制作')
       license = auth.license.license_id
+      current.license = license
       const options = { deepProcessing: input.deepProcessing, speechToText: input.speechToText }
       const configHash = hash({ layout: 'draft-v1', ...options })
       for (const candidate of candidates) {
@@ -659,7 +679,8 @@ export function registerProductionIpc(window: BrowserWindow) {
       await Promise.allSettled(drafts.map(({ task }) => cancelIncompleteTask(license, task.task_id)))
       throw error
     } finally {
-      controller = undefined
+      activeRuns.delete(current)
+      quoting = false
     }
   })
 
@@ -692,8 +713,11 @@ export function registerProductionIpc(window: BrowserWindow) {
     const license = licensing.currentLicenseID()
     interruptUnownedTranscode(license)
     const runs = listRuns(license)
-    if (!controller && license) {
+    if (license) {
+      const live = new Set<string>()
+      for (const run of activeRuns) if (run.runID && run.license === license) live.add(run.runID)
       for (const run of runs.filter(({ state }) => busy(state))) {
+        if (live.has(run.id)) continue
         interruptRun(run, '上次运行中断，可重新提交所需分集')
         saveRun(run, license)
       }

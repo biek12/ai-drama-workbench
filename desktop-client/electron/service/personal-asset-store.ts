@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { nativeImage } from 'electron'
 import { assetBindingKey, assetKinds } from '../../shared/personal-assets'
 import type { AssetBindingChange, AssetDetail, AssetDraft, AssetImageSlot, AssetVersion, PersonalAsset, ProjectAssetBinding } from '../../shared/personal-assets'
@@ -28,6 +28,10 @@ export function assetDatabase() {
       );
       CREATE TABLE IF NOT EXISTS personal_asset_generation (
         license_id TEXT NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL,
+        PRIMARY KEY (license_id, id)
+      );
+      CREATE TABLE IF NOT EXISTS personal_asset_candidate (
+        license_id TEXT NOT NULL, id TEXT NOT NULL, image BLOB NOT NULL,
         PRIMARY KEY (license_id, id)
       );
     `)
@@ -110,6 +114,14 @@ export function editPersonalAsset(license: string, input: AssetVersion & Pick<As
   return insert(license, { ...current, name, description, version: current.version + 1, updatedAt: new Date().toISOString() })
 }
 
+export function promotePersonalAsset(license: string, input: AssetVersion) {
+  const asset = readPersonalAsset(license, input)
+  if (!asset.projectId || !asset.reviewed) throw new Error('请先确认本剧素材')
+  const id = createHash('sha256').update(`shared-asset:${asset.id}:${asset.version}`).digest('hex').slice(0, 32)
+  return findPersonalAsset(license, { id }) ?? insert(license, { ...asset, id, version: 1, projectId: undefined, roleName: undefined,
+    projectSource: undefined, sources: undefined, originalSource: undefined, updatedAt: new Date().toISOString() })
+}
+
 function personalImage(license: string, id: string, thumbnail = false): Buffer {
   const row = assetDatabase().prepare(`SELECT ${thumbnail ? 'thumbnail' : 'image'} AS content FROM personal_asset_image WHERE license_id = ? AND id = ?`).get(license, id)
   if (!(row?.content instanceof Uint8Array)) throw new Error('参考图片不存在')
@@ -170,7 +182,7 @@ function applyAssetViews(license: string, current: StoredAsset, views: ReadonlyM
   return asset
 }
 
-function assetTransaction<T>(action: () => T) {
+export function assetTransaction<T>(action: () => T) {
   const db = assetDatabase()
   db.exec('BEGIN IMMEDIATE')
   try {

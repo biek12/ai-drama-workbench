@@ -63,6 +63,10 @@ func publicConnectionIP(ip netip.Addr) bool {
 }
 
 func externalConnectionClient() *http.Client {
+	return resolvedConnectionClient(net.DefaultResolver.LookupNetIP)
+}
+
+func resolvedConnectionClient(resolve func(context.Context, string, string) ([]netip.Addr, error)) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.DialTLSContext = nil
@@ -71,7 +75,7 @@ func externalConnectionClient() *http.Client {
 		if err != nil {
 			return nil, err
 		}
-		addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		addresses, err := resolve(ctx, "ip", host)
 		if err != nil {
 			return nil, err
 		}

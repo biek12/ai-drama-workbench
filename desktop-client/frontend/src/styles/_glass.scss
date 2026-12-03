@@ -1,0 +1,614 @@
+/**
+ * 柔光玻璃 · 统一材质皮肤（仅 [data-material='softglass'] 命中）
+ *
+ * 与 useSoftglassTint.ts 的 CARD_SELECTORS / SELF_DYE_SELECTOR 同源：
+ * 下方 $sg-card-selectors 的 12 项必须与 TS 侧逐项一致，
+ * 且 7 类豁免区域（侧栏 chrome / 绘制区 / 表格单元格与 sticky 表头 /
+ * 媒体预览 / 状态标签 / 编辑中输入框 / 颜色选择器）一律不套 mixin、
+ * 不进 JS 逐卡采样。材质规则只写一次，由 data-scheme 变量驱动双变体。
+ */
+
+$sg-exempt-selectors: '.sidebar, .sidebar-nav, .sidebar-link, .sidebar-marker, .sidebar-help, .shot-source, .pipeline-player, .canvas-drawing-area, .player-stage, .ant-table-cell, .ant-table-thead, .media-preview, .media-thumb, .shot-media, .ant-tag, .status-tag, .status-dot, .ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-select-selector, .ant-color-picker, .sg-color-picker, input[type="color"]';
+$sg-not-exempt: ':not(#{$sg-exempt-selectors})';
+$sg-card-selectors: '.ant-card#{$sg-not-exempt}, .drama-library#{$sg-not-exempt}, .pipeline-card#{$sg-not-exempt}, .pipeline-output#{$sg-not-exempt}, .project-card#{$sg-not-exempt}, .shot-board#{$sg-not-exempt}, .inspector#{$sg-not-exempt}, .canvas-timeline#{$sg-not-exempt}, .style-library#{$sg-not-exempt}, .projects-empty#{$sg-not-exempt}, .overview-card#{$sg-not-exempt}, .activation-card#{$sg-not-exempt}';
+
+@mixin sg-surface {
+  position: relative;
+  isolation: isolate;
+  border: 0;
+  background-color: rgb(var(--tint-r) var(--tint-g) var(--tint-b) / calc(var(--dye-alpha) * var(--dye-scale, 1)));
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-shadow);
+  transition: background-color .45s var(--motion-ease), border-color .45s var(--motion-ease);
+
+  // AG 磨砂颗粒
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    background-image: var(--ag-noise);
+    background-size: 180px 180px;
+    opacity: var(--frost-opacity);
+    mix-blend-mode: soft-light;
+  }
+
+  // 顶边软高光 + 鼠标光斑；inset 描边，禁止硬白线
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    background:
+      radial-gradient(var(--spot-radius) circle at var(--mx-local, 50%) var(--my-local, 30%),
+        rgb(255 255 255 / calc(var(--spot-alpha, 0) * var(--spot-peak))), transparent 66%),
+      radial-gradient(130% 85% at 50% -28%, rgb(255 255 255 / calc(var(--edge-alpha) * .9)), transparent 62%);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / var(--edge-alpha)),
+      inset 0 0 0 1px rgb(255 255 255 / calc(var(--edge-alpha) * .35));
+  }
+
+  > * { position: relative; z-index: 1; }
+}
+
+[data-material='softglass'] {
+  /* ---------- 卡片：逐卡自染 ---------- */
+  #{$sg-card-selectors},
+  .sg-surface {
+    @include sg-surface;
+  }
+
+  // 浅色变体：自染底色走 color-mix，物理上「变淡」，禁止加深遮罩或加 blur
+  // data-scheme 与 data-material 同在 <html>，必须用并列选择器而非后代
+  &[data-scheme='light'] {
+    #{$sg-card-selectors},
+    .sg-surface {
+      background-color: color-mix(in srgb, rgb(var(--tint-r) var(--tint-g) var(--tint-b)) var(--dye-mix), rgb(255 255 255 / .72));
+    }
+  }
+
+  @supports not (background: color-mix(in srgb, red, white)) {
+    &[data-scheme='light'] {
+      #{$sg-card-selectors},
+      .sg-surface { background-color: rgb(248 249 251 / .86); }
+    }
+  }
+
+  .ant-card-head { border-bottom: 0; background: transparent; }
+  .ant-card-body { position: relative; z-index: 1; }
+
+  // 画布点阵叠在染色底上；真实绘制区 .shot-source 保持实色（豁免②）
+  .shot-board {
+    background-image:
+      radial-gradient(rgb(255 255 255 / 8%) 1px, transparent 1px),
+      radial-gradient(rgb(var(--tint-r) var(--tint-g) var(--tint-b) / calc(var(--dye-alpha) * var(--dye-scale, 1))),
+        rgb(var(--tint-r) var(--tint-g) var(--tint-b) / calc(var(--dye-alpha) * var(--dye-scale, 1))));
+    background-size: 16px 16px, auto;
+  }
+  &[data-scheme='light'] .shot-board {
+    background-image:
+      radial-gradient(rgb(20 32 44 / 6%) 1px, transparent 1px),
+      radial-gradient(rgb(255 255 255 / 72%), rgb(255 255 255 / 72%));
+  }
+
+  // 面板色条：恢复 ::before 为 AG 噪点层，只保留顶部 2px signal 描边（深色下不发脏）
+  .panel-strip::before,
+  .overview-card.panel-signal::before,
+  .overview-card.panel-amber::before,
+  .activation-card.panel-strip::before {
+    display: block;
+    inset: 0;
+    height: auto;
+    z-index: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    background-color: transparent;
+    background-image: var(--ag-noise);
+    background-size: 180px 180px;
+    opacity: var(--frost-opacity);
+    mix-blend-mode: soft-light;
+  }
+  .overview-card,
+  .overview-card.panel-signal,
+  .overview-card.panel-amber,
+  .activation-card {
+    background-image: none;
+    border-radius: var(--radius-lg);
+  }
+  .overview-card.panel-signal { box-shadow: var(--glass-shadow), inset 0 2px 0 color-mix(in srgb, var(--signal) 55%, transparent); }
+  .overview-card.panel-amber { box-shadow: var(--glass-shadow), inset 0 2px 0 color-mix(in srgb, var(--amber) 55%, transparent); }
+
+  .workbench-panel { border-radius: var(--radius-lg); }
+  .workbench-panel > .ant-card-head .ant-card-head-title::before { display: none; }
+  .workbench-panel .task-row { border-bottom: 0; }
+  .workbench-panel .task-row:hover,
+  .workbench-panel .task-row:focus-within { background: rgb(255 255 255 / 4%); }
+  .overview-spark,
+  .announcements-orb { background: rgb(255 255 255 / 5%); }
+  &[data-scheme='light'] {
+    .workbench-panel .task-row:hover,
+    .workbench-panel .task-row:focus-within { background: rgb(20 32 44 / 4%); }
+    .overview-spark,
+    .announcements-orb { background: rgb(20 32 44 / 4%); }
+  }
+
+  /* ---------- 表格：透出父卡片自染玻璃底 + 柔和半透明表头 ---------- */
+  .ant-table,
+  .ant-table-container,
+  .ant-table-content,
+  .ant-table-tbody > tr > td {
+    background: transparent;
+  }
+  .ant-table-thead > tr > th,
+  .ant-table-wrapper .ant-table .ant-table-tbody > tr > td {
+    border-inline-end: 0;
+    border-top: 0;
+  }
+  .ant-table-thead > tr > th::before { display: none; }
+  .ant-table-thead > tr > th {
+    border-bottom: 1px solid var(--line);
+    background: rgb(255 255 255 / 4.5%);
+    color: var(--ink-400);
+    font-weight: 500;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .ant-table-tbody > tr > td { border-bottom-color: var(--line); }
+  .ant-table-tbody > tr:last-child > td { border-bottom: 0; }
+  .ant-table-placeholder > td {
+    border-bottom: 0;
+    background: transparent !important;
+  }
+  .ant-table-tbody > tr.ant-table-row:hover > td,
+  .ant-table-tbody > tr > td.ant-table-cell-row-hover {
+    background: rgb(255 255 255 / 4.5%) !important;
+  }
+  .ant-table-tbody > tr.ant-table-expanded-row:hover > td {
+    background: transparent !important;
+  }
+  .ant-table-row-expand-icon {
+    border-radius: 6px;
+    border-color: var(--line-strong);
+    background: rgb(255 255 255 / 6%);
+    color: var(--ink-500);
+  }
+  .ant-table-row-expand-icon:hover {
+    border-color: var(--signal);
+    color: var(--signal);
+  }
+  .paginated-table-footer {
+    background: transparent;
+    border-top-color: var(--line);
+  }
+  &[data-scheme='light'] {
+    .ant-table-thead > tr > th {
+      background: rgb(20 32 44 / 3.5%);
+      color: var(--ink-500);
+    }
+    .ant-table-tbody > tr.ant-table-row:hover > td,
+    .ant-table-tbody > tr > td.ant-table-cell-row-hover {
+      background: rgb(20 32 44 / 3.5%) !important;
+    }
+    .ant-table-row-expand-icon {
+      background: rgb(255 255 255 / 72%);
+    }
+  }
+  .library-table-wrap.is-scrolled .ant-table-thead > tr > th,
+  .paginated-table-scroll.is-scrolled .ant-table-thead > tr > th {
+    background: color-mix(in srgb, var(--surface-alt) 88%, transparent);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+    box-shadow: none;
+  }
+
+  /* ---------- 按钮：Primary 实色 + inset 高光 + 12px，非胶囊非渐变 ---------- */
+  .ant-btn-primary:not(:disabled):not(.ant-btn-background-ghost):not(.ant-btn-dangerous) {
+    border-color: transparent;
+    border-radius: var(--radius-md);
+    background-image: none;
+    background-color: var(--primary-fill);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), 0 4px 12px rgb(0 0 0 / 20%);
+  }
+  .ant-btn-primary:not(:disabled):not(.ant-btn-background-ghost):not(.ant-btn-dangerous):hover {
+    border-radius: var(--radius-md);
+    background-image: none;
+    background-color: var(--primary-fill);
+    filter: brightness(1.06);
+  }
+  .ant-btn-dangerous.ant-btn-primary:not(:disabled) {
+    background: var(--danger-fill);
+    border-color: transparent;
+    border-radius: var(--radius-md);
+  }
+  .ant-btn-default:not(:disabled):not(.ant-btn-dangerous),
+  .ant-btn-background-ghost:not(:disabled) {
+    border: 1px solid rgb(255 255 255 / 12%);
+    background: rgb(255 255 255 / 4%);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%);
+  }
+  .ant-btn-default:not(:disabled):not(.ant-btn-dangerous):hover {
+    border-color: color-mix(in srgb, var(--signal) 55%, transparent);
+    color: var(--signal);
+  }
+  .header-actions .ant-btn-default:not(.is-active) {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+  }
+  .ant-btn:disabled,
+  .ant-btn[disabled] {
+    // 禁用只降文字色，不用 opacity 破坏玻璃层次
+    border-color: var(--line) !important;
+    background: rgb(255 255 255 / 3%) !important;
+    background-image: none !important;
+    color: var(--ink-400) !important;
+    box-shadow: none !important;
+    opacity: 1;
+  }
+
+  /* ---------- 输入 / 选择：默认弱底 + focus 2px signal + 3px halo ---------- */
+  .ant-input,
+  .ant-input-affix-wrapper,
+  .ant-input-number,
+  .ant-select:not(.ant-select-customize-input) .ant-select-selector {
+    border-color: var(--line-strong);
+    background-color: rgb(255 255 255 / 4%);
+    box-shadow: none;
+  }
+  .ant-input-affix-wrapper > .ant-input { background: transparent; border: 0; box-shadow: none; }
+  .ant-input:focus,
+  .ant-input-affix-wrapper:focus-within,
+  .ant-input-number:focus-within,
+  .ant-select.ant-select-focused:not(.ant-select-customize-input) .ant-select-selector {
+    // 豁免⑥：打字时临时实色底，避免自染底漂移干扰；仅 :focus-visible 显示 2px outline
+    border-color: var(--signal);
+    background-color: var(--surface);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 14%, transparent);
+    outline: none;
+  }
+  .ant-input-status-error:not(.ant-input-disabled),
+  .ant-input-affix-wrapper-status-error:not(.ant-input-affix-wrapper-disabled),
+  .ant-input-number-status-error:not(.ant-input-number-disabled),
+  .ant-select-status-error:not(.ant-select-disabled) .ant-select-selector {
+    border-color: var(--danger);
+    background-color: var(--danger-soft);
+  }
+  // 豁免⑦：颜色选择器保持实色，不误导取色判断
+  .ant-color-picker,
+  .sg-color-picker,
+  input[type='color'] {
+    background: var(--surface) !important;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  /* ---------- 分段 / 单选组（对齐 Demo .segmented + 丝滑滑块动效） ---------- */
+  .ant-segmented,
+  .ant-radio-group:has(.ant-radio-button-wrapper) {
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: rgb(127 143 148 / 12%);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%);
+
+    .ant-segmented-item,
+    .ant-radio-button-wrapper {
+      position: relative;
+      z-index: 1;
+      border: 0;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--ink-500);
+      transition: color 180ms var(--motion-ease), background-color 180ms var(--motion-ease);
+    }
+    .ant-segmented-item:not(.ant-segmented-item-selected):not(.ant-segmented-item-disabled):hover,
+    .ant-radio-button-wrapper:not(.ant-radio-button-wrapper-checked):not(.ant-radio-button-wrapper-disabled):hover {
+      background: rgb(255 255 255 / 5%);
+      color: var(--ink-800);
+    }
+    .ant-segmented-item-selected,
+    .ant-radio-button-wrapper-checked:not(.ant-radio-button-wrapper-disabled) {
+      border: 0;
+      border-radius: var(--radius-sm);
+      background: rgb(255 255 255 / 12%);
+      color: var(--ink-900) !important;
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / 16%), inset 0 0 0 1px rgb(255 255 255 / 12%), 0 2px 6px rgb(0 0 0 / 16%);
+    }
+    .ant-segmented-thumb {
+      z-index: 0;
+      border-radius: var(--radius-sm);
+      background: rgb(255 255 255 / 12%);
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / 16%), inset 0 0 0 1px rgb(255 255 255 / 12%), 0 2px 6px rgb(0 0 0 / 16%);
+    }
+    .ant-segmented-thumb-motion-appear-active {
+      transition: transform 240ms var(--motion-ease), width 240ms var(--motion-ease) !important;
+    }
+    .ant-segmented-thumb ~ .ant-segmented-item-selected {
+      background: transparent;
+      box-shadow: none;
+    }
+  }
+  .ant-radio-group:has(.ant-radio-button-wrapper) .ant-radio-button-wrapper {
+    border: 0 !important;
+    &::before { display: none !important; }
+  }
+
+  &[data-scheme='light'] {
+    .ant-btn-default:not(:disabled):not(.ant-btn-dangerous),
+    .ant-btn-background-ghost:not(:disabled) {
+      border-color: var(--line-strong);
+      background: rgb(255 255 255 / 62%);
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / 85%), 0 1px 2px rgb(28 40 52 / 5%);
+    }
+    .header-actions .ant-btn-default:not(.is-active) {
+      border-color: transparent;
+      background: transparent;
+      box-shadow: none;
+    }
+    .ant-btn:disabled,
+    .ant-btn[disabled] {
+      background: rgb(20 32 44 / 4%) !important;
+    }
+    .ant-input,
+    .ant-input-affix-wrapper,
+    .ant-input-number,
+    .ant-select:not(.ant-select-customize-input) .ant-select-selector {
+      background-color: rgb(255 255 255 / 68%);
+    }
+    .ant-segmented,
+    .ant-radio-group:has(.ant-radio-button-wrapper) {
+      background: rgb(20 32 44 / 5%);
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / 72%);
+      .ant-segmented-item:not(.ant-segmented-item-selected):not(.ant-segmented-item-disabled):hover,
+      .ant-radio-button-wrapper:not(.ant-radio-button-wrapper-checked):not(.ant-radio-button-wrapper-disabled):hover {
+        background: rgb(20 32 44 / 4%);
+        color: var(--ink-800);
+      }
+      .ant-segmented-item-selected,
+      .ant-radio-button-wrapper-checked:not(.ant-radio-button-wrapper-disabled) {
+        background: rgb(255 255 255 / 78%);
+        color: var(--ink-900) !important;
+        box-shadow: inset 0 1px 0 #fff, 0 2px 6px rgb(28 40 52 / 10%);
+      }
+      .ant-segmented-thumb {
+        background: rgb(255 255 255 / 78%);
+        box-shadow: inset 0 1px 0 #fff, 0 2px 6px rgb(28 40 52 / 10%);
+      }
+      .ant-segmented-thumb ~ .ant-segmented-item-selected {
+        background: transparent;
+        box-shadow: none;
+      }
+    }
+  }
+
+  /* ---------- 状态标签：soft 实底 + SVG + 中文，非裸色非 alpha ---------- */
+  .ant-tag:not([class*='warning']):not([class*='error']):not([class*='success']):not([class*='processing']):not([class*='has-color']) {
+    border-color: var(--line);
+    background: var(--surface-alt);
+    box-shadow: none;
+    color: var(--ink-500);
+  }
+  .ant-tag.ant-tag-error,
+  .status-tag--error {
+    border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent) !important;
+    background: var(--danger-soft) !important;
+    color: var(--danger) !important;
+  }
+  .ant-tag.ant-tag-warning,
+  .status-tag--warning {
+    border: 1px dashed color-mix(in srgb, var(--amber) 32%, transparent) !important;
+    background: var(--amber-soft) !important;
+    color: var(--amber) !important;
+  }
+  .ant-tag.ant-tag-success,
+  .status-tag--success {
+    border: 1px solid color-mix(in srgb, var(--monitor) 26%, transparent) !important;
+    background: var(--monitor-soft) !important;
+    color: var(--monitor) !important;
+  }
+  .ant-tag.ant-tag-processing,
+  .status-tag--loading {
+    border: 1px solid color-mix(in srgb, var(--signal) 26%, transparent) !important;
+    background: var(--signal-soft) !important;
+    color: var(--signal) !important;
+  }
+  .status-tag, .status-dot { backdrop-filter: none; -webkit-backdrop-filter: none; }
+
+  /* ---------- tabs / steps / pagination / empty ---------- */
+  .ant-tabs-nav::before { display: none; }
+  .ant-tabs-tab .ant-tabs-tab-btn {
+    color: var(--ink-500);
+    transition: color 180ms var(--motion-ease);
+  }
+  .ant-tabs-tab:hover .ant-tabs-tab-btn { color: var(--ink-800); }
+  .ant-tabs-ink-bar {
+    border-radius: var(--radius-pill);
+    background: var(--signal);
+    transition: width 220ms var(--motion-ease), left 220ms var(--motion-ease), right 220ms var(--motion-ease);
+  }
+  .ant-tabs-tab-active .ant-tabs-tab-btn { color: var(--ink-900); }
+  .ant-empty-footer { margin-top: var(--sp-3); }
+  .ant-steps-item-process > .ant-steps-item-container > .ant-steps-item-icon {
+    background: var(--signal);
+    border-color: var(--signal);
+  }
+  .ant-steps-item-finish > .ant-steps-item-container > .ant-steps-item-icon {
+    background: var(--monitor);
+    border-color: var(--monitor);
+    .ant-steps-icon { color: var(--surface); }
+  }
+  .ant-pagination .ant-pagination-item-active {
+    border-color: var(--signal);
+    background: var(--signal-soft);
+    box-shadow: none;
+    a { color: var(--signal); }
+  }
+
+  /* ---------- 弹层（portal → root 主色，不进逐卡采样） ---------- */
+  .ant-popover-inner,
+  .ant-select-dropdown,
+  .ant-dropdown-menu,
+  .ant-drawer-content,
+  .ant-modal-content {
+    app-region: no-drag;
+    border: 0;
+    border-radius: var(--radius-lg);
+    background: var(--glass-bg-strong);
+    background: color-mix(in srgb, rgb(var(--tint-r) var(--tint-g) var(--tint-b)) 24%, var(--glass-bg-strong));
+    backdrop-filter: var(--glass-blur-heavy);
+    -webkit-backdrop-filter: var(--glass-blur-heavy);
+    box-shadow: var(--glass-floating-shadow);
+  }
+  &[data-scheme='light'] {
+    .ant-popover-inner,
+    .ant-select-dropdown,
+    .ant-dropdown-menu,
+    .ant-drawer-content,
+    .ant-modal-content {
+      background: color-mix(in srgb, rgb(var(--tint-r) var(--tint-g) var(--tint-b)) 14%, var(--glass-bg-strong));
+    }
+  }
+  .ant-modal-mask,
+  .ant-drawer-mask {
+    app-region: no-drag;
+    background-color: var(--glass-mask);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  /* ---------- 侧栏与品牌区：通透柔光磨砂（与 Demo 一体化机身一致） ---------- */
+  .workbench.ant-layout > .sidebar.ant-layout-sider {
+    background: linear-gradient(180deg, rgb(0 0 0 / 16%), rgb(0 0 0 / 32%));
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+    border-right: 1px solid var(--line);
+    box-shadow: none;
+  }
+  .workbench-header > .brand {
+    padding-inline: 16px;
+    background: linear-gradient(180deg, rgb(0 0 0 / 18%), rgb(0 0 0 / 16%));
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+    border-right: 1px solid var(--line);
+  }
+  &[data-scheme='light'] {
+    .workbench.ant-layout > .sidebar.ant-layout-sider {
+      background: linear-gradient(180deg, rgb(255 255 255 / 46%), rgb(255 255 255 / 30%));
+    }
+    .workbench-header > .brand {
+      background: linear-gradient(180deg, rgb(255 255 255 / 50%), rgb(255 255 255 / 46%));
+    }
+  }
+  .sidebar-nav .sidebar-link.is-selected {
+    background: transparent;
+    color: var(--chrome-text);
+    box-shadow: none;
+  }
+  .sidebar-nav .sidebar-link.is-selected::after {
+    background: rgb(255 255 255 / 8%);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 12%);
+  }
+  &[data-scheme='light'] .sidebar-nav .sidebar-link.is-selected::after {
+    background: rgb(255 255 255 / 72%);
+    box-shadow: inset 0 1px 0 #fff, 0 2px 8px rgb(28 40 52 / 6%);
+  }
+  .workbench-header .brand .brand-rec,
+  .brand-dot {
+    flex: 0 0 auto;
+    animation: none !important;
+    box-shadow: 0 0 0 1px rgb(255 255 255 / 22%);
+  }
+  &[data-scheme='light'] .workbench-header .brand .brand-rec {
+    box-shadow: 0 0 0 1px rgb(20 32 44 / 14%);
+  }
+
+  /* ---------- 内容绘制区 / 媒体预览：豁免②④，实色不污染颜色判断 ---------- */
+  .shot-source,
+  .pipeline-player,
+  .canvas-drawing-area,
+  .player-stage,
+  .media-preview,
+  .media-thumb,
+  .shot-media {
+    background: var(--media-background);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 8%);
+  }
+
+  /* ---------- 页面特化：与 glow 同构的留白，但颜色走 softglass palette ---------- */
+  .library-page {
+    .library-masthead {
+      min-height: 56px;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+      backdrop-filter: none;
+    }
+    .library-location,
+    .library-pagination {
+      padding-inline: var(--sp-5);
+      background: transparent;
+    }
+    .library-pagination { border: 0; }
+    .library-location {
+      margin: var(--sp-3) var(--sp-3) var(--sp-1);
+      padding: var(--sp-3) var(--sp-4);
+      border: 0;
+      border-radius: var(--radius-md);
+      background: var(--glass-bg-elevated);
+      box-shadow: inset 0 1px 0 rgb(255 255 255 / 12%);
+    }
+    .library-location-icon { background: var(--signal-soft); color: var(--signal); }
+    .library-table-wrap { margin-inline: var(--sp-3); }
+  }
+
+  /* ---------- 焦点：2px signal 实线 + 3px/14% halo（沿用元素自身圆角） ---------- */
+  :where(button, [tabindex], a, input, select, textarea):focus-visible {
+    outline: 2px solid var(--signal);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 14%, transparent);
+  }
+}
+
+/* ---------- 无 backdrop-filter：自染色保留，静默降级 ---------- */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  [data-material='softglass'] {
+    #{$sg-card-selectors},
+    .sg-surface,
+    .ant-popover-inner,
+    .ant-select-dropdown,
+    .ant-dropdown-menu,
+    .ant-drawer-content,
+    .ant-modal-content {
+      backdrop-filter: none;
+      -webkit-backdrop-filter: none;
+    }
+  }
+}
+
+/* ---------- 系统高对比：主动退回系统色，装饰层全部关闭 ---------- */
+@media (forced-colors: active) {
+  [data-material='softglass'] {
+    #{$sg-card-selectors},
+    .sg-surface,
+    .ant-popover-inner,
+    .ant-select-dropdown,
+    .ant-dropdown-menu,
+    .ant-drawer-content,
+    .ant-modal-content {
+      background: Canvas !important;
+      color: CanvasText !important;
+      border: 1px solid CanvasText !important;
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+      box-shadow: none !important;
+      &::before, &::after { display: none !important; }
+    }
+  }
+}

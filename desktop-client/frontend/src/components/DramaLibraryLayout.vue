@@ -20,9 +20,15 @@ const pageSize = defineModel<number>('pageSize', { required: true })
 const headingId = useId()
 const locationId = useId()
 const tableScroll = ref<HTMLDivElement>()
+const tableScrolled = ref(false)
+
+function syncTableScroll() {
+  tableScrolled.value = (tableScroll.value?.scrollTop ?? 0) > 2
+}
 
 watch([search, page, pageSize], () => {
   if (tableScroll.value) tableScroll.value.scrollTop = 0
+  tableScrolled.value = false
 })
 </script>
 
@@ -60,7 +66,16 @@ watch([search, page, pageSize], () => {
       </header>
 
       <a-spin wrapper-class-name="library-loading" :spinning="loading" tip="正在读取素材">
-        <div v-if="total" ref="tableScroll" class="library-table-wrap" role="region" aria-label="剧目列表" tabindex="0">
+        <div
+          v-if="total"
+          ref="tableScroll"
+          class="library-table-wrap"
+          :class="{ 'is-scrolled': tableScrolled }"
+          role="region"
+          aria-label="剧目列表"
+          tabindex="0"
+          @scroll.passive="syncTableScroll"
+        >
           <slot />
         </div>
         <a-empty v-else-if="!loading" class="library-empty" :description="emptyText" />

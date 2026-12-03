@@ -28,7 +28,8 @@ export function useOriginalAsset(selection: Readonly<Ref<AssetSourceSelection>>)
     busy.value = false
     loading.value = true
     try {
-      const source = await canvasRequest('controller/canvas/readSource', selection.value)
+      const { canvasId, sourceId, stateId } = selection.value
+      const source = await canvasRequest('controller/canvas/readSource', { canvasId, sourceId, stateId })
       if (version !== request) return
       asset.value = source
       job.value = source.generation

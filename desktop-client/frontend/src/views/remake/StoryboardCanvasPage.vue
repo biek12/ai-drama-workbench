@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowDownOutlined, ArrowLeftOutlined, ArrowUpOutlined, DeleteOutlined, HolderOutlined, PlusOutlined, SaveOutlined } from '@ant-design/icons-vue'
-import { Popconfirm as APopconfirm } from 'ant-design-vue'
+import { App, Popconfirm as APopconfirm } from 'ant-design-vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
 import { canvasMentionIds, canvasMentionToken, canvasShotLimit, canvasTemplates, newCanvasShot, type CanvasProject, type CanvasShot } from '../../../../shared/storyboard-canvas'
@@ -13,6 +13,7 @@ import StoryboardCanvasTimeline from './StoryboardCanvasTimeline.vue'
 import OriginalAssetDetails from './OriginalAssetDetails.vue'
 
 const route = useRoute()
+const { modal } = App.useApp()
 const id = String(route.params.canvasId)
 const project = ref<CanvasProject | null>(null)
 const title = ref('')
@@ -148,8 +149,20 @@ function dropShot(targetId: string) {
   finishDrag()
 }
 
-function canLeave() {
-  return !saving.value && (!dirty.value || window.confirm('画布有未保存的修改，确定离开吗？'))
+function canLeave(): boolean | Promise<boolean> {
+  if (saving.value) return false
+  if (!dirty.value) return true
+  return new Promise<boolean>((resolve) => {
+    modal.confirm({
+      title: '放弃未保存的画布修改？',
+      content: '离开后未保存的镜头调整将丢失。',
+      okText: '离开',
+      cancelText: '继续编辑',
+      centered: true,
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false),
+    })
+  })
 }
 
 function beforeUnload(event: BeforeUnloadEvent) {

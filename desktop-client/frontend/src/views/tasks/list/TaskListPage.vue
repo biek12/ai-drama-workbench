@@ -14,7 +14,7 @@ import TranscodeActions from '../../production/TranscodeActions.vue'
 import { mediaRequest } from '../../../api/media'
 import { errorMessage } from '../../../api/settings'
 import {
-  canRetryTranscode, productionStateLabels, transcodeOrder, transcodeStateLabel,
+  canRetryTranscode, productionStateColors, productionStateLabels, transcodeOrder, transcodeStateLabel,
   type ProductionRun, type TranscodeControl,
 } from '../../../../../shared/production'
 
@@ -206,10 +206,16 @@ function filter(field: 'kind' | 'status', value: unknown): void {
         <template #default="{ record }">{{ taskKindLabels[record.kind as keyof typeof taskKindLabels] }}</template>
       </a-table-column>
       <a-table-column title="状态">
-        <template #default="{ record }">{{ taskLabel(record) }}</template>
+        <template #default="{ record }">
+          <a-tag :color="record.pauseState === 'paused' ? 'default' : productionStateColors[record.state as keyof typeof productionStateColors]">
+            <span class="status-dot"></span>{{ taskLabel(record) }}
+          </a-tag>
+        </template>
       </a-table-column>
       <a-table-column title="更新时间">
-        <template #default="{ record }">{{ new Date(record.updatedAt).toLocaleString('zh-CN') }}</template>
+        <template #default="{ record }">
+          <span class="mono updated-at">{{ new Date(record.updatedAt).toLocaleString('zh-CN') }}</span>
+        </template>
       </a-table-column>
       <a-table-column title="操作" align="right">
         <template #default="{ record }">
@@ -416,5 +422,26 @@ function filter(field: 'kind' | 'status', value: unknown): void {
   .ant-tag {
     margin-inline-end: 0;
   }
+}
+
+:root[data-material='softglass'] .task-list-panel :deep(.ant-table table) {
+  th,
+  td {
+    padding: 12px var(--sp-3);
+  }
+
+  th {
+    padding-block: 11px;
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+    background: rgb(255 255 255 / 4.5%);
+    color: var(--ink-400);
+    font-weight: 500;
+  }
+}
+
+:root[data-material='softglass'][data-scheme='light'] .task-list-panel :deep(.ant-table table) th {
+  background: rgb(20 32 44 / 3.5%);
+  color: var(--ink-500);
 }
 </style>

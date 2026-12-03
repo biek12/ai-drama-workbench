@@ -1,7 +1,6 @@
 /* 本组件局部样式。:deep 只覆盖组件内部的 Ant Design Vue 控件，不改全局主题。 */
 
 .canvas-studio {
-  --canvas-serif: 'Songti SC', 'Noto Serif CJK SC', SimSun, Georgia, serif;
   container-type: inline-size;
 }
 .studio-heading, .projects-heading {
@@ -16,8 +15,9 @@
 }
 .studio-heading h1, .projects-heading h2 {
   margin: 0;
-  font-family: var(--canvas-serif);
+  font-family: var(--font-sans);
   font-weight: 700;
+  letter-spacing: -0.02em;
   color: var(--ink-900);
 }
 .studio-heading h1 {
@@ -56,7 +56,7 @@
 }
 .template-glyph {
   margin-bottom: var(--sp-2);
-  font: 700 41px/1 var(--canvas-serif);
+  font: 700 36px/1 var(--font-sans);
   color: color-mix(in srgb, var(--template-accent) 62%, var(--ink-900));
 }
 .template-card strong {
@@ -146,7 +146,33 @@
   margin-top: var(--sp-5);
 }
 @media (prefers-reduced-motion: reduce) {
-  .template-card {
+  .template-card,
+  .project-card {
     transition: none;
   }
+}
+:root[data-theme='glow'] .template-card {
+  border-color: transparent;
+  background:
+    radial-gradient(ellipse at 14% 0%, color-mix(in srgb, var(--template-accent) 18%, transparent), transparent 68%),
+    var(--glass-fill);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-shadow);
+  transition: transform 180ms var(--motion-ease), box-shadow 180ms var(--motion-ease);
+}
+:root[data-theme='glow'] .template-card:hover,
+:root[data-theme='glow'] .template-card:focus-visible {
+  border-color: transparent;
+  transform: translateY(-2px);
+  box-shadow: var(--glass-floating-shadow);
+}
+:root[data-theme='glow'] .project-card {
+  transition: transform 180ms var(--motion-ease), box-shadow 180ms var(--motion-ease);
+}
+:root[data-theme='glow'] .project-card:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--glass-floating-shadow);
+}
+:root[data-theme='glow'] .projects-empty {
+  border: 0;
 }

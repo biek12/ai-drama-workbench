@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
-import { computed, watch } from 'vue'
+import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAppearanceStore } from './stores/appearance'
 import { useLoadingStore } from './stores/loading'
+import { useSoftglassTint } from './composables/useSoftglassTint'
 import { metrics } from './styles/theme'
 import { isEE } from './utils/ipcRenderer.js'
 import DesktopTitleBar from './components/DesktopTitleBar.vue'
@@ -15,7 +16,8 @@ const route = useRoute()
 const activationPage = computed(() => route.name === RouteName.activation)
 const standaloneTitlebar = computed(() => isEE && activationPage.value)
 
-watch(activationPage, appearance.setActivationPage, { immediate: true, flush: 'sync' })
+// 柔光玻璃自染：内部自行读取 appearance.resolved 与 route，四个触发点全在 composable 内
+useSoftglassTint()
 </script>
 
 <template>
@@ -129,6 +131,6 @@ watch(activationPage, appearance.setActivationPage, { immediate: true, flush: 's
 @media (prefers-reduced-motion: reduce) {
   .workspace-route-enter-from { transform: none; }
   .loading-line-enter-active { transition-delay: 0s; }
-  .app-loading span { width: 100%; animation: none; }
+  .app-loading span { animation-name: none !important; width: 100% !important; opacity: .6; }
 }
 </style>

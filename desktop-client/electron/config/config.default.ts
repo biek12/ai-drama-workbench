@@ -27,6 +27,7 @@ export default (): Partial<Config> => {
       frame: false,
       // Windows 下配合自定义标题栏保留圆角与阴影的更安全做法：不透明窗口
       transparent: false,
+      backgroundColor: '#dfe7f1',
       show: false,
       icon: path.join(getBaseDir(), 'public', 'images', 'logo-32.png'),
     },

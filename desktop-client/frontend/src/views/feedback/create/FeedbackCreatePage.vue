@@ -50,7 +50,7 @@ async function submit(): Promise<void> {
     <RouteButton v-else :to="{ name: RouteName.feedbackList }">返回工单</RouteButton>
   </PageHeading>
 
-  <a-card>
+  <a-card class="workbench-panel">
     <a-alert v-if="taskId" class="mb-4" type="info" show-icon :message="'关联任务 · ' + taskId + (task ? ' ' + task.title : '')" />
     <a-alert v-if="error" class="mb-4" type="error" show-icon :message="error" />
     <a-form layout="vertical" class="max-w-2xl" @finish="submit">

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Segmented as ASegmented } from 'ant-design-vue'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { assetKinds, type AssetKind } from '../../../../shared/personal-assets'
 import type { CanvasProject } from '../../../../shared/storyboard-canvas'
@@ -26,6 +27,10 @@ const sourceId = ref('')
 const sources = computed(() => canvas.value?.assets ?? [])
 const kinds = ['person', 'scene', 'prop'] as const
 const counts = computed(() => new Map<AssetKind, number>(kinds.map((kind) => [kind, sources.value.filter((item) => item.kind === kind).length])))
+const kindOptions = computed(() => kinds.map((entry) => ({
+  value: entry,
+  label: `${assetKinds[entry].label} ${counts.value.get(entry) || 0}`,
+})))
 const visible = computed(() => sources.value.filter((asset) => asset.kind === kind.value))
 const cards = computed(() => analysis.value?.reverseScript?.cards ?? [])
 const needsClips = computed(() => ipcMode === 'electron' && cards.value.some((scene) => scene.shots.some((shot) => !shot.clip)))
@@ -106,9 +111,7 @@ watch(() => [props.run.dramaId, props.run.episode, props.run.scriptReady, props.
         <a-empty v-else description="本集暂无带时间范围的镜头" />
       </a-tab-pane>
       <a-tab-pane key="assets" tab="原片素材">
-        <a-radio-group v-model:value="kind" size="small" aria-label="原片类型" @change="sourceId = ''">
-          <a-radio-button v-for="entry in kinds" :key="entry" :value="entry">{{ assetKinds[entry].label }} {{ counts.get(entry) || 0 }}</a-radio-button>
-        </a-radio-group>
+        <ASegmented v-model:value="kind" size="small" :options="kindOptions" aria-label="原片类型" @change="sourceId = ''" />
         <a-empty v-if="!visible.length" :description="'本集没有' + assetKinds[kind].label + '资料'" />
         <a-space v-else class="episode-tools" wrap>
           <a-button v-for="asset in visible" :key="asset.id" size="small" :type="asset.id === sourceId ? 'primary' : 'default'"

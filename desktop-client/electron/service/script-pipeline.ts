@@ -309,13 +309,19 @@ export async function executePipelineStage(stage: PipelineStage, value: Storyboa
       const latest = asset.originalSource && sourceIdentities?.get(asset.originalSource.sourceId)
       const scope = latest?.scope ?? origin.scope
       if (!ids.has(latest?.id ?? origin.id) && (!named || ids.size)) return false
+      if (origin.evidence?.length) return !!board?.source && origin.evidence.some(({ episode, startMs, endMs }) =>
+        episode === value.episode && startMs < board.source!.endMs && endMs > board.source!.startMs)
       if (origin.stateId) return !!board?.source && origin.episode === value.episode &&
         matchedNames.some(({ id }) => id === asset.originalSource?.sourceId) &&
         (origin.startMs === undefined || origin.endMs === undefined || origin.startMs < board.source.endMs && origin.endMs > board.source.startMs)
       return scope === 'project' || origin.episode === value.episode
     })
-    const match = matches.find(({ binding }) => binding.projectSource?.stateId && binding.projectSource.startMs !== undefined) ??
-      matches.find(({ binding }) => binding.projectSource?.stateId) ?? matches[0]
+    const looks = matches.filter(({ binding }) => binding.projectSource?.evidence?.length)
+    // An adapted shot may cover two conflicting looks. Prefer a general reference until the shot is split or corrected.
+    const remaining = matches.filter(({ binding }) => !binding.projectSource?.evidence?.length)
+    const match = looks.length === 1 ? looks[0] : remaining.find(({ binding }) =>
+      binding.projectSource?.stateId && binding.projectSource.startMs !== undefined) ??
+      remaining.find(({ binding }) => binding.projectSource?.stateId) ?? remaining[0]
     return match ? assetReferenceImage(value.license, match.asset) : undefined
   }
   function originalReference(asset: PipelineAsset) {

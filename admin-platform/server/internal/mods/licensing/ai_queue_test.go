@@ -9,6 +9,25 @@ import (
 	"github.com/LyricTian/gin-admin/v10/pkg/gormx"
 )
 
+func TestUnacceptedDispatchFailureDoesNotKeepTheLane(t *testing.T) {
+	diagnostic, reply := failUnacceptedAttempt("input_storage_unavailable", providerReply{})
+	if diagnostic != "" || reply.State != "failed" || !reply.notSubmitted || reply.rejection != "input_storage_unavailable" {
+		t.Fatalf("input failure stayed retryable: %s %+v", diagnostic, reply)
+	}
+	diagnostic, reply = failUnacceptedAttempt("provider_submission_unknown", providerReply{httpStatus: 503, diagnostic: "provider_http_error"})
+	if diagnostic != "" || reply.State != "failed" || reply.rejection != "provider_submission_unknown" || reply.httpStatus != 503 {
+		t.Fatalf("unknown submission stayed open: %s %+v", diagnostic, reply)
+	}
+	diagnostic, reply = failUnacceptedAttempt("provider_unreachable", providerReply{ProviderJobID: "fixture-job"})
+	if diagnostic != "provider_unreachable" || reply.State != "" || reply.ProviderJobID != "fixture-job" {
+		t.Fatalf("accepted job was failed closed: %s %+v", diagnostic, reply)
+	}
+	diagnostic, reply = failUnacceptedAttempt("provider_budget_exceeded", providerReply{})
+	if diagnostic != "provider_budget_exceeded" || reply.State != "" {
+		t.Fatalf("billing hold was failed closed: %s %+v", diagnostic, reply)
+	}
+}
+
 func TestAIBatchQueueAdmissionAndExpiry(t *testing.T) {
 	db, err := gormx.New(gormx.Config{DBType: "sqlite3", DSN: filepath.Join(t.TempDir(), "batch.db"), MaxOpenConns: 1})
 	if err != nil {
@@ -88,28 +107,45 @@ func TestAIBatchQueueAdmissionAndExpiry(t *testing.T) {
 		"reservation_id": expiringJob.ReservationID}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&expiring).Update("created_at", now.Add(-aiQueueMaxWait-time.Minute)).Error; err != nil {
+	if err := db.Model(&expiring).Update("created_at", now.Add(-31*time.Minute)).Error; err != nil {
 		t.Fatal(err)
 	}
 	due, err = dueAIAttempts(db, now)
-	if err != nil || len(due) != 1 || due[0].ID != expiring.ID {
-		t.Fatalf("expired queued attempt should surface even with full remote slots: %+v %v", due, err)
-	}
-	claim, err := service.claimAttempt(ctx, expiring.ID, expiring.JobID)
-	if err != nil || !claim.queueExpired || claim.job.State != "queued" {
-		t.Fatal("expiration was promoted to provider dispatch", err)
-	}
-	if err := service.checkAttempt(ctx, claim); err != nil {
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Take(&expiring, "id = ?", expiring.ID).Error; err != nil || expiring.State != "failed" || expiring.LastError != "queue_wait_expired" ||
-		expiring.SubmitStarted {
-		t.Fatalf("expired job did not return to the client: %+v %v", expiring, err)
+	for _, candidate := range due {
+		if candidate.ID == expiring.ID {
+			t.Fatal("a full route admitted a waiting job just because it had waited")
+		}
 	}
-	var release LicenseLedgerEntry
-	if err := db.Take(&release, "source_id = ? AND kind = ?", expiring.JobID, "release").Error; err != nil ||
-		release.AvailableDelta != expiringJob.Amount || release.ReservedDelta != -expiringJob.Amount || release.ConsumedDelta != 0 {
-		t.Fatalf("expired job did not return its reserved funds: %+v %v", release, err)
+	var releases int64
+	if err := db.Model(&LicenseLedgerEntry{}).Where("source_id = ? AND kind = ?", expiring.JobID, "release").Count(&releases).Error; err != nil || releases != 0 {
+		t.Fatalf("waiting job released its reservation: %d %v", releases, err)
+	}
+	if err := db.Model(&AIJob{}).Where("state = ?", "running").Update("state", "succeeded").Error; err != nil {
+		t.Fatal(err)
+	}
+	due, err = dueAIAttempts(db, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted := false
+	for _, candidate := range due {
+		if candidate.ID == expiring.ID {
+			admitted = true
+			break
+		}
+	}
+	if !admitted {
+		t.Fatal("opening a slot did not admit the job that had been waiting")
+	}
+	claim, err := service.claimAttempt(ctx, expiring.ID, expiring.JobID)
+	if err != nil || claim.attempt.ID == "" || claim.job.State != "running" {
+		t.Fatal("waiting job was not dispatched after a slot opened", err)
+	}
+	if err := db.Take(&expiring, "id = ?", expiring.ID).Error; err != nil || expiring.State != "running" || expiring.SubmitStarted {
+		t.Fatalf("waiting job did not stay dispatchable: %+v %v", expiring, err)
 	}
 }
 

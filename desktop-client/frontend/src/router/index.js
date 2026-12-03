@@ -46,9 +46,15 @@ export function createAppRouter(pinia) {
     if (to.name === RouteName.home && !auth.active) return { name: RouteName.accountLicense }
   })
 
-  router.afterEach((to, _from, failure) => {
+  router.afterEach((to, from, failure) => {
     finishNavigation(to)
-    if (!failure) document.title = to.meta.title ? to.meta.title + ' · ' + appTitle : appTitle
+    if (!failure) {
+      document.title = to.meta.title ? to.meta.title + ' · ' + appTitle : appTitle
+      if (to.path !== from.path) {
+        const pageContent = document.querySelector('.page-content')
+        if (pageContent) pageContent.scrollTop = 0
+      }
+    }
   })
   router.onError((_error, to) => finishNavigation(to))
 

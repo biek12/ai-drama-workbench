@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { CopyOutlined, PlusOutlined, StarOutlined } from '@ant-design/icons-vue'
-import { App, Popconfirm as APopconfirm } from 'ant-design-vue'
+import { App, Popconfirm as APopconfirm, Segmented as ASegmented } from 'ant-design-vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { AssetPolishQuote } from '../../../../shared/personal-assets'
 import { composeVisualPrompt, emptyStyleDraft, styleFields, validateStyleDraft, type StyleDraft, type StylePreset, type StyleVersion } from '../../../../shared/style-presets'
@@ -211,10 +211,7 @@ onUnmounted(() => { disposed = true; clearQuote() })
           <div class="style-detail-heading">
             <div><h3 id="style-preview-heading">提示词示例</h3><p>同一镜头套用当前预设后的生成输入。</p></div>
             <a-space wrap>
-              <a-radio-group v-model:value="promptMode" size="small" aria-label="提示词用途">
-                <a-radio-button value="image">分镜图</a-radio-button>
-                <a-radio-button value="video">视频</a-radio-button>
-              </a-radio-group>
+              <ASegmented v-model:value="promptMode" size="small" :options="[{ value: 'image', label: '分镜图' }, { value: 'video', label: '视频' }]" aria-label="提示词用途" />
               <a-button size="small" @click="copyPrompt"><template #icon><CopyOutlined /></template>复制</a-button>
             </a-space>
           </div>
@@ -271,6 +268,9 @@ onUnmounted(() => { disposed = true; clearQuote() })
   display: grid;
   grid-template-columns: minmax(210px, 260px) minmax(0, 1fr);
   overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--card-shadow);
 }
 .style-list {
   padding: var(--sp-4);
@@ -286,7 +286,7 @@ onUnmounted(() => { disposed = true; clearQuote() })
   gap: var(--sp-1);
   padding: var(--sp-3);
   border: 1px solid transparent;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--ink-900);
   cursor: pointer;
@@ -349,7 +349,7 @@ onUnmounted(() => { disposed = true; clearQuote() })
   margin: var(--sp-3) 0 0;
   padding: var(--sp-3);
   border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font: inherit;
@@ -374,7 +374,7 @@ onUnmounted(() => { disposed = true; clearQuote() })
   padding: var(--sp-3);
   background: var(--signal-soft);
   border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
 }
 .style-suggestion p {
   margin: var(--sp-2) 0 var(--sp-3);
@@ -397,5 +397,37 @@ onUnmounted(() => { disposed = true; clearQuote() })
   .style-properties, .style-form-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+:root[data-theme='glow'] .style-list {
+  border-right-color: transparent;
+  border-bottom-color: transparent;
+  background: rgb(214 227 242 / 34%);
+}
+:root[data-theme='glow'] .style-choice:hover {
+  background: rgb(255 255 255 / 50%);
+}
+:root[data-theme='glow'] .style-choice[aria-pressed='true'] {
+  border-color: transparent;
+  background: rgb(255 255 255 / 86%);
+  box-shadow: inset 0 1px 0 #fff, 0 6px 16px -4px rgb(24 46 76 / 10%);
+}
+:root[data-theme='glow'] .style-properties > div {
+  border-top-color: transparent;
+  padding: var(--sp-3);
+  border-radius: var(--radius-md);
+  background: rgb(255 255 255 / 44%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 80%);
+}
+:root[data-theme='glow'] .style-preview {
+  border-top-color: transparent;
+}
+:root[data-theme='glow'] .style-preview pre {
+  border-color: transparent;
+  background: var(--glass-well);
+  box-shadow: inset 0 1px 2px rgb(24 46 76 / 5%), inset 0 -1px 0 rgb(255 255 255 / 74%);
+}
+:root[data-theme='glow'] .style-suggestion {
+  border-color: transparent;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 72%);
 }
 </style>

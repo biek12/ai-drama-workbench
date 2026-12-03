@@ -29,7 +29,7 @@ watch(open, (visible) => {
 }, { immediate: true })
 
 function status(run?: WorkflowSummary) {
-  if (run?.scriptReady) return { text: '已完成', color: 'green' }
+  if (run?.scriptReady) return { text: '已完成', color: 'success' }
   if (run?.through !== 'script') return { text: '待反推' }
   if (run.state === 'failed') return { text: '失败', color: 'error' }
   if (run.state === 'paused') return { text: '已暂停', color: 'warning' }

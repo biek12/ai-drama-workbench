@@ -20,6 +20,7 @@ import { StoryboardRunner } from './storyboard-runner'
 import { detectShotCuts, indexNovel, physicalCutIntervals, shotIntervals, writeSourceClip } from './storyboard-local'
 import { projectAssetDirections } from './personal-asset-store'
 import { applyAdaptationRow, executePipelineStage, PipelineArtifactError, readPipelineProject, recordPipelineGenre } from './script-pipeline'
+import { episodeSourceProfile } from './source-profile'
 import { resolveStylePreset } from './style-presets'
 import { buildReverseScript, mergeRecognizedDialogue, parseScriptSubtitles, readAdaptationRow, renderAdaptation, renderReverseScript } from './storyboard-script'
 import { recognizeLocalDialogue } from './script-recognition'
@@ -217,9 +218,10 @@ async function cloudResult<T>(value: StoredWorkflow, key: string, kind: Buffered
         throw new Error(result.diagnostic ? diagnostics[result.diagnostic] ?? result.diagnostic : '云端作业失败')
       }
       if (result.state === 'reconciling') {
-        operation.observationStopped = true
+        if (budget) budget.reserved -= operation.quote.amount
+        operation.failed = true
         checkpoint()
-        throw new Error(result.diagnostic === 'drama_result_expired' ? '火山产物下载地址已过期，原作业已进入对账' : '云端状态暂无法确认，可手动重查原作业')
+        throw new Error(result.diagnostic === 'drama_result_expired' ? '火山产物下载地址已过期，本步已失败，可重新解析' : '云端结果待核实，本步已失败，可重试当前步骤')
       }
       if (kind === 'drama_analysis') {
         const state = dramaCloudState(result)
@@ -512,10 +514,12 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
     }
   } else if (stage === 'analysis') {
     if (!(await analyzeEpisode(file, root, value, checkpoint))) return
-    const classify = value.outputId === storyboardOriginal && !readPipelineProject(value.dramaId).detectedGenre
+    const classify = value.outputId === storyboardOriginal
+    let analysisFailures = 0
     for (const [index, shot] of value.shots.entries()) {
       if (value.state === 'pausing') return
       if (value.analyzed.includes(shot.id)) continue
+      try {
       const images = value.images[shot.id]!
       const previous = value.shots[index - 1]
       const cloudKey = 'analysis:' + (value.pipelineVersions?.script ?? 0) + ':' + shot.id
@@ -532,7 +536,8 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
             'characters 必须是 {id,name,appearance,wardrobe,frame} 数组。只记录在画面中可辨认的出场人物，画外说话者不算，无人物填 []。已知人物沿用目录 id，新人物使用包含其区别特征的短代号，姓名未知用外观代称。wardrobe 记录该镜服装，frame 为代表图编号 0–4，0 对应主画面，其余按附图顺序。',
             'props 是 {name,description} 数组。只记录画面中能确认且与动作有关的道具。沿用同一道具的简短名称，无道具填 []。',
             'roles 分述主要人物和配角的外观和衣装。scale 景别、angle 角度、camera 运镜。prompt 描述该镜头的主体、动作与镜头语言，共用的重制风格会在生成时添加。不得根据静帧编造台词、配乐、原著或质量评分。',
-            ...(classify ? [`在 shots[0] 中附加 genre。结合原剧名和镜头内容，从${pipelineGenres.join('、')}中选出最符合原剧的一项，证据不足时留空。`] : []),
+            ...(classify ? [`在 shots[0] 中附加 genre。结合原剧名和镜头内容，从${pipelineGenres.join('、')}中选出最符合原剧的一项，证据不足时留空。`,
+              '附加 sourceLook: {style,color,lighting}，分别用短语描述原片的视觉媒介或摄影风格、主色调和布光。仅依据原片画面，证据不足的字段留空。'] : []),
             '根据原片记录剧情、角色身份、服装和动作。重制的视觉要求仅用于提示词中的画面表现。',
             `重制风格：\n${visualStyleDirection(value.stylePreset ?? sourceStyle, 'image')}`,
             `已知角色：${JSON.stringify(value.characters.slice(-20).map(({ id, name, appearance, wardrobe }) => ({
@@ -558,6 +563,8 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
         throw new Error('云端画面分析没有返回该镜头的结构化描述或角色清单')
       }
       const genreHint = pipelineGenres.find((genre) => genre === text(result.genre, 30))
+      const sourceLook = classify ? { style: text(result.sourceLook?.style, 48), color: text(result.sourceLook?.color, 48),
+        lighting: text(result.sourceLook?.lighting, 48) } : undefined
       const rawViews: unknown[] = Array.isArray(result.views) ? result.views : []
       const rawProps: unknown[] = Array.isArray(result.props) ? result.props : []
       shot.observedProps = rawProps.slice(0, 30).flatMap((value) => {
@@ -566,7 +573,7 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
         return name ? [{ name, description: 'description' in value ? text(value.description, 1000) : '' }] : []
       })
       const viewsMatchFrames = rawViews.length === shot.grid.length && rawViews.every((item) => typeof item === 'string')
-      Object.assign(shot, { description: text(result.description), location: text(result.location, 100), scene: text(result.scene), roles: text(result.roles), prompt: text(result.prompt), analysisPrompt: text(result.prompt), genreHint,
+      Object.assign(shot, { description: text(result.description), location: text(result.location, 100), scene: text(result.scene), roles: text(result.roles), prompt: text(result.prompt), analysisPrompt: text(result.prompt), genreHint, sourceLook,
         startsScene: result.startsScene === true, viewsMatchFrames,
         scale: text(result.scale, 40), angle: text(result.angle, 40), camera: text(result.camera, 80),
         views: rawViews.slice(0, 12).map((item) => text(item, 1600)) })
@@ -584,7 +591,13 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
       }
       value.analyzed.push(shot.id)
       checkpoint()
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') return
+        analysisFailures++
+        checkpoint()
+      }
     }
+    if (analysisFailures) return `${analysisFailures} 个镜头分析失败，其余镜头已继续。可重试失败镜头。`
   } else if (stage === 'script') {
     const pauseRequested = () => value.state === 'pausing'
     const evidence = await episodeDialogue(file, value, checkpoint)
@@ -603,11 +616,7 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
     if (value.outputId === storyboardOriginal) {
       saveEpisodeSource(value, reverseScript)
       if (!await writeReverseCardClips(file, root, reverseScript.sourceHash, reverseScript.cards!, pauseRequested)) return
-      const hints = value.shots.flatMap(({ genreHint }) => genreHint ? [genreHint] : [])
-      const genre = pipelineGenres.find((candidate) => {
-        const votes = hints.filter((hint) => hint === candidate).length
-        return votes >= Math.min(2, value.shots.length) && votes > hints.length / 2
-      })
+      const { genre } = episodeSourceProfile(value)
       if (genre) recordPipelineGenre(value.dramaId, value.license, genre)
     } else value.script = renderReverseScript(reverseScript, value.shots)
   } else if (stage === 'characters') {
@@ -658,8 +667,10 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
       style, 'video', style.id === 'source' ? '参考图提供原剧的角色、构图和视觉风格。' : '参考图提供角色和构图；按下列风格重制画面。')
     }
   } else if (stage === 'generation') {
+    let generationFailures = 0
     for (const shot of value.shots) {
       if (value.state === 'pausing') return
+      try {
       if (shot.video) {
         await verifyShot(value, shot, root, checkpoint)
         continue
@@ -694,7 +705,13 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
       }
       checkpoint()
       await verifyShot(value, shot, root, checkpoint)
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') return
+        generationFailures++
+        checkpoint()
+      }
     }
+    if (generationFailures) return `${generationFailures} 个镜头生成失败，其余镜头已继续。可重试失败镜头。`
   } else if (stage === 'quality') {
     for (const shot of value.shots) {
       if (value.state === 'pausing') return
@@ -1197,6 +1214,7 @@ function restartPipeline(value: StoredWorkflow, target: NonNullable<StoryboardWo
       shot.characters = []
       shot.characterEvidence = undefined
       shot.genreHint = undefined
+      shot.sourceLook = undefined
       shot.location = undefined
       shot.startsScene = undefined
       shot.viewsMatchFrames = undefined
@@ -1282,6 +1300,7 @@ export function listStoryboardWorkflows(dramaId: string): WorkflowSummary[] {
   const rows = storage().prepare('SELECT value FROM storyboard_workflow WHERE drama_id = ?').all(dramaId)
   return rows.map((row) => JSON.parse(String(row.value)) as StoredWorkflow).filter((value) => value.license === license).map((stored) => {
     const value = runner.current(stored.id) ?? stored
-    return { ...summarizeWorkflow(value), queuePosition: runner.position(value.id) }
+    const sourceProfile = value.outputId === storyboardOriginal && scriptReady(value) ? episodeSourceProfile(value) : undefined
+    return { ...summarizeWorkflow(value), sourceProfile, queuePosition: runner.position(value.id) }
   })
 }

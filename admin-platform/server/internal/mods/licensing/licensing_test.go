@@ -906,40 +906,27 @@ func TestLicensingLifecycle(t *testing.T) {
 	finished = jobDetails{}
 	for deadline := time.Now().Add(12 * time.Second); time.Now().Before(deadline); {
 		call(get, jobPath, "", "", nil, 200, &finished)
-		if finished.State == "reconciling" {
+		if finished.State == "failed" {
 			break
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
-	if finished.ProviderID != provider.ID || finished.Model != videoModel.Model || finished.State != "reconciling" ||
+	if finished.ProviderID != provider.ID || finished.Model != videoModel.Model || finished.State != "failed" ||
 		finished.SettledAmount != nil || finished.Attempts[0].LastError != "provider_budget_exceeded" ||
 		finished.CostMicros == nil || *finished.CostMicros != 90000 {
-		t.Fatalf("over-budget video was not held for reconciliation: %+v", finished)
+		t.Fatalf("over-budget video was not failed closed: %+v", finished)
 	}
 	call(get, admin+"/ai/providers/"+provider.ID, "", "", nil, 200, &provider)
 	if provider.ModelCosts[3].BlockedReason != "provider_budget_exceeded" {
 		t.Fatalf("over-budget video model remained eligible: %+v", provider.ModelCosts)
 	}
 	call(get, desktop+"/wallets", other.Session.AccessToken, "", nil, 200, &credited)
-	if credited[0].Reserved != 300000 || credited[0].ConsumedNet != 0 {
-		t.Fatalf("the over-budget reply settled the customer's reservation: %+v", credited)
+	if credited[0].Available != 305000000 || credited[0].Reserved != 0 || credited[0].ConsumedNet != 0 {
+		t.Fatalf("over-budget video kept the customer's reservation: %+v", credited)
 	}
-	var reviewed AIJob
 	call(post, jobPath+"/reviews", "", uuid.NewString(), gin.H{
 		"action": "confirm_cost", "expected_revision": finished.Revision, "cost_micros": 90000, "reason": "核对原供应商账单",
-	}, 200, &reviewed)
-	call(post, jobPath+"/reviews", "", uuid.NewString(), stateInput{"check", "核实原作业", reviewed.Revision}, 200, nil)
-	for deadline := time.Now().Add(12 * time.Second); time.Now().Before(deadline); {
-		call(get, jobPath, "", "", nil, 200, &finished)
-		if finished.State == "succeeded" {
-			break
-		}
-		time.Sleep(150 * time.Millisecond)
-	}
-	if finished.State != "succeeded" || finished.SettledAmount == nil || *finished.SettledAmount != 125000 ||
-		finished.CostSource != "invoice" || finished.MarginMicros == nil || *finished.MarginMicros != 35000 {
-		t.Fatalf("video was not settled for its actual usage after verifying the invoice: %+v", finished)
-	}
+	}, 200, nil)
 	var notice SystemNotice
 	call(post, admin+"/system/notices", "", uuid.NewString(), gin.H{"title": "服务公告", "summary": "测试摘要", "body": "公告正文", "audience": "active", "min_version": "1.2.0", "reason": "公告测试"}, 200, &notice)
 	if notice.Body != "公告正文" || notice.BodyHTML != "" {

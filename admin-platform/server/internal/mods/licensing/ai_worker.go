@@ -427,10 +427,9 @@ func (s *Service) changeProvider(c *gin.Context) {
 }
 
 type claimedAttempt struct {
-	attempt      AIAttempt
-	job          AIJob
-	provider     AIProvider
-	queueExpired bool
+	attempt  AIAttempt
+	job      AIJob
+	provider AIProvider
 }
 
 func (s *Service) claimAttempt(ctx context.Context, id, jobID string) (claimedAttempt, error) {
@@ -451,11 +450,6 @@ func (s *Service) claimAttempt(ctx context.Context, id, jobID string) (claimedAt
 		}
 		providerQuery := tx
 		if claim.job.State == "queued" {
-			claim.queueExpired = !claim.attempt.CreatedAt.IsZero() && now.Sub(claim.attempt.CreatedAt) >= aiQueueMaxWait
-			if claim.queueExpired {
-				claim.attempt.NextCheck = now.Truncate(time.Millisecond).Add(45 * time.Second)
-				return tx.Model(&claim.attempt).Update("next_check", claim.attempt.NextCheck).Error
-			}
 			providerQuery = lock(tx)
 		}
 		if err := providerQuery.Where("id = ?", claim.job.ProviderID).Take(&claim.provider).Error; err != nil {
@@ -535,6 +529,32 @@ func (s *Service) adapterInputs(ctx context.Context, job AIJob, inlineSeedEditRe
 	return links, nil
 }
 
+// billingHoldDiagnostic is a priced result that still needs a person to confirm the charge.
+func billingHoldDiagnostic(diagnostic string) bool {
+	switch diagnostic {
+	case "provider_budget_exceeded", "provider_cost_missing", "provider_cost_invalid", "metering_mismatch":
+		return true
+	default:
+		return false
+	}
+}
+
+// failUnacceptedAttempt records a pre-acceptance problem as a terminal failure.
+// The reservation is released by the failed-state path, and the concurrency slot opens for the next job.
+func failUnacceptedAttempt(diagnostic string, reply providerReply) (string, providerReply) {
+	if diagnostic == "" || reply.ProviderJobID != "" || billingHoldDiagnostic(diagnostic) {
+		return diagnostic, reply
+	}
+	switch reply.State {
+	case "failed", "canceled", "succeeded":
+		return diagnostic, reply
+	}
+	reply.State = "failed"
+	reply.notSubmitted = true
+	reply.rejection = diagnostic
+	return "", reply
+}
+
 func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error {
 	started := time.Now()
 	route := "ensure"
@@ -553,9 +573,7 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 	if route == "ensure" && newDispatch && claim.attempt.LastError == "" {
 		log.Info("AI dispatch started")
 	}
-	if claim.queueExpired {
-		reply = providerReply{State: "failed", notSubmitted: true, rejection: "queue_wait_expired"}
-	} else if newDispatch && !time.Now().Before(claim.attempt.Deadline) {
+	if newDispatch && !time.Now().Before(claim.attempt.Deadline) {
 		reply = providerReply{State: "failed", notSubmitted: true, rejection: "dispatch_wait_expired"}
 	} else if claim.job.Billing != nil && newDispatch && !s.unchangedCostRate(claim.job, claim.provider) {
 		reply = providerReply{State: "failed", notSubmitted: true, rejection: "model_cost_changed"}
@@ -584,7 +602,7 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 		payload["output_count"] = 1
 	}
 	if reply.State == "" && route == "ensure" && (!native ||
-		!claim.attempt.SubmitStarted && protocol != volcArkResponses && protocol != argoLink && protocol != openDesign) {
+		!claim.attempt.SubmitStarted && protocol != volcArkResponses && protocol != volcArkImages && protocol != argoLink && protocol != openDesign) {
 		var err error
 		inlineSeedEditReference := native && protocol == volcVisual && claim.job.Model == volcImageToImage
 		ttl := 10 * time.Minute
@@ -617,6 +635,11 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 		(claim.attempt.ProviderJobID != "" && reply.ProviderJobID != "" && reply.ProviderJobID != claim.attempt.ProviderJobID) {
 		diagnostic = "provider_job_mismatch"
 		validReceipt = false
+	}
+	// Before the provider accepts the job, a dispatch problem must fail and release the slot.
+	// Leaving the attempt running holds the route's concurrency, so later jobs never start.
+	if claim.attempt.ProviderJobID == "" && !(protocol == volcArkImages && diagnostic == "provider_submission_unknown") {
+		diagnostic, reply = failUnacceptedAttempt(diagnostic, reply)
 	}
 	var storageVersion string
 	var directResult []byte
@@ -692,9 +715,8 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 		if err := tx.Where("id = ?", claim.attempt.ID).Take(&attempt).Error; err != nil {
 			return err
 		}
-		expiring := claim.queueExpired && job.State == "queued" && attempt.State == "queued"
 		checking := attempt.State == "running" && (job.State == "running" || job.State == "canceling")
-		if (!checking && !expiring) || !attempt.NextCheck.Equal(claim.attempt.NextCheck) {
+		if !checking || !attempt.NextCheck.Equal(claim.attempt.NextCheck) {
 			return nil
 		}
 		now := time.Now().UTC()
@@ -758,14 +780,26 @@ func (s *Service) checkAttempt(ctx context.Context, claim claimedAttempt) error 
 		if diagnostic == "" && (reply.State == "running" || reply.State == "queued") && attempt.ProviderJobID != "" {
 			attempt.Deadline = now.Add(aiPollSilence)
 		}
+		// 受理后仍无法确认结果时直接失败并退回预占。停在待核实会挡住同一分集、同一原片和任务状态。
 		if state == previousState && (!now.Before(attempt.Deadline) || diagnostic == "provider_submission_unknown" || diagnostic == "provider_job_mismatch" ||
 			diagnostic == "artifact_validation_failed" || diagnostic == "metering_mismatch" || diagnostic == "provider_cost_missing" ||
 			diagnostic == "provider_cost_invalid" || diagnostic == "provider_budget_exceeded" || diagnostic == "drama_result_expired") {
-			state = "reconciling"
 			if diagnostic == "" {
 				diagnostic = "provider_status_unknown"
 			}
-			if err := upsertReconciliation(tx, job, diagnostic); err != nil {
+			state = "failed"
+			if job.CostRate != nil {
+				switch diagnostic {
+				case "provider_cost_missing", "provider_cost_invalid", "provider_budget_exceeded", "metering_mismatch":
+					if err := blockAIModelCost(tx, job, diagnostic); err != nil {
+						return err
+					}
+				}
+			}
+			if err := moveJobQuota(tx, &job, "release"); err != nil {
+				return err
+			}
+			if err := s.files.cancelResult(tx, job.ResultFileID); err != nil {
 				return err
 			}
 		}

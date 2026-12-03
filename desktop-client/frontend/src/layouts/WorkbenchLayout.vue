@@ -17,12 +17,12 @@ import { App } from 'ant-design-vue'
 import { licenseRequest } from '../api/licensing'
 import { errorMessage } from '../api/settings'
 import { useLicenseStore } from '../stores/license'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import RouteButton from '../components/RouteButton.vue'
 import AppearancePicker from '../components/AppearancePicker.vue'
 import DesktopTitleBar from '../components/DesktopTitleBar.vue'
 import workbenchIcon from '../assets/workbench-icon.svg'
-import { RouteName } from '../router/names'
+import { RouteName, type AppRouteName } from '../router/names'
 import { usePreviewStore } from '../stores/preview'
 import { useProductionStore } from '../stores/production'
 import { metrics } from '../styles/theme'
@@ -35,9 +35,14 @@ const auth = useLicenseStore()
 const production = useProductionStore()
 const { message } = App.useApp()
 const leaving = ref(false)
+const shell = ref<HTMLElement | null>(null)
+const scrolled = ref(false)
 const sidebarMarker = ref<HTMLElement | null>(null)
 const sidebarMarkerStyle = ref<CSSProperties>()
+const sidebarMarkerNoTransition = ref(false)
 let sidebarResize: ResizeObserver | undefined
+let pageScrollElement: HTMLElement | null = null
+let sidebarNavElement: HTMLElement | null = null
 let heartbeat: number | undefined
 const navigation = [
   { key: 'create', label: '创作', items: [
@@ -56,6 +61,12 @@ const navigation = [
 const canProduce = computed(() => preview.active || auth.active)
 const canViewTasks = computed(() => canProduce.value || !!auth.authorization)
 const visibleNavigation = computed(() => navigation.filter(({ key }) => key === 'system' ? canViewTasks.value : canProduce.value))
+const hasOwnStickyBar = computed(() =>
+  route.name === RouteName.scriptFactoryDetail ||
+  route.name === RouteName.personalAssets ||
+  ['settings', 'account'].includes(String(route.meta.section)) ||
+  (String(route.meta.section) === 'tasks' && !!route.params.taskId),
+)
 const boundedView = computed(() => {
   if (route.name === RouteName.scriptFactory) return true
   if (route.name !== RouteName.tasks) return false
@@ -66,20 +77,40 @@ const boundedView = computed(() => {
 })
 const sectionLabels = new Map([
   ['home', '首页'],
+  ['script-factory', '剧本逆向工厂'],
   ['storyboard-entry', '分镜画布创作台'],
+  ['personal-assets', '素材资产库'],
+  ['style-presets', '风格预设库'],
   ['tasks', '任务中心'],
   ['settings', '设置'],
   ['account', '授权与额度'],
   ['feedback', '帮助与反馈'],
 ])
 
+const sectionRoutes = new Map<string, AppRouteName>([
+  ['home', RouteName.home],
+  ['script-factory', RouteName.scriptFactory],
+  ['storyboard-entry', RouteName.storyboardEntry],
+  ['personal-assets', RouteName.personalAssets],
+  ['style-presets', RouteName.stylePresets],
+  ['tasks', RouteName.tasks],
+  ['settings', RouteName.settingsPaths],
+  ['account', RouteName.accountLicense],
+  ['feedback', RouteName.feedbackList],
+])
+
 const breadcrumb = computed(() => {
-  const parts = ['工作台']
+  const parts: { label: string; to?: RouteLocationRaw }[] = [
+    { label: '工作台', to: canProduce.value ? { name: RouteName.home } : undefined },
+  ]
   const section = typeof route.meta.section === 'string' ? route.meta.section : ''
   const sectionLabel = sectionLabels.get(section)
-  if (sectionLabel) parts.push(sectionLabel)
+  const sectionRoute = sectionRoutes.get(section)
+  if (sectionLabel) {
+    parts.push({ label: sectionLabel, to: sectionRoute ? { name: sectionRoute } : undefined })
+  }
   const title = typeof route.meta.title === 'string' ? route.meta.title : ''
-  if (title && title !== sectionLabel) parts.push(title)
+  if (title && title !== sectionLabel) parts.push({ label: title })
   return parts
 })
 
@@ -106,12 +137,23 @@ function updateSidebarMarker(): void {
     return
   }
 
+  const wasHidden = !sidebarMarkerStyle.value
   const menu = sidebar.getBoundingClientRect()
   const link = selected.getBoundingClientRect()
+  if (wasHidden) {
+    sidebarMarkerNoTransition.value = true
+    requestAnimationFrame(() => { sidebarMarkerNoTransition.value = false })
+  }
   sidebarMarkerStyle.value = {
     transform: `translate(${link.left - menu.left}px, ${link.top - menu.top}px)`,
     '--sidebar-row-height': `${link.height}px`,
   }
+}
+
+function syncPageScrolled(): void {
+  const top = pageScrollElement?.scrollTop ?? 0
+  if (top > 12) scrolled.value = true
+  else if (top < 4) scrolled.value = false
 }
 
 async function leave(): Promise<void> {
@@ -138,14 +180,22 @@ onMounted(() => {
     sidebarResize.observe(sidebar)
     sidebar.querySelectorAll(':scope > nav').forEach((nav) => sidebarResize?.observe(nav))
   }
+  sidebarNavElement = shell.value?.querySelector<HTMLElement>('.sidebar-nav') ?? null
+  sidebarNavElement?.addEventListener('scroll', updateSidebarMarker, { passive: true })
+  pageScrollElement = shell.value?.querySelector<HTMLElement>('.page-content') ?? null
+  pageScrollElement?.addEventListener('scroll', syncPageScrolled, { passive: true })
+  syncPageScrolled()
   heartbeat = window.setInterval(() => {
     if (auth.authorization) void auth.verify()
   }, 60000)
 })
 onUnmounted(() => {
   sidebarResize?.disconnect()
+  sidebarNavElement?.removeEventListener('scroll', updateSidebarMarker)
+  pageScrollElement?.removeEventListener('scroll', syncPageScrolled)
   window.clearInterval(heartbeat)
 })
+watch(() => route.path, () => { scrolled.value = false })
 watch([() => route.fullPath, canProduce, canViewTasks], updateSidebarMarker, { flush: 'post' })
 watch(() => auth.authorization, (value, old) => {
   if (value?.license.license_id !== old?.license.license_id) production.reset()
@@ -162,8 +212,8 @@ watch(() => auth.active, (active) => {
 </script>
 
 <template>
-  <div class="workbench-shell" :style="{ '--sidebar-width': metrics.sidebarWidth + 'px', '--workbench-header-height': metrics.headerHeight + 'px' }">
-    <header class="workbench-header" :class="{ 'window-header': isEE }">
+  <div ref="shell" class="workbench-shell" :style="{ '--sidebar-width': metrics.sidebarWidth + 'px', '--workbench-header-height': metrics.headerHeight + 'px' }">
+    <header class="workbench-header" :class="{ 'window-header': isEE, 'is-scrolled': scrolled }">
       <div class="brand">
         <img class="brand-icon" :src="workbenchIcon" alt="" />
         <span class="brand-text">
@@ -176,9 +226,11 @@ watch(() => auth.active, (active) => {
         <div class="header-title">
           <span v-if="!isEE" class="header-title-main">{{ route.meta.title }}</span>
           <nav class="breadcrumb" aria-label="当前位置">
-            <template v-for="(part, index) in breadcrumb" :key="part">
+            <template v-for="(part, index) in breadcrumb" :key="part.label">
               <span v-if="index > 0" class="breadcrumb-sep">/</span>
-              <span :class="index === breadcrumb.length - 1 ? 'is-current' : ''">{{ part }}</span>
+              <span v-if="index === breadcrumb.length - 1" class="is-current">{{ part.label }}</span>
+              <RouterLink v-else-if="part.to" :to="part.to" class="breadcrumb-link">{{ part.label }}</RouterLink>
+              <span v-else>{{ part.label }}</span>
             </template>
           </nav>
         </div>
@@ -186,7 +238,7 @@ watch(() => auth.active, (active) => {
           <a-tag v-if="preview.active && route.meta.section !== 'settings'" color="processing">
             <span class="status-dot"></span>{{ ipcMode === 'mock' ? 'Web Mock' : '原型预览' }}
           </a-tag>
-          <RouteButton :to="{ name: RouteName.accountLicense }" size="small">
+          <RouteButton :to="{ name: RouteName.accountLicense }" size="small" :class="{ 'is-active': route.meta.section === 'account' }">
             <template #icon><LockOutlined /></template>
             授权与额度
           </RouteButton>
@@ -201,7 +253,14 @@ watch(() => auth.active, (active) => {
 
     <a-layout class="workbench">
       <a-layout-sider :width="metrics.sidebarWidth" class="sidebar">
-        <span v-show="sidebarMarkerStyle" ref="sidebarMarker" class="sidebar-marker" :style="sidebarMarkerStyle" aria-hidden="true"></span>
+        <span
+          v-show="sidebarMarkerStyle"
+          ref="sidebarMarker"
+          class="sidebar-marker"
+          :class="{ 'is-instant': sidebarMarkerNoTransition }"
+          :style="sidebarMarkerStyle"
+          aria-hidden="true"
+        ></span>
         <nav class="sidebar-nav" aria-label="工作台导航">
           <section v-for="group in visibleNavigation" :key="group.key" class="sidebar-group" :aria-labelledby="'nav-' + group.key">
             <h2 :id="'nav-' + group.key">{{ group.label }}</h2>
@@ -239,6 +298,7 @@ watch(() => auth.active, (active) => {
       </a-layout-sider>
 
       <a-layout class="workbench-main">
+        <div v-show="scrolled && !hasOwnStickyBar" class="scroll-mist-top" aria-hidden="true"></div>
         <a-layout-content class="page-content" :class="{ 'page-content--library': route.name === RouteName.scriptFactory }">
           <div class="content-width" :class="{ 'content-width--canvas': route.meta.section === 'storyboard-entry' }">
             <RouterView v-slot="{ Component }">
@@ -272,6 +332,18 @@ watch(() => auth.active, (active) => {
   }
 }
 
+:root[data-theme='glow'] .workbench > .sidebar {
+  background: linear-gradient(180deg, rgb(255 255 255 / 42%), rgb(255 255 255 / 26%));
+  backdrop-filter: blur(24px) saturate(165%);
+  box-shadow: inset -1px 0 0 rgb(255 255 255 / 66%);
+}
+
+:root[data-theme='glow'] .brand {
+  background: linear-gradient(180deg, rgb(255 255 255 / 46%), rgb(255 255 255 / 42%));
+  backdrop-filter: blur(24px) saturate(165%);
+  box-shadow: inset -1px 0 0 rgb(255 255 255 / 66%);
+}
+
 .sidebar-marker {
   position: absolute;
   z-index: 1;
@@ -283,10 +355,18 @@ watch(() => auth.active, (active) => {
   background: var(--chrome-accent);
   pointer-events: none;
   transition: transform 220ms var(--motion-ease), height 220ms var(--motion-ease);
+
+  &.is-instant {
+    transition: none;
+  }
 }
 
 .sidebar-nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   display: grid;
+  align-content: start;
   gap: var(--sp-1);
   padding: var(--sp-4) var(--sp-3);
 }
@@ -326,7 +406,7 @@ watch(() => auth.active, (active) => {
     transition: opacity 180ms var(--motion-ease), transform 180ms var(--motion-ease);
   }
 
-  &:is(:hover, :focus-visible, [aria-expanded='true']) {
+  &:is(:hover, :focus-visible, [aria-expanded='true']):not(.is-selected) {
     color: var(--chrome-text);
 
     &::before {
@@ -334,6 +414,10 @@ watch(() => auth.active, (active) => {
       transform: none;
     }
   }
+}
+
+:root[data-theme='glow'] .sidebar-link.is-selected::after {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 95%), 0 2px 10px rgb(36 92 230 / 10%);
 }
 
 .sidebar-link {
@@ -447,7 +531,24 @@ watch(() => auth.active, (active) => {
   border-top: var(--sidebar-footer-divider, 1px solid var(--chrome-line));
 }
 
+.workbench-main {
+  position: relative;
+}
+
+.scroll-mist-top {
+  position: absolute;
+  inset: 0 12px auto 0;
+  z-index: 3;
+  height: 26px;
+  pointer-events: none;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--paper) 82%, transparent), transparent);
+  backdrop-filter: blur(16px) saturate(155%);
+  mask-image: linear-gradient(180deg, #000 0%, rgb(0 0 0 / 55%) 50%, transparent 100%);
+}
+
 .workbench-header {
+  position: relative;
+  z-index: 4;
   display: flex;
   flex: 0 0 auto;
   block-size: var(--workbench-header-height);
@@ -476,6 +577,13 @@ watch(() => auth.active, (active) => {
 
   :deep(.ant-tag) {
     margin-inline-end: 0;
+  }
+
+  :deep(.ant-btn-default.is-active) {
+    border-color: transparent;
+    background: var(--signal-soft);
+    color: var(--signal);
+    font-weight: 600;
   }
 }
 
@@ -526,6 +634,17 @@ watch(() => auth.active, (active) => {
 
   .breadcrumb-sep {
     color: var(--line-strong);
+  }
+
+  .breadcrumb-link {
+    color: inherit;
+    text-decoration: none;
+    transition: color 150ms ease;
+
+    &:hover,
+    &:focus-visible {
+      color: var(--ink-900);
+    }
   }
 
   .is-current {

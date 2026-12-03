@@ -74,7 +74,7 @@ async function submit(): Promise<void> {
   <PageHeading title="工单详情">
     <RouteButton :to="{ name: RouteName.feedbackList }">返回工单</RouteButton>
   </PageHeading>
-  <a-card v-if="!preview.active" :loading="loading" title="处理记录">
+  <a-card v-if="!preview.active" :loading="loading" title="处理记录" class="workbench-panel">
     <template #extra><a-button @click="load">刷新</a-button></template>
     <a-alert v-if="error" type="error" show-icon :message="error" />
     <template v-else-if="record">
@@ -97,7 +97,7 @@ async function submit(): Promise<void> {
     </template>
   </a-card>
   <a-result v-else-if="!issue" status="404" title="找不到该工单" />
-  <a-card v-else :title="issue.subject">
+  <a-card v-else :title="issue.subject" class="workbench-panel">
     <a-descriptions size="small" bordered :column="1">
       <a-descriptions-item label="工单编号">{{ issue.id }}</a-descriptions-item>
       <a-descriptions-item label="处理状态"><a-tag color="processing">{{ issue.status }}</a-tag></a-descriptions-item>

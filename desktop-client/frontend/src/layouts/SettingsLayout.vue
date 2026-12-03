@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
+import PageHeading from '../components/PageHeading.vue'
 import SectionTabs from '../components/SectionTabs.vue'
 import { RouteName } from '../router/names'
 import { ipcMode, isEE } from '../utils/ipcRenderer'
@@ -19,6 +20,7 @@ const tabs = [
 </script>
 
 <template>
+  <PageHeading title="设置" />
   <SectionTabs :items="tabs" />
   <a-alert v-if="!canDisplaySettings" message="请在桌面版工作台中使用设置" type="info" show-icon />
   <RouterView v-else v-slot="{ Component }">

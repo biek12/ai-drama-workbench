@@ -178,11 +178,64 @@ async function checkPalette(client, name, desktop) {
   return state
 }
 
-async function checkActivation(client) {
+async function checkSoftglass(client, backgrounds) {
+  const softglassThemes = [
+    ['softglass-light', 'light'],
+    ['softglass-dark', 'dark'],
+    ['softglass-color', 'dark'],
+    ['softglass-wallpaper', 'dark'],
+  ]
+  for (const [name, expectedScheme] of softglassThemes) {
+    await chooseTheme(client, name)
+    const state = await waitFor(async () => {
+      const current = await client.evaluate('(() => { ' +
+        'const root = document.documentElement; ' +
+        'const card = document.querySelector(".overview-card"); ' +
+        'const appShell = document.querySelector(".app-shell"); ' +
+        'const page = document.querySelector(".page-content"); ' +
+        'const csRoot = getComputedStyle(root); ' +
+        'const csCard = card ? getComputedStyle(card) : null; ' +
+        'const node = document.createElement("i"); node.style.color = csRoot.getPropertyValue("--paper"); document.body.append(node); ' +
+        'const paper = getComputedStyle(node).color; node.remove(); ' +
+        'return { ' +
+          'theme: root.dataset.theme, material: root.dataset.material, scheme: root.dataset.scheme, ' +
+          'colorScheme: csRoot.colorScheme, radiusLg: csRoot.getPropertyValue("--radius-lg").trim(), ' +
+          'shellBg: appShell ? getComputedStyle(appShell).backgroundImage : "", ' +
+          'pageBg: page ? getComputedStyle(page).backgroundColor : "", ' +
+          'cardBackdrop: csCard ? (csCard.backdropFilter || csCard.webkitBackdropFilter || "none") : "none", ' +
+          'cardTintR: card ? card.style.getPropertyValue("--tint-r").trim() : "" , ' +
+          'paper, hasAuto: Boolean(document.querySelector("[data-theme-choice=\\"softglass-auto\\"]")) ' +
+        '}; })()')
+      return current.theme === name && current.material === 'softglass' && current.cardTintR !== '' && current.pageBg === 'rgba(0, 0, 0, 0)'
+        ? current : undefined
+    }, name + ' 柔光玻璃渲染')
+    assert.equal(state.hasAuto, false, name + ' 不应再出现柔光自动项')
+    assert.equal(state.scheme, expectedScheme, name + ' data-scheme')
+    assert.equal(state.colorScheme, expectedScheme, name + ' colorScheme')
+    assert.equal(state.radiusLg, '18px', name + ' 圆角体系')
+    assert.match(state.shellBg, /radial-gradient/, name + ' 注入 --shell-light')
+    assert.equal(state.pageBg, 'rgba(0, 0, 0, 0)', name + ' 内容底保持透明透出背景光晕')
+    assert.notEqual(state.cardBackdrop, 'none', name + ' 卡片启用 backdrop-filter')
+    assert.ok(!backgrounds.has(state.paper), name + ' 配色需要独立的页面背景')
+    backgrounds.add(state.paper)
+  }
+
+  await chooseTheme(client, 'glow')
+  await client.wait('document.documentElement.dataset.theme === "glow" && !document.documentElement.dataset.material && !document.documentElement.dataset.scheme && document.documentElement.style.getPropertyValue("--shell-light") === "" && !document.querySelector(".sg-surface")',
+    '切回 glow 后清理柔光玻璃残留属性与内联样式')
+  assert.match(await client.evaluate('getComputedStyle(document.querySelector(".app-shell")).backgroundImage'),
+    /radial-gradient/, '切回 glow 后恢复原有渐变背景')
+}
+
+async function checkActivation(client, expectedTheme) {
   await client.wait('Boolean(document.querySelector(".activation-card"))', '激活页')
-  assert.equal(await client.evaluate('document.documentElement.dataset.theme'), 'glow', '激活页使用柔光')
+  assert.equal(await client.evaluate('document.documentElement.dataset.theme'), expectedTheme, '激活页应用当前主题')
   assert.equal(await client.evaluate('Boolean(document.querySelector(".activation-screen .appearance-picker"))'), false, '激活页没有主题入口')
-  assert.match(await client.evaluate('getComputedStyle(document.querySelector(".activation-card")).backgroundImage'), /radial-gradient/, '激活卡片使用柔光渐变')
+  if (expectedTheme === 'softglass-dark') {
+    assert.equal(await client.evaluate('document.documentElement.dataset.material'), 'softglass', '激活页启用柔光玻璃材质')
+    assert.equal(await client.evaluate('document.documentElement.dataset.scheme'), 'dark', '激活页使用深色配色')
+    assert.match(await client.evaluate('getComputedStyle(document.querySelector(".activation-card")).backdropFilter'), /blur\(/, '激活卡片应用玻璃模糊')
+  }
 }
 
 async function checkClient(client, url, desktop) {
@@ -191,11 +244,11 @@ async function checkClient(client, url, desktop) {
   await client.command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
   if (!desktop) {
     await client.command('Page.navigate', { url })
-    await checkActivation(client)
+    await checkActivation(client, 'softglass-dark')
     await client.click(textElement('button', '进入原型预览'))
   } else {
     await client.wait('typeof window.electron?.ipcRenderer?.invoke === "function"', 'Electron preload')
-    await checkActivation(client)
+    await checkActivation(client, 'softglass-dark')
     await configureDesktop(client)
     await client.evaluate('sessionStorage.setItem("drama-workbench.preview", "active"); history.replaceState(null, "", "#/")')
     await client.command('Page.reload')
@@ -211,14 +264,14 @@ async function checkClient(client, url, desktop) {
     await client.click(element('.titlebar .is-close'))
     await client.click(textElement('.ant-modal button', '取消'))
   }
-  assert.equal(await client.evaluate('document.documentElement.dataset.theme'), 'glow', '工作台默认使用柔光')
+  assert.equal(await client.evaluate('document.documentElement.dataset.theme'), 'softglass-dark', '工作台默认使用柔光玻璃深色')
   if (!desktop) {
-    await chooseTheme(client, 'dark')
-    await client.wait('document.documentElement.dataset.theme === "dark"', '工作台切换到深色')
+    await chooseTheme(client, 'light')
+    await client.wait('document.documentElement.dataset.theme === "light"', '工作台切换到浅色')
     await client.click(textElement('.header-actions button', '退出预览'))
-    await checkActivation(client)
+    await checkActivation(client, 'light')
     await client.click(textElement('button', '进入原型预览'))
-    await client.wait('document.documentElement.dataset.theme === "dark"', '返回工作台后恢复深色')
+    await client.wait('document.documentElement.dataset.theme === "light"', '返回工作台后继续使用浅色')
   }
   assert.ok(await client.evaluate('document.querySelector(".sidebar-help > :first-child").matches(".appearance-picker")'), '主题入口位于设置与支持入口之前')
   await chooseTheme(client, 'light')
@@ -244,11 +297,13 @@ async function checkClient(client, url, desktop) {
     '首页概览卡随实际数量排满当行')
   await chooseTheme(client, 'dark')
   const dark = await checkPalette(client, 'dark', desktop)
+  backgrounds.add(dark.paper)
   assert.notEqual(dark.paper, light.paper)
   assert.notEqual(dark.thumb, light.thumb)
   assert.equal(await client.evaluate('getComputedStyle(document.querySelector(".page-content")).backgroundImage'), 'none')
   assert.equal(await client.evaluate('getComputedStyle(document.documentElement).getPropertyValue("--radius-lg").trim()'), '10px')
   if (desktop) assert.notEqual(dark.chrome, light.chrome)
+  await checkSoftglass(client, backgrounds)
 
   await client.click(textElement('a.sidebar-link', '剧本逆向工厂'))
   await client.wait('Boolean(document.querySelector(".factory-table tbody .factory-name"))', '逆向工厂剧目表载入')
@@ -348,11 +403,11 @@ async function checkClient(client, url, desktop) {
 }
 
 async function checkAfterRestart(client) {
-  await checkActivation(client)
+  await checkActivation(client, 'dark')
   await client.click(textElement('button', '本机设置'))
   await client.wait('document.documentElement.dataset.theme === "dark" && ' +
     'document.querySelector(".appearance-picker")?.getAttribute("aria-label") === "切换主题，当前深色"', '完整重启后工作台恢复此前保存的深色主题')
-  console.log('Electron 重启后激活页使用柔光，进入本机设置后恢复此前保存的深色主题。')
+  console.log('Electron 重启后，激活页和本机设置均使用此前保存的深色主题。')
 }
 
 async function stop(child, client) {

@@ -390,6 +390,16 @@ func (s *Service) selectProvider(tx *gorm.DB, capability string, request aiRouti
 			}
 			var cost AIModelCost
 			if request.budget != nil {
+				if resolvedExecutionAdapter(provider.Adapter, model) == volcArkImages {
+					if _, err := parseArkImageInput(model.Model, request.input); err != nil {
+						incompatible = err
+						continue
+					}
+					if model.Model == arkSeedream55 && request.budget.Limit.InputImages != int64(len(request.assets)) {
+						incompatible = &fault{409, "QUOTE_CHANGED", "方舟生图计价已更新，请重新报价"}
+						continue
+					}
+				}
 				if provider.Adapter == openDesign {
 					if _, err := parseOpenDesignVideo(request.input, request.assets); err != nil {
 						incompatible = err
@@ -536,10 +546,17 @@ type createAIInput struct {
 	AssetIDs       []string        `json:"asset_ids"`
 }
 
+// Marshal the public job view on both new mutations and replayed receipts.
+type desktopAIJobReceipt AIJob
+
+func (job desktopAIJobReceipt) MarshalJSON() ([]byte, error) {
+	return json.Marshal(AIJob(job).desktopView())
+}
+
 func (s *Service) submitAI(c *gin.Context) {
-	desktopMutation(s, c, "submit_ai", func(tx *gorm.DB, p principal, input createAIInput) (AIJob, error) {
+	desktopMutation(s, c, "submit_ai", func(tx *gorm.DB, p principal, input createAIInput) (desktopAIJobReceipt, error) {
 		job, err := s.submitCapability(tx, p, c.Param("id"), input)
-		return job.desktopView(), err
+		return desktopAIJobReceipt(job), err
 	})
 }
 
@@ -592,7 +609,7 @@ func (s *Service) submitCapability(tx *gorm.DB, p principal, taskID string, inpu
 		return job, err
 	}
 	var existing int64
-	activeJobs := tx.Model(&AIJob{}).Where("episode_id = ? AND state NOT IN ?", ep.ID, []string{"failed", "canceled"})
+	activeJobs := tx.Model(&AIJob{}).Where("episode_id = ? AND state NOT IN ?", ep.ID, []string{"failed", "canceled", "reconciling"})
 	if task.Kind != "materials" {
 		activeJobs = activeJobs.Where("capability = ?", quote.Capability)
 	}
@@ -622,7 +639,7 @@ func (s *Service) submitCapability(tx *gorm.DB, p principal, taskID string, inpu
 			return job, err
 		}
 	}
-	if choice.active.ID != "" {
+	if choice.active.ID != "" && (choice.active.State == "queued" || choice.active.State == "running" || choice.active.State == "canceling") {
 		if err := tx.Model(&quote).Update("job_id", choice.active.ID).Error; err != nil {
 			return job, err
 		}
@@ -878,30 +895,30 @@ func (s *Service) cancelAIJob(tx *gorm.DB, job AIJob) error {
 }
 
 func (s *Service) desktopCancelAI(c *gin.Context) {
-	desktopMutation(s, c, "cancel_ai", func(tx *gorm.DB, p principal, input stateInput) (AIJob, error) {
+	desktopMutation(s, c, "cancel_ai", func(tx *gorm.DB, p principal, input stateInput) (desktopAIJobReceipt, error) {
 		job, err := findRecord[AIJob](tx.Where("license_id = ?", p.card.ID), c)
 		if err != nil {
-			return job, err
+			return desktopAIJobReceipt{}, err
 		}
 		task, err := loadTask(tx, job.TaskID, p.card.ID, true)
 		if err != nil {
-			return job, err
+			return desktopAIJobReceipt{}, err
 		}
 		job, err = findRecord[AIJob](tx, c)
 		if err != nil {
-			return job, err
+			return desktopAIJobReceipt{}, err
 		}
 		if job.Revision != input.Revision {
-			return job, errConflict
+			return desktopAIJobReceipt{}, errConflict
 		}
 		if err := s.cancelAIJob(tx, job); err != nil {
-			return job, err
+			return desktopAIJobReceipt{}, err
 		}
 		if err := refreshTask(tx, task); err != nil {
-			return job, err
+			return desktopAIJobReceipt{}, err
 		}
 		job, err = findRecord[AIJob](tx, c)
-		return job.desktopView(), err
+		return desktopAIJobReceipt(job), err
 	})
 }
 

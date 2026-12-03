@@ -77,7 +77,7 @@ async function generate() {
   try {
     let run = await materialRequest('controller/materials/startRemakeTitle', { id, originalTitle: title })
     const deadline = Date.now() + 180_000
-    while (current() && Date.now() < deadline && run.state === 'working' && run.message !== '云端结果待核实') {
+    while (current() && Date.now() < deadline && run.state === 'working' && !run.message?.includes('待核实')) {
       await new Promise<void>((resolve) => window.setTimeout(resolve, 3000))
       if (!current()) return
       run = await materialRequest('controller/materials/check', { id: run.id })
@@ -87,7 +87,7 @@ async function generate() {
       generated.value = run.titles
       outputTitle.value = ''
     } else {
-      titleError.value = run.state === 'working' && run.message !== '云端结果待核实'
+      titleError.value = run.state === 'working' && !run.message?.includes('待核实')
         ? '候选仍在生成，可稍后再次获取。'
         : run.message ?? 'AI 剧名生成失败，可重试或使用原剧名。'
     }

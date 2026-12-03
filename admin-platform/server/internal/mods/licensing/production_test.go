@@ -50,15 +50,15 @@ func TestMaterialTaskConsoleShowsReconciliation(t *testing.T) {
 		t.Fatalf("could not load task console: %d %s", response.Code, response.Body)
 	}
 	got := body.Data
-	if got.State != "reconciling" || got.Revision != 2 || len(got.AIAttempts) != 1 || len(got.AIEvents) != 1 ||
-		got.AIAttempts[0].ProviderHTTPStatus != 503 || got.AIAttempts[0].JobState != "reconciling" || got.AIEvents[0].ID != event.ID {
+	if got.State != "failed" || got.Revision != 2 || len(got.AIAttempts) != 1 || len(got.AIEvents) != 1 ||
+		got.AIAttempts[0].ProviderHTTPStatus != 503 || got.AIAttempts[0].JobState != "failed" || got.AIEvents[0].ID != event.ID {
 		t.Fatalf("unexpected task console: %+v", got)
 	}
 	if err := refreshMaterialTask(db, got.ProductionTask); err != nil {
 		t.Fatal(err)
 	}
 	var updated ProductionTask
-	if err := db.Take(&updated, "id = ?", task.ID).Error; err != nil || updated.State != "reconciling" {
-		t.Fatalf("task refresh did not retain reconciliation: %+v %v", updated, err)
+	if err := db.Take(&updated, "id = ?", task.ID).Error; err != nil || updated.State != "failed" {
+		t.Fatalf("task refresh did not keep the failed reconciliation: %+v %v", updated, err)
 	}
 }

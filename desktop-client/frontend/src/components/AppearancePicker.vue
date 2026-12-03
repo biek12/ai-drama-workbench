@@ -13,7 +13,10 @@ const trigger = ref<HTMLButtonElement>()
 const panel = ref<HTMLElement>()
 const panelId = useId()
 const activeTheme = computed(() => themes[appearance.resolved])
-const currentLabel = computed(() => appearance.preference === 'system' ? '跟随系统' : activeTheme.value.label)
+const currentLabel = computed(() => {
+  if (appearance.preference === 'system') return '跟随系统'
+  return activeTheme.value.label
+})
 const options = Object.entries(themes).map(([name, { label, scheme, palette }]) => ({
   name: name as ThemeName, label, scheme,
   preview: {
@@ -24,9 +27,22 @@ const options = Object.entries(themes).map(([name, { label, scheme, palette }]) 
     '--sample-accent': palette['--signal'],
   },
 }))
+const softglassOrder: ThemeName[] = ['softglass-light', 'softglass-dark', 'softglass-color', 'softglass-wallpaper']
+const softglassCardLabels: Record<string, string> = {
+  'softglass-light': '浅色',
+  'softglass-dark': '深色',
+  'softglass-color': '彩色',
+  'softglass-wallpaper': '壁纸',
+}
+// 现有浅/深两组 8 项顺序与逻辑不变；柔光玻璃四档另起一组
+const softglassOptions = softglassOrder
+  .map((key) => options.find((item) => item.name === key))
+  .filter((item): item is (typeof options)[number] => Boolean(item))
+  .map((item) => ({ ...item, cardLabel: softglassCardLabels[item.name] ?? item.label }))
 const groups = [
-  { label: '浅色配色', options: options.filter(({ scheme }) => scheme === 'light') },
-  { label: '深色配色', options: options.filter(({ scheme }) => scheme === 'dark') },
+  { label: '浅色配色', options: options.filter(({ scheme, name }) => scheme === 'light' && !name.startsWith('softglass')) },
+  { label: '深色配色', options: options.filter(({ scheme, name }) => scheme === 'dark' && !name.startsWith('softglass')) },
+  { label: '柔光玻璃', options: softglassOptions },
 ]
 
 watch([open, panel], ([visible, element]) => {
@@ -53,17 +69,17 @@ function choose(value: ThemePreference) {
         <button type="button" class="appearance-system" data-theme-choice="system" :aria-pressed="appearance.preference === 'system'"
           @click="choose('system')">
           <LaptopOutlined aria-hidden="true" />
-          <span>跟随系统</span>
+          <span class="appearance-system-label">跟随系统<small>当前{{ appearance.systemDark ? '深色' : '浅色' }}</small></span>
           <CheckOutlined v-if="appearance.preference === 'system'" class="appearance-check" aria-hidden="true" />
         </button>
         <section v-for="group in groups" :key="group.label" class="appearance-group">
           <h3>{{ group.label }}</h3>
           <div class="appearance-grid">
             <button v-for="item in group.options" :key="item.name" type="button" class="appearance-option"
-              :data-theme-choice="item.name" :aria-pressed="appearance.preference === item.name" @click="choose(item.name)">
+              :data-theme-choice="item.name" :aria-label="item.label" :aria-pressed="appearance.preference === item.name" @click="choose(item.name)">
               <span class="appearance-preview" :style="item.preview" aria-hidden="true"><i></i><b></b></span>
               <span class="appearance-label">
-                {{ item.label }}
+                {{ 'cardLabel' in item ? item.cardLabel : item.label }}
                 <CheckOutlined v-if="appearance.preference === item.name" class="appearance-check" aria-hidden="true" />
               </span>
             </button>

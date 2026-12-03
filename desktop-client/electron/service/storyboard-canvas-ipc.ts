@@ -49,7 +49,7 @@ export function registerStoryboardCanvasIpc(window: BrowserWindow, preview: (fil
     const sourceIds = identity?.sourceIds ?? [source.id]
     return { ...source, originalReferences: source.originalReferences.map(({ file, ...timing }) => ({ ...timing, url: preview(path.join(root, file)) })),
       generated: generatedAssetForSource(license, sourceIds, identity?.id, input.stateId),
-      generation: listAssetJobs(license).find((job) => job.original && job.original.stateId === input.stateId &&
+      generation: listAssetJobs(license).find((job) => !job.reviewRequired && job.original && job.original.stateId === input.stateId &&
         (identity && job.projectSource?.id === identity.id || sourceIds.includes(job.original.sourceId)) &&
         (job.state === 'working' || job.state === 'quoted' && Date.parse(job.expiresAt) > Date.now())) }
   })

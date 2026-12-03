@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { AimOutlined, FolderOpenOutlined, PictureOutlined, PlusOutlined, ReloadOutlined, StarOutlined } from '@ant-design/icons-vue'
-import { App, Drawer as ADrawer, Image as AImage } from 'ant-design-vue'
+import { App, Drawer as ADrawer, Image as AImage, Segmented as ASegmented } from 'ant-design-vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { assetBindingKey, assetKinds, assetSummary } from '../../../../shared/personal-assets'
@@ -51,6 +51,9 @@ const composeOpen = ref(false)
 const compose = reactive({ dramaId: '', roleName: '', faceId: '', costumeId: '' })
 const preparing = ref<AssetOperations['controller/assets/quote'][0]>()
 const quote = ref<AssetGeneration>()
+const toolbarRef = ref<HTMLElement>()
+const toolbarFloating = ref(false)
+let scrollArea: HTMLElement | null = null
 let timer: number | undefined
 let polling = false
 let mounted = true
@@ -60,6 +63,10 @@ const results = computed(() => assets.value.filter((asset) =>
   (filter.value === 'all' || asset.reviewed === (filter.value === 'ready')) &&
   (asset.name + ' ' + asset.description).toLocaleLowerCase().includes(keyword.value.trim().toLocaleLowerCase())))
 const counters = computed(() => Object.fromEntries(types.map(({ value }) => [value, assets.value.filter(({ kind }) => kind === value).length])))
+const categoryOptions = computed(() => [
+  { value: 'all', label: `全部 ${assets.value.length}` },
+  ...types.map(({ value, label }) => ({ value, label: `${label} ${counters.value[value] ?? 0}` })),
+])
 const dramaOptions = computed(() => dramas.value.filter(({ available }) => available)
   .map(({ id, name, outputTitle }) => ({ value: id, label: projectTitles.value[id] || outputTitle.trim() || name })))
 const dramaName = (id?: string) => id ? dramaOptions.value.find(({ value }) => value === id)?.label || projectTitles.value[id] : undefined
@@ -72,7 +79,7 @@ const chosenFace = computed(() => faces.value.find(({ id }) => id === compose.fa
 const chosenCostume = computed(() => costumes.value.find(({ id }) => id === compose.costumeId))
 const historical = computed(() => Boolean(selected.value && assets.value.some((asset) =>
   asset.id === selected.value?.id && asset.version > selected.value.version)))
-const labels = { quoted: '待确认报价', working: '生成中', succeeded: '已生成', failed: '失败', canceled: '已取消' }
+const labels = { quoted: '待确认报价', working: '生成中', awaiting_review: '待确认结果', succeeded: '已生成', failed: '失败', canceled: '已取消' }
 const price = (micros: number) => (micros / 1_000_000).toLocaleString('zh-CN', { maximumFractionDigits: 6 })
 const reference = ({ id, version }: AssetVersion): AssetVersion => ({ id, version })
 const generationLabel = (mode?: AssetGenerationMode) => mode === 'portrait' ? '人物形象照' : '三视图'
@@ -384,7 +391,16 @@ watch(editOpen, (open) => {
   }
 }, { flush: 'sync' })
 
+function updateToolbarFloating() {
+  const top = scrollArea?.scrollTop ?? 0
+  if (top > 48) toolbarFloating.value = true
+  else if (top < 16) toolbarFloating.value = false
+}
+
 onMounted(() => {
+  scrollArea = toolbarRef.value?.closest('.page-content') ?? null
+  scrollArea?.addEventListener('scroll', updateToolbarFloating, { passive: true })
+  updateToolbarFloating()
   void refresh()
   void load()
   void materialRequest('controller/materials/listPipelineTitles', undefined).then((titles) => {
@@ -398,6 +414,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   mounted = false
+  scrollArea?.removeEventListener('scroll', updateToolbarFloating)
   clearPolishQuote()
   window.clearInterval(timer)
 })
@@ -423,11 +440,8 @@ onUnmounted(() => {
       <template #action><a-button size="small" @click="refresh">重试</a-button></template>
     </a-alert>
     <a-card class="workbench-panel">
-      <div class="asset-toolbar">
-        <a-radio-group v-model:value="category" aria-label="资产类别">
-          <a-radio-button value="all">全部 {{ assets.length }}</a-radio-button>
-          <a-radio-button v-for="type in types" :key="type.value" :value="type.value">{{ type.label }} {{ counters[type.value] }}</a-radio-button>
-        </a-radio-group>
+      <div ref="toolbarRef" class="asset-toolbar" :class="{ 'is-floating': toolbarFloating }">
+        <ASegmented v-model:value="category" :options="categoryOptions" aria-label="资产类别" />
         <a-space wrap>
           <a-select v-model:value="filter" aria-label="完成状态" class="asset-status-filter"
             :options="[{ value: 'all', label: '全部状态' }, { value: 'ready', label: '已核对' }, { value: 'draft', label: '待完善' }]" />
@@ -633,7 +647,71 @@ onUnmounted(() => {
 .asset-toolbar, .asset-line { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
 .asset-description-header { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); }
 .asset-description-header :deep(.ant-btn) { padding-inline: 0; }
-.asset-toolbar { margin-bottom: var(--sp-4); }
+.asset-toolbar {
+  position: sticky;
+  top: calc(var(--sp-2) - var(--page-content-top-padding, 0px));
+  z-index: 3;
+  margin-bottom: var(--sp-4);
+  border-radius: var(--radius-lg);
+  transition: padding 180ms var(--motion-ease);
+}
+.asset-toolbar.is-floating { padding: var(--sp-2) var(--sp-3); }
+.asset-toolbar.is-floating::before,
+.asset-toolbar.is-floating::after { content: ''; position: absolute; pointer-events: none; }
+.asset-toolbar.is-floating::before {
+  z-index: -2;
+  inset: -16px -16px -12px;
+  backdrop-filter: blur(20px) saturate(150%);
+  mask-image: linear-gradient(180deg, #000 0%, #000 calc(100% - 12px), transparent 100%),
+    linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 16px), transparent);
+  mask-composite: intersect;
+}
+.asset-toolbar.is-floating::after {
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 12%);
+}
+:root[data-theme='glow'] .asset-toolbar.is-floating::before {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--paper) 82%, transparent) 0%, transparent 100%);
+  backdrop-filter: var(--glass-blur-heavy);
+}
+:root[data-theme='glow'] .asset-toolbar.is-floating::after {
+  background: var(--glass-floating-fill);
+  box-shadow: var(--glass-floating-shadow);
+}
+:root[data-material='softglass'] .asset-toolbar.is-floating::before {
+  background: transparent;
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+}
+:root[data-material='softglass'] .asset-toolbar.is-floating::after {
+  background: color-mix(in srgb, rgb(var(--tint-r) var(--tint-g) var(--tint-b)) 42%, rgb(24 32 38 / 58%));
+  backdrop-filter: var(--glass-blur-heavy);
+  -webkit-backdrop-filter: var(--glass-blur-heavy);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), inset 0 0 0 1px rgb(255 255 255 / 10%), 0 12px 32px rgb(0 0 0 / 32%), 0 2px 8px rgb(0 0 0 / 20%);
+}
+:root[data-material='softglass'][data-scheme='light'] .asset-toolbar.is-floating::after {
+  background: color-mix(in srgb, rgb(var(--tint-r) var(--tint-g) var(--tint-b)) 22%, rgb(255 255 255 / 72%));
+  box-shadow: var(--glass-floating-shadow);
+}
+:root[data-material='softglass'] .asset-card,
+:root[data-material='softglass'] .asset-section {
+  border-color: var(--line);
+  background: rgb(255 255 255 / 4%);
+  box-shadow: var(--glass-shadow);
+}
+:root[data-material='softglass'][data-scheme='light'] .asset-card,
+:root[data-material='softglass'][data-scheme='light'] .asset-section {
+  background: rgb(255 255 255 / 66%);
+}
+:root[data-theme='glow'] .asset-card,
+:root[data-theme='glow'] .asset-section {
+  border-color: transparent;
+  background: rgb(255 255 255 / 72%);
+  box-shadow: inset 0 1px 0 #fff, 0 4px 16px -4px rgb(26 48 82 / 7%);
+}
 .asset-search { width: min(100%, 240px); }
 .asset-status-filter { min-width: 118px; }
 .asset-context { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }

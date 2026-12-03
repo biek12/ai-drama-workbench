@@ -22,6 +22,9 @@
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 10px;
+  /* 静态补充：现有 8 套主题均未引用，零影响 */
+  --radius-xs: 4px;
+  --radius-pill: 999px;
 
   --media-background: #12181c;
   --media-overlay: #12181cde;
@@ -33,23 +36,37 @@
 
 :root[data-theme='glow'] {
   --shell-light:
-    radial-gradient(ellipse 58% 76% at 46% 8%, #ffddd8, transparent 76%),
-    radial-gradient(ellipse 67% 89% at 95% 0%, #dfd1fa, transparent 78%),
-    radial-gradient(ellipse 78% 84% at 93% 102%, #d5e5ff, transparent 79%),
-    radial-gradient(ellipse 42% 69% at 3% 87%, #e4d9f5, transparent 82%);
+    radial-gradient(ellipse 56% 64% at 14% 8%, rgb(255 247 234 / 88%), transparent 70%),
+    radial-gradient(ellipse 62% 72% at 88% 4%, rgb(164 204 246 / 74%), transparent 68%),
+    radial-gradient(ellipse 54% 62% at 52% 48%, rgb(216 236 250 / 70%), transparent 72%),
+    radial-gradient(ellipse 66% 74% at 86% 96%, rgb(158 214 234 / 68%), transparent 70%),
+    radial-gradient(ellipse 50% 64% at 8% 92%, rgb(178 202 238 / 68%), transparent 72%);
   --overview-background:
-    radial-gradient(ellipse at 96% -5%, #d8cdfc, transparent 72%),
-    linear-gradient(122deg, #faeeff, #ece9ff 58%, #e0efff);
+    radial-gradient(ellipse 92% 84% at 94% -8%, rgb(162 200 242 / 58%), transparent 68%),
+    linear-gradient(140deg, rgb(255 255 255 / 70%), rgb(232 242 252 / 50%) 58%, rgb(220 235 250 / 44%));
   --warm-overview-background:
-    radial-gradient(ellipse at 94% 4%, #f6c5cd, transparent 72%),
-    linear-gradient(120deg, #fff5e6, #ffecdf 58%, #f9e2f2);
-  --glow-selection: linear-gradient(110deg, #efe2fa, #e6e6ff);
-  --loading-color: linear-gradient(90deg, #bf72b0, #7652c7 55%, #5c85db);
+    radial-gradient(ellipse 88% 78% at 94% 0%, rgb(244 214 172 / 54%), transparent 68%),
+    linear-gradient(140deg, rgb(255 255 255 / 70%), rgb(252 246 236 / 52%) 58%, rgb(245 236 220 / 46%));
+  --glow-primary-bg: linear-gradient(135deg, #3b6ba0 0%, #2f5a8c 56%, #254a75 100%);
+  --glow-primary-hover-bg: linear-gradient(135deg, #346296 0%, #274f7d 56%, #1e3f66 100%);
+  --glow-selection: linear-gradient(135deg, rgb(255 255 255 / 88%) 0%, rgb(245 249 255 / 62%) 100%);
+  --loading-color: linear-gradient(90deg, #5689bd, #2f5a8c 55%, #2b7a8c);
+  --glass-fill: linear-gradient(145deg, rgb(255 255 255 / 64%) 0%, rgb(255 255 255 / 38%) 100%);
+  --glass-floating-fill: linear-gradient(135deg, rgb(255 255 255 / 78%) 0%, rgb(242 248 255 / 58%) 100%);
+  --glass-overlay-fill: linear-gradient(145deg, rgb(251 253 255 / 84%) 0%, rgb(238 245 253 / 70%) 100%);
+  --glass-well: rgb(208 221 236 / 52%);
+  --glass-well-hover: rgb(198 214 232 / 68%);
+  --glass-blur: blur(32px) saturate(180%);
+  --glass-blur-heavy: blur(36px) saturate(190%);
+  --glass-shadow: inset 0 1px 0 0 rgb(255 255 255 / 92%), inset 1px 0 0 0 rgb(255 255 255 / 60%), inset 0 0 0 1px rgb(255 255 255 / 42%), 0 14px 36px -10px rgb(24 48 82 / 11%), 0 2px 8px -2px rgb(24 48 82 / 5%);
+  --glass-floating-shadow: inset 0 1px 0 0 rgb(255 255 255 / 96%), inset 1px 0 0 0 rgb(255 255 255 / 72%), inset 0 0 0 1px rgb(255 255 255 / 52%), 0 18px 42px -10px rgb(20 42 74 / 15%), 0 4px 12px -2px rgb(20 42 74 / 6%);
   --content-canvas: transparent;
   --chrome-canvas: transparent;
   --sidebar-footer-divider: none;
   --brand-decoration-display: none;
-  --card-shadow: 0 8px 26px rgb(89 64 117 / 9%);
+  --card-shadow: var(--glass-shadow);
+  --location-icon-bg: var(--signal-soft);
+  --location-icon-color: var(--signal);
 }
 
 html, body {
@@ -85,7 +102,15 @@ body {
 input,
 textarea,
 select,
-[contenteditable]:not([contenteditable='false']) {
+[contenteditable]:not([contenteditable='false']),
+code,
+pre,
+.selectable,
+.ant-alert-message,
+.ant-alert-description,
+.notice-body,
+.issue-message,
+.pipeline-script {
   -webkit-user-select: text;
   -moz-user-select: text;
   -ms-user-select: text;
@@ -125,3 +150,62 @@ select,
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ============================================================
+   柔光玻璃 · B 组材质参数（仅 data-material='softglass' 命中）
+   颜色由 theme.ts palette 注入；此处只放 blur / 噪点 / 光晕 / 阴影 / 动效。
+   --tint-* / --dye-alpha / --edge-alpha / --frost-opacity 是初值，
+   运行时由 useSoftglassTint 的 recalc / applyDefense 覆盖。
+   ============================================================ */
+:root[data-material='softglass'] {
+  --content-canvas: transparent;
+  --chrome-canvas: transparent;
+  --tint-r: 34; --tint-g: 52; --tint-b: 58;
+  --dye-alpha: .27;
+  --dye-mix: 45%;
+  --edge-alpha: .16;
+  --frost-opacity: .06;
+  --spot-radius: 320px;
+  --spot-peak: .08;
+  --dye-scale: 1;
+  --glass-blur-radius: 20px;
+  --motion-ease: cubic-bezier(.2,.7,.25,1);
+  --ag-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.6'/%3E%3C/svg%3E");
+  /* 无 JS 兜底；运行时由 sceneToCss(scene) 同源覆盖 */
+  --shell-light:
+    radial-gradient(ellipse 40% 40% at 36% 64%, rgb(122 94 132 / 30%) 0%, rgb(122 94 132 / 18.6%) 38%, transparent 100%),
+    radial-gradient(ellipse 56% 56% at 86% 102%, rgb(84 156 128 / 54%) 0%, rgb(84 156 128 / 33.5%) 38%, transparent 100%),
+    radial-gradient(ellipse 48% 48% at 95% 5%, rgb(118 116 182 / 62%) 0%, rgb(118 116 182 / 38.4%) 38%, transparent 100%),
+    radial-gradient(ellipse 54% 54% at 6% 0%, rgb(92 156 172 / 72%) 0%, rgb(92 156 172 / 44.6%) 38%, transparent 100%);
+}
+
+[data-material='softglass'][data-scheme='dark'] {
+  --glass-blur: blur(18px) saturate(135%);
+  --glass-blur-heavy: blur(24px) saturate(145%);
+  --glass-bg-strong: rgb(48 62 70 / 82%);
+  --glass-bg-elevated: rgb(46 58 66 / 72%);
+  --glass-shadow: inset 0 1px 0 rgb(255 255 255 / 6%), inset 0 0 0 1px rgb(255 255 255 / 4%), 0 1px 2px rgb(0 0 0 / 24%), 0 8px 24px rgb(0 0 0 / 20%);
+  --glass-floating-shadow: inset 0 1px 0 rgb(255 255 255 / 9%), inset 0 0 0 1px rgb(255 255 255 / 6%), 0 12px 32px rgb(0 0 0 / 34%), 0 2px 8px rgb(0 0 0 / 24%);
+  --glass-mask: rgb(0 0 0 / 55%);
+  --card-shadow: var(--glass-shadow);
+}
+
+[data-material='softglass'][data-scheme='light'] {
+  --glass-blur: blur(18px) saturate(125%);
+  --glass-blur-heavy: blur(24px) saturate(135%);
+  --glass-bg-strong: rgb(250 251 253 / 86%);
+  --glass-bg-elevated: rgb(252 253 255 / 76%);
+  --glass-shadow: inset 0 1px 0 rgb(255 255 255 / 85%), inset 0 0 0 1px rgb(255 255 255 / 50%), 0 1px 2px rgb(28 40 52 / 6%), 0 8px 24px rgb(28 40 52 / 8%);
+  --glass-floating-shadow: inset 0 1px 0 rgb(255 255 255 / 92%), inset 0 0 0 1px rgb(255 255 255 / 60%), 0 12px 32px rgb(28 40 52 / 14%), 0 2px 8px rgb(28 40 52 / 6%);
+  --glass-mask: rgb(28 40 52 / 28%);
+  --card-shadow: var(--glass-shadow);
+  /* 白底防守：如实还原「变淡」，禁止加深遮罩或加 blur */
+  --frost-opacity: .09; --edge-alpha: .05; --spot-peak: .05; --glass-blur-radius: 16px;
+  --shell-light:
+    radial-gradient(ellipse 72% 72% at 86% 100%, rgb(216 226 234 / 34%) 0%, transparent 100%),
+    radial-gradient(ellipse 62% 62% at 92% 8%, rgb(205 216 230 / 38%) 0%, transparent 100%),
+    radial-gradient(ellipse 70% 70% at 10% 0%, rgb(255 255 255 / 88%) 0%, transparent 100%);
+}
+
+/* resize 拖拽期抑制染色过渡，停手后移除 */
+.is-tint-instant .sg-surface { transition: none !important; }

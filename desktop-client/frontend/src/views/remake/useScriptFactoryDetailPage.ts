@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import type { StoryboardProject } from '../../../../shared/materials'
 import { storyboardOriginal, newPipelineProject, pipelineGenre, pipelineVideoPresets, workflowInProgress,
-  type PipelineProject, type StoryboardWorkflow, type WorkflowLimit, type WorkflowSummary } from '../../../../shared/storyboard-workflow'
+  type PipelineProject, type SourceEpisodeFormat, type StoryboardWorkflow, type WorkflowLimit, type WorkflowSummary } from '../../../../shared/storyboard-workflow'
 import { sourceStyle, systemStyles, type StylePreset } from '../../../../shared/style-presets'
 import { materialRequest } from '../../api/materials'
 import { mediaRequest } from '../../api/media'
@@ -14,6 +14,20 @@ import type ProjectAssetPanel from './ProjectAssetPanel.vue'
 import { useRemakeLibrary } from './useRemakeLibrary'
 
 const defaultReverseBudgetMicros = 10_000_000
+const standardVideoSizes = [[3840, 2160], [2560, 1440], [1920, 1080], [1280, 720], [960, 540], [640, 360]] as const
+const genreAdaptationNotes: Record<string, string> = {
+  都市: '保留主角的职业动机和利益冲突，把背景交代融入具体的选择和行动。',
+  古装: '保留礼制、身份和权力关系。合并功能重复的场次，同时交代关键人物如何得知消息。',
+  甜宠: '用具体行动表现关系升温，压缩重复误会，保留感情转折的铺垫。',
+  逆袭: '保留受挫、积累和反击的因果链。开场尽早交代主角困境，每集结尾推进反击或揭开一个新阻碍。',
+  悬疑: '保留支撑真相的关键线索和出现顺序。每集解答一个小疑问，再留下下一集需要追查的问题。',
+  家庭: '保留亲属关系和冲突根源。用行动体现立场变化，合并表达同一矛盾的争吵。',
+  奇幻: '尽早用事件展示世界规则和能力代价。保留规则首次出现及后续兑现的镜头。',
+  科幻: '用角色的选择和后果解释关键技术规则，压缩说明性台词，保留技术限制。',
+  喜剧: '保留铺垫、包袱及人物反应，缩短解释台词，避免过早揭开反转。',
+  年代: '保留推动剧情的时代限制，用场景、器物和人物行动交代背景。',
+  武侠: '保留门派立场与恩怨因果，明确打斗的目的、空间关系和结果。',
+}
 
 /**
  * 剧本工厂详情页的状态与请求。
@@ -34,8 +48,32 @@ export function useScriptFactoryDetailPage() {
   const selection = (episode: string) => ({ dramaId, outputId: storyboardOriginal, episode })
   /** 当前剧目的流水线项目。进入页面时读取，保存项目信息或视频参数后更新。 */
   const project = ref(newPipelineProject(''))
-  const suggestedGenre = computed(() => pipelineGenre({ ...project.value, genre: '' }))
-  const currentGenre = computed(() => project.value.genre || suggestedGenre.value)
+  const sourceFormats = ref<SourceEpisodeFormat[]>([])
+  const formatsLoading = ref(false)
+  const formatsByEpisode = computed(() => new Map(sourceFormats.value.map((format) => [format.episode, format])))
+  const formatLabel = ({ ratio, width, height }: SourceEpisodeFormat) => `${ratio} · ${width} × ${height}`
+  const sourceFormatLabel = computed(() => {
+    let approximate = false
+    const labels = new Set(sourceFormats.value.map((format) => {
+      const { ratio, width, height } = format
+      if (ratio !== '16:9' && ratio !== '9:16') return formatLabel(format)
+      const landscape = ratio === '16:9'
+      const standard = standardVideoSizes.find(([w, h]) => landscape
+        ? Math.abs(width - w) <= 4 && Math.abs(height - h) <= 4
+        : Math.abs(height - w) <= 4 && Math.abs(width - h) <= 4)
+      if (!standard) return formatLabel(format)
+      const [standardWidth, standardHeight] = landscape ? standard : [standard[1], standard[0]]
+      approximate ||= width !== standardWidth || height !== standardHeight
+      return formatLabel({ ...format, width: standardWidth, height: standardHeight })
+    }))
+    if (labels.size > 1) return '原片规格不统一'
+    if (labels.size === 1) {
+      const label = [...labels][0]!
+      const prefix = sourceFormats.value.length < episodes.value.length ? '已识别 · ' : '原片 · '
+      return prefix + (approximate ? label.replace(' · ', ' · 约 ') : label)
+    }
+    return formatsLoading.value ? '正在读取原片规格' : '原片规格待识别'
+  })
   /** 项目信息弹窗草稿。打开弹窗时从 project 复制，保存成功或关闭后不再单独保留。 */
   const draft = ref<PipelineProject>()
   const stylePresets = ref<StylePreset[]>([])
@@ -44,6 +82,36 @@ export function useScriptFactoryDetailPage() {
   const stylesError = ref('')
   /** 各分集工作流摘要。refreshRuns 按剧集顺序覆盖；页面已卸载或有更新的请求返回时丢弃结果。 */
   const runs = ref<WorkflowSummary[]>([])
+  const detectedGenre = computed(() => {
+    const genres = new Set(runs.value.flatMap(({ sourceProfile }) => sourceProfile?.genre ? [sourceProfile.genre] : []))
+    return genres.size === 1 ? [...genres][0] : undefined
+  })
+  const suggestedGenre = computed(() => detectedGenre.value || pipelineGenre({ ...project.value, genre: '' }))
+  const currentGenre = computed(() => project.value.genre || suggestedGenre.value)
+  const genreOrigin = computed(() => project.value.genre ? '手动设置'
+    : detectedGenre.value || project.value.detectedGenre ? '原片分析' : suggestedGenre.value ? '根据剧名推测' : '')
+  const sourceLook = computed(() => {
+    const counts = new Map<string, number>()
+    for (const { sourceProfile } of runs.value) {
+      for (const label of sourceProfile?.look ?? []) counts.set(label, (counts.get(label) ?? 0) + 1)
+    }
+    return [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([label]) => label).join(' · ')
+  })
+  const adaptationSuggestions = computed(() => {
+    const genre = draft.value?.genre.trim() || suggestedGenre.value
+    const notes = Object.hasOwn(genreAdaptationNotes, genre) ? genreAdaptationNotes[genre] : undefined
+    return [
+      { title: notes ? `${genre}题材` : '保留主线',
+        notes: notes ?? '保留主角动机、关键冲突与剧情反转，合并重复铺垫，保留重要事件之间的因果关系。' },
+      { title: '压缩开场', notes: '将本集的主要冲突提前，用人物行动交代必要背景，合并重复说明，每集结尾保留一个有明确指向的悬念。' },
+      { title: '稳定制作', notes: '减少只出现一次的配角和场景，优先复用关键布景、服装和道具。保留影响剧情的动作、物件和人物关系。' },
+    ]
+  })
+  function appendAdaptation(notes: string) {
+    if (!draft.value || draft.value.adaptationNotes.includes(notes)) return
+    const next = [draft.value.adaptationNotes.trim(), notes].filter(Boolean).join('\n')
+    if (next.length <= 2500) draft.value.adaptationNotes = next
+  }
   const episodeRuns = computed(() => {
     const records = new Map(runs.value.map((run) => [run.episode, run]))
     return episodes.value.map((episode) => ({ episode, run: records.get(episode.name) }))
@@ -132,6 +200,7 @@ export function useScriptFactoryDetailPage() {
   let scriptVersion = 0
   let productVersion = 0
   let runVersion = 0
+  let formatVersion = 0
   /** 页面已卸载。置位后停止轮询，并忽略其后返回的请求结果。 */
   let disposed = false
   /**
@@ -221,6 +290,19 @@ export function useScriptFactoryDetailPage() {
     outputPanel.value?.scrollIntoView({ block: 'start' })
   }
 
+  async function refreshFormats() {
+    const version = ++formatVersion
+    formatsLoading.value = true
+    try {
+      const formats = await materialRequest('controller/materials/sourceEpisodeFormats', { dramaId })
+      if (!disposed && version === formatVersion) sourceFormats.value = formats
+    } catch {
+      if (!disposed && version === formatVersion) sourceFormats.value = []
+    } finally {
+      if (!disposed && version === formatVersion) formatsLoading.value = false
+    }
+  }
+
   async function chooseRoleAsset(roleName: string) {
     productOpen.value = false
     await showProjectAssets()
@@ -231,6 +313,7 @@ export function useScriptFactoryDetailPage() {
     error.value = ''
     await load(reloadSource)
     if (!drama.value?.available || disposed) return
+    void refreshFormats()
     try {
       project.value = await materialRequest('controller/materials/readPipelineProject', { dramaId })
     } catch (cause) {
@@ -283,6 +366,7 @@ export function useScriptFactoryDetailPage() {
       if (updated && !disposed) {
         if (imported.value) accept(updated)
         else await production.readLibrary()
+        if (!disposed) void refreshFormats()
       }
     } catch (cause) {
       void message.error(errorMessage(cause))
@@ -550,7 +634,10 @@ export function useScriptFactoryDetailPage() {
   watch(header, (element, _, onCleanup) => {
     const scrollArea = element?.closest('.page-content')
     if (!scrollArea) return
-    const updateHeader = () => { compactHeader.value = scrollArea.scrollTop > 24 }
+    const updateHeader = () => {
+      if (scrollArea.scrollTop > 36) compactHeader.value = true
+      else if (scrollArea.scrollTop < 12) compactHeader.value = false
+    }
     updateHeader()
     scrollArea.addEventListener('scroll', updateHeader, { passive: true })
     onCleanup(() => scrollArea.removeEventListener('scroll', updateHeader))
@@ -569,14 +656,14 @@ export function useScriptFactoryDetailPage() {
   onUnmounted(() => { disposed = true; window.clearInterval(timer) })
 
   return {
-    adding, addEpisodes, assetPanel, budget, canExport, chooseRoleAsset, closeScript, closesTarget,
+    adaptationSuggestions, adding, addEpisodes, appendAdaptation, assetPanel, budget, canExport, chooseRoleAsset, closeScript, closesTarget,
     compactHeader, complete, control, currentGenre, demo, download, draft, draftStyleKey, drama, dramaId,
     eligible, episodeLabel, episodeRuns, episodes, error, exportEpisode, exportFinal, exportOpen, exportOptions, exportOriginal,
-    fullAdaptation, fullOriginal, header, image, imported, infoOpen, labels, logOpen, minBudget, openExport,
+    formatsByEpisode, formatsLoading, fullAdaptation, fullOriginal, genreOrigin, header, image, imported, infoOpen, labels, logOpen, minBudget, openExport,
     openInfo, openReverse, openStage, outputPanel, positionVideo, previewScriptShot, previewSource, product, productOpen, productPending, productTab,
     production, project, projectStyle, ratioOptions, readError, readerCanSave, reading, readProduct, readScript,
     refresh, refreshing, repeat, reverseEpisode, reverseOpen, reverseView, runs, running, runReverse, runStage, saveInfo, saveScript, saving, scriptEpisode, scriptOpen,
-    scriptChanges, scriptRevision, scriptShot, scriptShotOptions, scriptText, scriptTitle, selectedEpisodes, shareOpen, shareProject, showProjectAssets, sourceOpen,
+    scriptChanges, scriptRevision, scriptShot, scriptShotOptions, scriptText, scriptTitle, selectedEpisodes, shareOpen, shareProject, showProjectAssets, sourceFormatLabel, sourceLook, sourceOpen,
     stageStatus, stageStyles, statusText, styleOptions, stylesError, stylesLoading, suggestedGenre, tab,
     target, targetOptions, title, totals, updateProduct, updateVideo, video, videoPresets, working,
   }

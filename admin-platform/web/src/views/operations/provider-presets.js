@@ -36,6 +36,7 @@ export const executionAdapterNames = {
     VOLC_MEDIAKIT: 'AI MediaKit',
     VOLC_ASR: '豆包语音',
     VOLC_ARK_RESPONSES: '火山方舟 Responses',
+    VOLC_ARK_IMAGES: '火山方舟 Seedream',
     VOLC_VISUAL: '火山智能视觉',
     ALIYUN_FILETRANS: '阿里云录音文件识别',
     ALIYUN_DRAMA: '阿里云 ADB 视频分镜',

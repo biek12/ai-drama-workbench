@@ -45,6 +45,7 @@ const handlers = new Map<string, (input: unknown) => unknown>([
   ['controller/styles/polish', (input) => wrap(polishPreviewStyle(input as StyleOperations['controller/styles/polish'][0]))],
   ['controller/styles/discardPolish', (input) => wrap(discardPreviewStyle(input as StyleOperations['controller/styles/discardPolish'][0]))],
   ['controller/assets/list', () => wrap(previewAssets())],
+  ['controller/assets/projectJobs', () => wrap([])],
   ['controller/assets/read', (input) => wrap(previewAsset(input as AssetOperations['controller/assets/read'][0]))],
   ['controller/assets/create', (input) => wrap(createPreviewAsset(input as AssetOperations['controller/assets/create'][0]))],
   ['controller/assets/edit', (input) => wrap(editPreviewAsset(input as AssetOperations['controller/assets/edit'][0]))],
@@ -110,6 +111,7 @@ const handlers = new Map<string, (input: unknown) => unknown>([
     const drama = previewDrama({ id: dramaId })?.drama
     return wrap(readDemoPipelineProject(dramaId, drama?.outputTitle || drama?.name || ''))
   }],
+  ['controller/materials/sourceEpisodeFormats', () => wrap([])],
   ['controller/materials/listPipelineTitles', () => wrap(Object.fromEntries(
     previewLibrary().dramas.map(({ id, outputTitle, name }) => [id, readDemoPipelineProject(id, outputTitle || name).title]),
   ))],

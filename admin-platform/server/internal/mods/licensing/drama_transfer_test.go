@@ -293,7 +293,6 @@ func TestDramaSignedTransferAndSettlement(t *testing.T) {
 	call("POST", taskPath+"/ai-jobs", gin.H{"quote_id": quote.ID, "confirmed": true}, 200, &job)
 	const providerJob = "fixture-amk"
 	var submissions, polls, archiveDownloads int
-	statusUnavailable := false
 	service.externalHTTP = &http.Client{Transport: fileTestTransport(func(req *http.Request) (*http.Response, error) {
 		var payload []byte
 		switch req.URL.Path {
@@ -319,9 +318,6 @@ func TestDramaSignedTransferAndSettlement(t *testing.T) {
 			payload = []byte(`{"success":true,"task_id":"fixture-amk"}`)
 		case "/api/v1/tasks/" + providerJob:
 			polls++
-			if statusUnavailable {
-				return nil, fmt.Errorf("temporary upstream outage")
-			}
 			if polls < 3 {
 				payload = []byte(`{"success":true,"task_id":"fixture-amk","status":"running"}`)
 			} else {
@@ -366,15 +362,7 @@ func TestDramaSignedTransferAndSettlement(t *testing.T) {
 		heartbeat.ProviderState == nil || *heartbeat.ProviderState != "running" {
 		t.Fatal("a confirmed running job was timed out", err)
 	}
-	statusUnavailable = true
-	tick(4, true)
-	var stalled jobDetails
-	call("GET", desktop+"/ai-jobs/"+job.ID, nil, 200, &stalled)
-	if stalled.State != "reconciling" {
-		t.Fatalf("expected a stopped observation, got %s", stalled.State)
-	}
-	statusUnavailable = false
-	call("POST", desktop+"/ai-jobs/"+job.ID+"/resume-observation", gin.H{}, 200, nil)
+	tick(4, false)
 	tick(5, false)
 	var settled jobDetails
 	call("GET", desktop+"/ai-jobs/"+job.ID, nil, 200, &settled)

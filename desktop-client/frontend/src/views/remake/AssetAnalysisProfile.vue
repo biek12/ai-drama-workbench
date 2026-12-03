@@ -29,8 +29,8 @@ const at = (milliseconds: number) => (milliseconds / 1000).toFixed(2) + ' 秒'
         <template v-if="asset.profile.actor"><dt>演员</dt><dd>{{ asset.profile.actor }}</dd></template>
         <template v-if="asset.profile.gender"><dt>性别</dt><dd>{{ genderNames[asset.profile.gender] ?? asset.profile.gender }}</dd></template>
         <template v-if="asset.profile.age"><dt>年龄段</dt><dd>{{ ageNames[asset.profile.age] ?? asset.profile.age }}</dd></template>
-        <template v-if="asset.profile.description"><dt>角色设定</dt><dd>{{ asset.profile.description }}</dd></template>
-        <template v-if="asset.profile.appearance"><dt>外观</dt><dd>{{ asset.profile.appearance }}</dd></template>
+        <template v-if="asset.profile.description && !asset.profile.episodeNotes?.length"><dt>逆推角色描述</dt><dd>{{ asset.profile.description }}</dd></template>
+        <template v-if="asset.profile.appearance"><dt>原始外观记录</dt><dd>{{ asset.profile.appearance }}</dd></template>
         <template v-if="asset.profile.wardrobe"><dt>服装</dt><dd>{{ asset.profile.wardrobe }}</dd></template>
         <template v-if="asset.profile.position"><dt>画面位置</dt><dd>{{ asset.profile.position }}</dd></template>
         <template v-if="asset.profile.expression"><dt>表情</dt><dd>{{ asset.profile.expression }}</dd></template>
@@ -38,6 +38,12 @@ const at = (milliseconds: number) => (milliseconds / 1000).toFixed(2) + ' 秒'
         <template v-if="asset.profile.action"><dt>动作</dt><dd>{{ asset.profile.action }}</dd></template>
         <template v-if="asset.profile.presence?.length"><dt>识别来源</dt><dd>{{ asset.profile.presence.map((source) => presenceNames[source]).join('、') }}</dd></template>
       </dl>
+      <details v-if="asset.profile.episodeNotes?.length">
+        <summary>分集角色描述</summary>
+        <ul>
+          <li v-for="(note, index) in asset.profile.episodeNotes" :key="index"><strong>{{ note.episode }}</strong> · {{ note.description }}</li>
+        </ul>
+      </details>
       <details v-if="asset.profile.voices.length">
         <summary>声音与对白表现 · {{ asset.profile.voices.length }} 条</summary>
         <ul>
@@ -50,10 +56,11 @@ const at = (milliseconds: number) => (milliseconds / 1000).toFixed(2) + ' 秒'
         <summary>逐镜出场记录 · {{ asset.profile.appearances.length }} 条</summary>
         <ol>
           <li v-for="(entry, index) in asset.profile.appearances" :key="index">
-            <strong>{{ at(entry.startMs) }}–{{ at(entry.endMs) }}</strong>
+            <strong>{{ entry.episode ? entry.episode + ' · ' : '' }}{{ at(entry.startMs) }}–{{ at(entry.endMs) }}</strong>
             <dl>
               <template v-if="entry.description"><dt>人物表现</dt><dd>{{ entry.description }}</dd></template>
               <template v-if="entry.appearance"><dt>外观与服装</dt><dd>{{ entry.appearance }}</dd></template>
+              <template v-if="entry.wardrobe"><dt>装造</dt><dd>{{ entry.wardrobe }}</dd></template>
               <template v-if="entry.position"><dt>画面位置</dt><dd>{{ entry.position }}</dd></template>
               <template v-if="entry.expression"><dt>表情</dt><dd>{{ entry.expression }}</dd></template>
               <template v-if="entry.microExpression"><dt>微表情</dt><dd>{{ entry.microExpression }}</dd></template>

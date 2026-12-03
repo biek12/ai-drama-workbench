@@ -44,7 +44,8 @@ function frameEvidence(value: StoryboardWorkflow, shotImages: Record<string, { m
     const segments = scene.shotIds.flatMap((id): DramaAnalysisSegment[] => {
       const shot = shots.get(id)
       return shot ? [{ id, startMs: Math.round(shot.beginSeconds! * 1000), endMs: Math.round(shot.endSeconds! * 1000),
-        characterIds: shot.characters, description: shot.description, image: shotImages[id]?.main }] : []
+        characterIds: shot.characters, appearances: shot.characterEvidence?.map(({ characterId, wardrobe }) => ({ personId: characterId, wardrobe })),
+        description: shot.description, image: shotImages[id]?.main }] : []
     })
     if (!segments.length) return []
     return [{ id: scene.id, title: scene.title, location: scene.location, description: shots.get(segments[0]!.id)?.scene,
@@ -92,8 +93,7 @@ export function importDramaEpisode(value: StoryboardWorkflow, license: string, d
     const references = faceImages.length ? faceImages : frames
     const roleName = limited(name, 80)
     sources.push({ id, kind: 'person', name: roleName, analysisSource,
-      description: limited([details.appearance, details.wardrobe, details.description, ...(!details.appearance && !details.description
-        ? voices.map(({ description }) => description).filter(Boolean).slice(0, 2) : [])].filter(Boolean).join('\n'), 2000),
+      description: limited([details.appearance, details.wardrobe].filter(Boolean).join('\n'), 2000),
       profile: { ...details, appearances, voices }, originalReferences: references })
     personIds.set(providerId, id)
   }

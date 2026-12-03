@@ -5,8 +5,18 @@
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0, minimum-scale=1.0" />
     <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background-color: #dfe7f1;
+        background-image:
+          radial-gradient(ellipse 56% 64% at 14% 8%, rgb(255 247 234 / 88%), transparent 70%),
+          radial-gradient(ellipse 62% 72% at 88% 4%, rgb(164 204 246 / 74%), transparent 68%),
+          radial-gradient(ellipse 54% 62% at 52% 48%, rgb(216 236 250 / 70%), transparent 72%);
+      }
       #loadingPage {
-        background-color: #dedede;
+        background-color: #dfe7f1;
         font-size: 12px;
       }
       .base {
@@ -26,10 +36,10 @@
       .loading {
         display: block;
         font-size: 0;
-        color: #06b359;
+        color: #2f5a8c;
       }
       .loading.la-dark {
-        color: #07C160;
+        color: #2f5a8c;
       }
       .loading > div {
         display: inline-block;

@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { PlusOutlined, UserOutlined } from '@ant-design/icons-vue'
-import { App } from 'ant-design-vue'
+import { App, Drawer as ADrawer, Image as AImage, Segmented as ASegmented } from 'ant-design-vue'
 import { computed, onMounted, ref } from 'vue'
 import { assetBindingKey, assetKinds, assetRoleKey } from '../../../../shared/personal-assets'
-import type { AssetBindingChange, PersonalAsset, ProjectAssetBinding } from '../../../../shared/personal-assets'
-import ProjectSourceAssets from './ProjectSourceAssets.vue'
+import type { AssetBindingChange, AssetDetail, PersonalAsset, ProjectAssetBinding } from '../../../../shared/personal-assets'
 import { assetRequest } from '../../api/personal-assets'
 import { errorMessage } from '../../api/settings'
 import RouteButton from '../../components/RouteButton.vue'
@@ -24,7 +23,13 @@ const kind = ref<ProjectAssetBinding['kind']>('person')
 const picked = ref<PersonalAsset>()
 const replacing = ref<ProjectAssetBinding>()
 const lockedRole = ref(false)
+const inspected = ref<ProjectAssetBinding>()
+const detail = ref<AssetDetail>()
+const detailLoading = ref(false)
+const detailError = ref('')
+const promoting = ref(false)
 let loadVersion = 0
+let detailVersion = 0
 const options = (['person', 'scene', 'prop', 'costume'] as const).map((value) => ({ value, label: assetKinds[value].label }))
 const candidates = computed(() => library.value.filter((asset) => asset.kind === kind.value && asset.reviewed &&
   (!asset.projectId || asset.projectId === props.dramaId) &&
@@ -33,6 +38,10 @@ const candidates = computed(() => library.value.filter((asset) => asset.kind ===
 const canSave = computed(() => !!picked.value && (picked.value.kind !== 'person' || !!(picked.value.roleName || role.value.trim())))
 const selectedRole = computed(() => picked.value?.roleName || role.value)
 const libraryLink = computed(() => ({ name: RouteName.personalAssets, query: { drama: props.dramaId, role: role.value.trim() || undefined } }))
+const generated = computed(() => library.value.flatMap((asset): ProjectAssetBinding[] =>
+  asset.projectId === props.dramaId && asset.originalSource && asset.kind !== 'face' && asset.reviewed
+    ? [{ dramaId: props.dramaId, asset: { id: asset.id, version: asset.version }, kind: asset.kind, name: asset.name, cover: asset.cover,
+        roleName: asset.roleName, projectSource: asset.projectSource }] : []))
 
 async function load() {
   const version = ++loadVersion
@@ -75,6 +84,42 @@ function changeKind() {
 const latest = (binding: ProjectAssetBinding) => library.value.find((asset) => asset.id === binding.asset.id && asset.reviewed && asset.version > binding.asset.version)
 const assetLink = (binding: ProjectAssetBinding) => ({ name: RouteName.personalAssets,
   query: { drama: props.dramaId, asset: binding.asset.id, version: String(binding.asset.version) } })
+
+async function inspectAsset(binding: ProjectAssetBinding) {
+  const version = ++detailVersion
+  inspected.value = binding
+  detail.value = undefined
+  detailError.value = ''
+  detailLoading.value = true
+  try {
+    const asset = await assetRequest('controller/assets/read', binding.asset)
+    if (version === detailVersion) detail.value = asset
+  } catch (cause) {
+    if (version === detailVersion) detailError.value = errorMessage(cause)
+  } finally {
+    if (version === detailVersion) detailLoading.value = false
+  }
+}
+
+function closeDetails() {
+  ++detailVersion
+  inspected.value = undefined
+}
+
+function promote() {
+  const asset = detail.value
+  if (!asset) return
+  modal.confirm({ title: '提升为通用资产？', content: '将为素材资产库创建一份可供其他剧目选用的副本。', okText: '提升为通用资产', cancelText: '取消',
+    async onOk() {
+      promoting.value = true
+      try {
+        await assetRequest('controller/assets/promote', { id: asset.id, version: asset.version })
+        await load()
+        void message.success('已保存通用素材')
+      } catch (cause) { void message.error(errorMessage(cause)) }
+      finally { promoting.value = false }
+    } })
+}
 
 async function save(input: AssetBindingChange) {
   if (saving.value) return
@@ -126,12 +171,11 @@ function remove(binding: ProjectAssetBinding) {
 }
 
 onMounted(() => void load())
-defineExpose({ openPicker })
+defineExpose({ openPicker, load })
 </script>
 
 <template>
   <section class="project-assets" aria-labelledby="project-assets-heading">
-    <ProjectSourceAssets :drama-id="dramaId" />
     <div class="project-assets-line">
       <h3 id="project-assets-heading">本剧引用的资产</h3>
       <a-button type="primary" @click="openPicker()"><PlusOutlined aria-hidden="true" /> 从资产库选用</a-button>
@@ -148,23 +192,65 @@ defineExpose({ openPicker })
           <div><strong>{{ binding.roleName ?? binding.name }}</strong><p>{{ assetKinds[binding.kind].label }} · {{ binding.name }} · v{{ binding.asset.version }}</p></div>
         </div>
         <a-space wrap>
-          <RouteButton size="small" :to="assetLink(binding)">查看素材</RouteButton>
+          <a-button size="small" @click="inspectAsset(binding)">查看素材</a-button>
           <a-button v-if="latest(binding)" size="small" :disabled="saving" @click="upgrade(binding)">更新到 v{{ latest(binding)?.version }}</a-button>
           <a-button v-if="binding.kind === 'person'" size="small" :disabled="saving" @click="openPicker('', binding)">更换角色素材</a-button>
           <a-button type="text" size="small" danger :disabled="saving" @click="remove(binding)">移除</a-button>
         </a-space>
       </div>
     </a-spin>
+    <h3>本剧生成的素材</h3>
+    <a-spin :spinning="loading">
+      <a-empty v-if="!generated.length && !loading" description="生成结果确认入库后会显示在这里" :image-style="{ height: '38px' }" />
+      <div v-for="binding in generated" :key="binding.asset.id" class="project-assets-row">
+        <div class="project-assets-subject">
+          <img v-if="binding.cover" :src="binding.cover" alt="" />
+          <div><strong>{{ binding.name }}</strong><p>{{ assetKinds[binding.kind].label }} · v{{ binding.asset.version }}</p></div>
+        </div>
+        <a-button size="small" @click="inspectAsset(binding)">查看素材</a-button>
+      </div>
+    </a-spin>
   </section>
+
+  <a-drawer :open="!!inspected" :title="inspected?.name" width="min(520px, 100%)" @close="closeDetails">
+    <template #extra>
+      <a-space wrap>
+        <a-button v-if="detail?.projectId === dramaId && detail.reviewed" size="small" :loading="promoting" @click="promote">提升为通用资产</a-button>
+        <RouteButton v-if="inspected" type="link" size="small" :to="assetLink(inspected)">打开资产库</RouteButton>
+      </a-space>
+    </template>
+    <a-spin :spinning="detailLoading">
+      <a-alert v-if="detailError && inspected" show-icon type="error" :message="detailError">
+        <template #action><a-button size="small" @click="inspectAsset(inspected)">重试</a-button></template>
+      </a-alert>
+      <template v-if="detail">
+        <a-descriptions :column="1" size="small">
+          <a-descriptions-item label="类型">{{ assetKinds[detail.kind].label }}</a-descriptions-item>
+          <a-descriptions-item label="版本">v{{ detail.version }} · {{ detail.reviewed ? '已核对' : '待核对' }}</a-descriptions-item>
+          <a-descriptions-item v-if="inspected?.roleName" label="剧中角色">{{ inspected.roleName }}</a-descriptions-item>
+          <a-descriptions-item v-if="detail.originalSource" label="原片分集">{{ detail.originalSource.episode }}</a-descriptions-item>
+          <a-descriptions-item label="设定"><span class="asset-detail-description">{{ detail.description || '暂无设定' }}</span></a-descriptions-item>
+        </a-descriptions>
+        <div class="asset-detail-images">
+          <figure v-if="detail.portrait"><AImage :src="detail.portrait" alt="形象照" /><figcaption>形象照</figcaption></figure>
+          <template v-for="(view, index) in detail.views" :key="index">
+            <figure v-if="view">
+              <AImage :src="view" :alt="assetKinds[detail.kind].angles[index]" />
+              <figcaption>{{ assetKinds[detail.kind].angles[index] }}</figcaption>
+            </figure>
+          </template>
+          <figure v-if="detail.cover && !detail.portrait && !detail.views.some(Boolean)"><AImage :src="detail.cover" alt="封面" /><figcaption>封面</figcaption></figure>
+        </div>
+      </template>
+    </a-spin>
+  </a-drawer>
 
   <a-modal v-model:open="open" :title="replacing ? '更换角色素材' : '从资产库选用'" width="min(760px, calc(100vw - 32px))"
     :ok-text="replacing ? '更换素材' : '用于本剧'" cancel-text="取消" :confirm-loading="saving"
     :ok-button-props="{ disabled: !canSave || loading }" @ok="confirmSelection">
     <div class="asset-picker">
       <div class="project-assets-line">
-        <a-radio-group v-model:value="kind" :disabled="lockedRole" aria-label="选用资产类别" @change="changeKind">
-          <a-radio-button v-for="item in options" :key="item.value" :value="item.value">{{ item.label }}</a-radio-button>
-        </a-radio-group>
+        <ASegmented v-model:value="kind" :options="options" :disabled="lockedRole" aria-label="选用资产类别" @change="changeKind" />
         <a-input v-model:value="keyword" allow-clear placeholder="搜索名称或设定" aria-label="搜索可选资产" class="asset-picker-search" />
       </div>
       <a-alert v-if="error" type="warning" :message="error" />
@@ -294,5 +380,17 @@ defineExpose({ openPicker })
 }
 .asset-picker :deep(.ant-form-item) {
   margin-bottom: 0;
+}
+.asset-detail-description {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.asset-detail-images {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr));
+  gap: var(--sp-2);
+}
+.asset-detail-images figure {
+  margin: 0;
 }
 </style>

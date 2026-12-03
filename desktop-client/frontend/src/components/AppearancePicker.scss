@@ -42,20 +42,24 @@
 .appearance-current {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 12px;
 }
 .appearance-current i {
+  flex-shrink: 0;
   width: 9px;
   height: 9px;
   border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
   border-radius: 50%;
 }
 .appearance-chevron {
-  font-size: 10px;
+  font-size: 12px;
 }
 .appearance-panel {
-  width: min(360px, calc(100vw - 46px));
+  width: min(388px, calc(100vw - 46px));
   padding: var(--sp-1);
   color: var(--ink-900);
 }
@@ -75,7 +79,7 @@
 }
 .appearance-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--sp-2);
 }
 .appearance-system, .appearance-option {
@@ -95,6 +99,15 @@
   padding: var(--sp-2);
   text-align: left;
   font-size: 13px;
+}
+.appearance-system .appearance-system-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.appearance-system .appearance-system-label small {
+  color: var(--ink-500);
+  font-size: 12px;
 }
 .appearance-system .appearance-check {
   margin-inline-start: auto;
@@ -158,8 +171,78 @@
   border-radius: 2px;
   background: var(--sample-surface);
 }
+.appearance-option[data-theme-choice='glow'] .appearance-preview {
+  background:
+    radial-gradient(ellipse at 18% 12%, rgb(198 229 240 / 85%), transparent 66%),
+    radial-gradient(ellipse at 92% 8%, rgb(186 212 244 / 85%), transparent 72%),
+    #e6ecf3;
+}
+.appearance-option[data-theme-choice='glow'] .appearance-preview::before {
+  background: rgb(255 255 255 / 35%);
+}
+.appearance-option[data-theme-choice='glow'] .appearance-preview i {
+  background: transparent;
+  border-bottom-color: transparent;
+}
 .appearance-option[data-theme-choice='glow'] .appearance-preview b {
-  background: linear-gradient(135deg, #ffddd8, #efe4fb 55%, #d5e5ff);
+  border-color: rgb(255 255 255 / 88%);
+  background: rgb(255 255 255 / 74%);
+  box-shadow: 0 2px 6px rgb(26 48 82 / 10%);
+}
+/* 柔光玻璃：静态快照体现「自染玻璃 + 深/浅 chrome 机身」——背景多色渗透 + 半透明卡 + inset 顶边高光。
+   非实时取色，保持面板轻量；现有 8 项预览规则一字不动。 */
+.appearance-option[data-theme-choice^='softglass'] .appearance-preview::before {
+  background: var(--sample-chrome);
+}
+.appearance-option[data-theme-choice^='softglass'] .appearance-preview i {
+  background: transparent;
+  border-bottom-color: transparent;
+}
+.appearance-option[data-theme-choice^='softglass'] .appearance-preview b {
+  border: 0;
+  background: rgb(52 72 80 / 54%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 26%), inset 0 0 0 1px rgb(255 255 255 / 10%), 0 2px 6px rgb(0 0 0 / 22%);
+}
+.appearance-option[data-theme-choice='softglass-light'] .appearance-preview {
+  background:
+    radial-gradient(ellipse at 10% 0%, rgb(255 255 255 / 92%), transparent 70%),
+    radial-gradient(ellipse at 92% 8%, rgb(205 216 230 / 62%), transparent 72%),
+    radial-gradient(ellipse at 86% 100%, rgb(216 226 234 / 56%), transparent 74%),
+    #eceef1;
+}
+.appearance-option[data-theme-choice='softglass-light'] .appearance-preview b {
+  background: rgb(255 255 255 / 78%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 90%), inset 0 0 0 1px rgb(255 255 255 / 55%), 0 2px 6px rgb(28 40 52 / 8%);
+}
+.appearance-option[data-theme-choice='softglass-dark'] .appearance-preview {
+  background:
+    radial-gradient(ellipse at 6% 0%, rgb(92 156 172 / 72%), transparent 64%),
+    radial-gradient(ellipse at 95% 5%, rgb(118 116 182 / 62%), transparent 62%),
+    radial-gradient(ellipse at 86% 100%, rgb(84 156 128 / 54%), transparent 68%),
+    #12191d;
+}
+.appearance-option[data-theme-choice='softglass-color'] .appearance-preview {
+  background:
+    radial-gradient(ellipse at 16% 18%, rgb(184 85 66 / 82%), transparent 68%),
+    radial-gradient(ellipse at 84% 26%, rgb(61 124 120 / 80%), transparent 70%),
+    radial-gradient(ellipse at 56% 94%, rgb(107 91 138 / 74%), transparent 74%),
+    #2a2c32;
+}
+.appearance-option[data-theme-choice='softglass-color'] .appearance-preview b {
+  background: rgb(120 84 84 / 42%);
+}
+.appearance-option[data-theme-choice='softglass-wallpaper'] .appearance-preview {
+  background:
+    radial-gradient(ellipse 78% 70% at 50% 46%, rgb(8 12 16 / 58%), transparent 100%),
+    repeating-linear-gradient(0deg, rgb(255 255 255 / 8%) 0 1px, transparent 1px 8px),
+    repeating-linear-gradient(90deg, rgb(255 255 255 / 8%) 0 1px, transparent 1px 8px),
+    radial-gradient(ellipse at 10% 10%, rgb(72 126 138 / 64%), transparent 60%),
+    radial-gradient(ellipse at 90% 16%, rgb(128 88 132 / 56%), transparent 64%),
+    radial-gradient(ellipse at 72% 92%, rgb(66 104 86 / 48%), transparent 66%),
+    #1a222c;
+}
+.appearance-option[data-theme-choice='softglass-wallpaper'] .appearance-preview b {
+  background: rgb(56 82 90 / 46%);
 }
 @media (max-width: 370px) {
   .appearance-grid {

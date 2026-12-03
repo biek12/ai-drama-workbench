@@ -36,8 +36,7 @@ type dueAIAttempt struct {
 }
 
 const (
-	aiQueueMaxWait  = 30 * time.Minute // Waiting for admission, before any provider submission.
-	aiPollSilence   = 5 * time.Minute  // Consecutive loss of remote status, independent of job runtime.
+	aiPollSilence   = 5 * time.Minute // Consecutive loss of remote status, independent of job runtime.
 	aiSubmitWorkers = 8
 	aiPollWorkers   = 12
 )
@@ -78,9 +77,11 @@ func dueAIAttempts(db *gorm.DB, now time.Time) ([]dueAIAttempt, error) {
 	ranked := db.Table("(?) AS pending", pending).Select(`pending.*,
 		ROW_NUMBER() OVER (PARTITION BY provider_id, capability, model, model_version
 			ORDER BY customer_active + customer_position, created_at, id) AS route_position`)
+	// Admit only into a free concurrency slot. A job that is still waiting keeps its place
+	// until a slot opens; waiting itself is not a failure.
 	var attempts []dueAIAttempt
 	if err := db.Table("(?) AS admitted", ranked).
-		Where("route_position <= concurrency - active OR created_at <= ?", now.Add(-aiQueueMaxWait)).
+		Where("route_position <= concurrency - active").
 		Order("route_position, next_check, id").Limit(aiSubmitWorkers * 4).Scan(&attempts).Error; err != nil {
 		return nil, err
 	}

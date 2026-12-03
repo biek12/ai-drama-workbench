@@ -65,7 +65,7 @@ function episodeProgress(episode: ProductionEpisodeResult): number {
       <a-table-column title="状态" :width="82">
         <template #default="{ record: { episode } }">
           <a-tag :color="productionStateColors[episode.state as ProductionEpisodeResult['state']]">
-            {{ productionStateLabels[episode.state as ProductionEpisodeResult['state']] }}
+            <span class="status-dot"></span>{{ productionStateLabels[episode.state as ProductionEpisodeResult['state']] }}
           </a-tag>
         </template>
       </a-table-column>
@@ -109,8 +109,17 @@ function episodeProgress(episode: ProductionEpisodeResult): number {
 
 .production-episode-list--nested > :deep(.paginated-table-scroll) {
   flex: 0 0 auto;
-  block-size: clamp(120px, calc(100cqh - 186px), 236px);
+  max-block-size: clamp(140px, calc(100cqh - 186px), 280px);
   isolation: isolate;
+}
+
+:root[data-material='softglass'] .production-episode-list {
+  border-color: var(--line);
+  background: rgb(255 255 255 / 3%);
+}
+
+:root[data-material='softglass'][data-scheme='light'] .production-episode-list {
+  background: rgb(255 255 255 / 55%);
 }
 
 .production-episode-table :deep(.ant-table) { margin: 0 !important; }

@@ -252,6 +252,9 @@ function officialPriceText(option) {
 }
 
 function tariffText(cost) {
+    if (cost.input_image_rate_micros) {
+        return '参考图 ' + costYuan(cost.input_image_rate_micros) + ' / 张 · 输出 ' + costYuan(cost.rate_micros) + ' / 张'
+    }
     if (cost.meter === 'tokens') {
         const cached = cost.cached_rate_micros ? ' · 缓存命中 ' + costYuan(cost.cached_rate_micros) : ''
         return '输入 ' + costYuan(cost.rate_micros) + ' · 输出 ' + costYuan(cost.output_rate_micros) + cached + ' / 千 Token'

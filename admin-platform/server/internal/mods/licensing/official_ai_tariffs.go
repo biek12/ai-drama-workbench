@@ -55,6 +55,24 @@ var officialTariffSources = []tariffSource{
 	{arkPriceURL, []tariffRule{
 		arkTariff(arkLiteModel, "doubao-seed-2.1-lite"),
 		arkTariff(arkProModel, "doubao-seed-2.1-pro"),
+		{officialTariffKey{volcArkImages, arkSeedreamModel}, aiRequestMeter, "", func(rows [][]string) (string, string, string) {
+			for _, row := range rows {
+				if len(row) == 3 && row[0] == "doubao-seedream-4-0" && row[1] == "免费" {
+					return row[2], "", ""
+				}
+			}
+			return "", "", ""
+		}},
+		{officialTariffKey{volcArkImages, arkSeedream55}, aiRequestMeter, "", func(rows [][]string) (string, string, string) {
+			for _, row := range rows {
+				if len(row) == 3 && row[0] == "doubao-seedream-5-5" {
+					if price := seedream55FirstTier.FindStringSubmatch(strings.ReplaceAll(row[2], " ", "")); price != nil {
+						return price[1], row[1], ""
+					}
+				}
+			}
+			return "", "", ""
+		}},
 	}},
 	{mediaPriceURL, []tariffRule{
 		mediaEraseTariff("standard", "标准版"),
@@ -95,17 +113,19 @@ var officialTariffSources = []tariffSource{
 func initialOfficialTariffs() officialTariffs {
 	at := time.Date(2026, time.November, 23, 3, 13, 0, 0, time.UTC)
 	return officialTariffs{
-		{volcArkResponses, arkLiteModel}: {AIModelCost{Meter: aiTokenMeter, RateMicros: 800, OutputRateMicros: 2700, CachedRateMicros: 160, SourceURL: arkPriceURL}, at},
-		{volcArkResponses, arkProModel}:  {AIModelCost{Meter: aiTokenMeter, RateMicros: 6000, OutputRateMicros: 30000, CachedRateMicros: 1200, SourceURL: arkPriceURL}, at},
-		{volcMediaKit, "standard"}:       {AIModelCost{Meter: aiDurationMeter, RateMicros: 400000, RateUnit: "minute", SourceURL: mediaPriceURL}, at},
-		{volcMediaKit, "refined"}:        {AIModelCost{Meter: aiDurationMeter, RateMicros: 1000000, RateUnit: "minute", SourceURL: mediaPriceURL}, at},
-		{volcMediaKit, "asr-subtitles"}:  {AIModelCost{Meter: aiDurationMeter, RateMicros: 30000, RateUnit: "minute", SourceURL: mediaPriceURL}, at},
-		{volcMediaKit, "drama-script"}:   {AIModelCost{Meter: aiDurationMeter, RateMicros: 3000000, RateUnit: "minute", SourceURL: mediaPriceURL}, time.Date(2026, time.November, 29, 0, 0, 0, 0, time.UTC)},
-		{volcASR, "volc.seedasr.auc"}:    {AIModelCost{Meter: aiDurationMeter, RateMicros: 800000, RateUnit: "hour", SourceURL: voicePriceURL}, at},
-		{volcASR, "volc.bigasr.auc"}:     {AIModelCost{Meter: aiDurationMeter, RateMicros: 2300000, RateUnit: "hour", SourceURL: voicePriceURL}, at},
-		{volcVisual, volcTextToImage}:    {AIModelCost{Meter: aiRequestMeter, RateMicros: 200000, SourceURL: drawingPriceURL}, at},
-		{volcVisual, volcImageToImage}:   {AIModelCost{Meter: aiRequestMeter, RateMicros: 200000, SourceURL: editingPriceURL}, at},
-		{volcVisual, volcImageEffects}:   {AIModelCost{Meter: aiRequestMeter, RateMicros: 300000, SourceURL: effectsPriceURL}, at},
+		{volcArkResponses, arkLiteModel}:  {AIModelCost{Meter: aiTokenMeter, RateMicros: 800, OutputRateMicros: 2700, CachedRateMicros: 160, SourceURL: arkPriceURL}, at},
+		{volcArkResponses, arkProModel}:   {AIModelCost{Meter: aiTokenMeter, RateMicros: 6000, OutputRateMicros: 30000, CachedRateMicros: 1200, SourceURL: arkPriceURL}, at},
+		{volcArkImages, arkSeedreamModel}: {AIModelCost{Meter: aiRequestMeter, RateMicros: 200000, SourceURL: arkPriceURL}, time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)},
+		{volcArkImages, arkSeedream55}:    {AIModelCost{Meter: aiRequestMeter, RateMicros: 130000, InputImageRateMicros: 50000, SourceURL: arkPriceURL}, time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)},
+		{volcMediaKit, "standard"}:        {AIModelCost{Meter: aiDurationMeter, RateMicros: 400000, RateUnit: "minute", SourceURL: mediaPriceURL}, at},
+		{volcMediaKit, "refined"}:         {AIModelCost{Meter: aiDurationMeter, RateMicros: 1000000, RateUnit: "minute", SourceURL: mediaPriceURL}, at},
+		{volcMediaKit, "asr-subtitles"}:   {AIModelCost{Meter: aiDurationMeter, RateMicros: 30000, RateUnit: "minute", SourceURL: mediaPriceURL}, at},
+		{volcMediaKit, "drama-script"}:    {AIModelCost{Meter: aiDurationMeter, RateMicros: 3000000, RateUnit: "minute", SourceURL: mediaPriceURL}, time.Date(2026, time.November, 29, 0, 0, 0, 0, time.UTC)},
+		{volcASR, "volc.seedasr.auc"}:     {AIModelCost{Meter: aiDurationMeter, RateMicros: 800000, RateUnit: "hour", SourceURL: voicePriceURL}, at},
+		{volcASR, "volc.bigasr.auc"}:      {AIModelCost{Meter: aiDurationMeter, RateMicros: 2300000, RateUnit: "hour", SourceURL: voicePriceURL}, at},
+		{volcVisual, volcTextToImage}:     {AIModelCost{Meter: aiRequestMeter, RateMicros: 200000, SourceURL: drawingPriceURL}, at},
+		{volcVisual, volcImageToImage}:    {AIModelCost{Meter: aiRequestMeter, RateMicros: 200000, SourceURL: editingPriceURL}, at},
+		{volcVisual, volcImageEffects}:    {AIModelCost{Meter: aiRequestMeter, RateMicros: 300000, SourceURL: effectsPriceURL}, at},
 	}
 }
 
@@ -199,6 +219,7 @@ func officialPriceRows(page string) [][]string {
 }
 
 var officialDecimal = regexp.MustCompile(`^[0-9]{1,4}(?:\.[0-9]{1,6})?$`)
+var seedream55FirstTier = regexp.MustCompile(`P≤2\.61M[：:]([0-9]+(?:\.[0-9]{1,6})?)(?:\*|$)`)
 
 func parseOfficialRate(raw string, scale int64) (int64, bool) {
 	if !officialDecimal.MatchString(raw) {
@@ -215,7 +236,7 @@ func parseOfficialRate(raw string, scale int64) (int64, bool) {
 func (r tariffRule) parse(rows [][]string, url string, checked time.Time) (officialTariff, bool) {
 	raw, rawOutput, rawCached := r.match(rows)
 	scale := int64(1000000)
-	var output, cached int64
+	var output, cached, inputImage int64
 	if r.meter == aiTokenMeter {
 		scale = 1000 // The page lists CNY per million tokens. We store micros per thousand.
 		var outputOK, cachedOK bool
@@ -225,12 +246,21 @@ func (r tariffRule) parse(rows [][]string, url string, checked time.Time) (offic
 			return officialTariff{}, false
 		}
 	}
+	if r.key == (officialTariffKey{volcArkImages, arkSeedream55}) {
+		if rawOutput != "免费" {
+			var ok bool
+			inputImage, ok = parseOfficialRate(rawOutput, scale)
+			if !ok {
+				return officialTariff{}, false
+			}
+		}
+	}
 	rate, ok := parseOfficialRate(raw, scale)
 	if !ok || cached > rate {
 		return officialTariff{}, false
 	}
 	return officialTariff{AIModelCost{Meter: r.meter, RateMicros: rate, OutputRateMicros: output,
-		CachedRateMicros: cached, RateUnit: r.unit, SourceURL: url}, checked}, true
+		CachedRateMicros: cached, InputImageRateMicros: inputImage, RateUnit: r.unit, SourceURL: url}, checked}, true
 }
 
 func readOfficialPricePage(ctx context.Context, client *http.Client, url string) ([][]string, error) {

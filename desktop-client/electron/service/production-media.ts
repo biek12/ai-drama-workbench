@@ -32,6 +32,7 @@ interface Stream {
   width?: number
   height?: number
   avg_frame_rate?: string
+  sample_aspect_ratio?: string
   disposition?: { attached_pic?: number }
   side_data_list?: { rotation?: number }[]
 }
@@ -46,9 +47,14 @@ export async function probeVideo(file: string, signal?: AbortSignal) {
   }
   const rotated = Math.abs(video.side_data_list?.find(({ rotation }) => rotation !== undefined)?.rotation ?? 0) % 180 === 90
   const [frames = 0, interval = 0] = (video.avg_frame_rate ?? '').split('/').map(Number)
+  const [horizontal = 0, vertical = 0] = (video.sample_aspect_ratio ?? '').split(':').map(Number)
+  const averageFps = frames > 0 && interval > 0 ? frames / interval : undefined
   return {
     seconds, width: rotated ? video.height : video.width, height: rotated ? video.width : video.height,
-    fps: frames > 0 && interval > 0 ? frames / interval : 30,
+    fps: averageFps ?? 30, averageFps,
+    displayAspect: horizontal > 0 && vertical > 0
+      ? rotated ? [video.height * vertical, video.width * horizontal] as const : [video.width * horizontal, video.height * vertical] as const
+      : undefined,
     codec: video.codec_name, audio: data.streams?.some((stream) => stream.codec_type === 'audio') ?? false,
   }
 }

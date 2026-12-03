@@ -17,13 +17,13 @@ export const taskKindLabels: Record<TaskKind, string> = {
 
 export const taskStatusColors: Record<DemoTask['status'], string> = {
   部分成功: 'warning',
-  待处理: 'error',
+  待处理: 'warning',
   已完成: 'success',
 }
 
 export const taskProgressColors: Record<DemoTask['status'], string> = {
   部分成功: 'var(--amber)',
-  待处理: 'var(--danger)',
+  待处理: 'var(--amber)',
   已完成: 'var(--monitor)',
 }
 

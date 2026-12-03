@@ -34,13 +34,14 @@ type Service struct {
 	canReadAdmin func(context.Context, string) bool
 	files        fileService
 	connectionSecrets
-	providerHTTP  *http.Client
-	externalHTTP  *http.Client
-	arkHTTP       *http.Client
-	visualHTTP    *http.Client
-	billingHTTP   *http.Client
-	dramaSamples  bool // Set during startup after importing explicitly configured test packages.
-	officialRates atomic.Pointer[officialTariffs]
+	providerHTTP   *http.Client
+	externalHTTP   *http.Client
+	openDesignHTTP *http.Client
+	arkHTTP        *http.Client
+	visualHTTP     *http.Client
+	billingHTTP    *http.Client
+	dramaSamples   bool // Set during startup after importing explicitly configured test packages.
+	officialRates  atomic.Pointer[officialTariffs]
 }
 
 func New(db *gorm.DB, key [32]byte) *Service {
@@ -51,6 +52,9 @@ func New(db *gorm.DB, key [32]byte) *Service {
 		arkHTTP:      fixedVolcClient(),
 		visualHTTP:   fixedVolcClient(),
 		billingHTTP:  fixedVolcClient(),
+	}
+	if os.Getenv("GINADMIN_OPEN_DESIGN_PUBLIC_DNS") == "1" {
+		s.openDesignHTTP = openDesignPublicDNSClient()
 	}
 	s.connectionSecrets = s.mac("managed-connections", "v1")
 	tariffs := initialOfficialTariffs()
