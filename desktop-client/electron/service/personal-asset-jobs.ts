@@ -37,15 +37,26 @@ function read(license: string, id: string): StoredJob {
 }
 
 function save(license: string, job: StoredJob) {
+  job.updatedAt = new Date().toISOString()
+  if (job.reviewRequired) {
+    const labels = { quoted: '已取得生图报价', working: job.jobId
+      ? job.progress === 'running' ? '云端正在生图' : '云端作业已受理，等待生图'
+      : '正在提交生图请求', awaiting_review: '图片已生成，待验收', succeeded: '图片已验收入库',
+      failed: '生图失败', canceled: '生图任务已取消' }
+    const message = [labels[job.state], job.error].filter(Boolean).join(' · ')
+    if (job.logs?.at(-1)?.message !== message) {
+      job.logs = [...job.logs?.slice(-199) ?? [], { at: job.updatedAt, message, error: !!job.error || job.state === 'failed' }]
+    }
+  }
   assetDatabase().prepare(`INSERT INTO personal_asset_generation VALUES (?, ?, ?)
     ON CONFLICT(license_id, id) DO UPDATE SET record = excluded.record`).run(license, job.id, JSON.stringify(job))
 }
 
 function describe(job: StoredJob): AssetGeneration {
   const { id, name, state, amount, expiresAt, error, result, mode, target, original, projectSource, progress, reviewRequired } = job
-  return { id, name, state, amount, expiresAt, error, result, mode, target, original, projectSource, progress, reviewRequired,
-    projectId: job.composition?.scope.projectId, description: reviewRequired ? job.composition?.draft.description : undefined,
-    characterSettings: job.characterSettings,
+  return { id, name, state, amount, expiresAt, error, result, mode, target, original, projectSource, progress, reviewRequired, updatedAt: job.updatedAt,
+    projectId: job.composition?.scope.projectId, kind: job.composition?.draft.kind, description: reviewRequired ? job.composition?.draft.description : undefined,
+    characterSettings: job.characterSettings, logs: job.logs,
     regenerateFrom: job.regenerate, replacedCandidate: state === 'awaiting_review' || state === 'succeeded' ? job.regenerate : undefined }
 }
 
@@ -54,11 +65,12 @@ export function listAssetJobs(license: string): AssetGeneration[] {
     ORDER BY json_extract(record, '$.expiresAt') DESC`).all(license).map(({ record }) => describe(JSON.parse(String(record)) as StoredJob))
 }
 
-export function projectAssetJobs(license: string, dramaId: string): AssetGeneration[] {
-  validAssetProject(dramaId)
-  return assetDatabase().prepare(`SELECT record FROM personal_asset_generation WHERE license_id = ?
-    AND json_extract(record, '$.reviewRequired') = 1 AND json_extract(record, '$.composition.scope.projectId') = ?
-    ORDER BY rowid DESC`).all(license, dramaId).map(({ record }) => describe(JSON.parse(String(record)) as StoredJob))
+export function projectAssetJobs(license: string, dramaId?: string): AssetGeneration[] {
+  if (dramaId !== undefined) validAssetProject(dramaId)
+  const query = "SELECT record FROM personal_asset_generation WHERE license_id = ? AND json_extract(record, '$.reviewRequired') = 1"
+  const rows = dramaId === undefined ? assetDatabase().prepare(query + ' ORDER BY rowid DESC').all(license)
+    : assetDatabase().prepare(query + " AND json_extract(record, '$.composition.scope.projectId') = ? ORDER BY rowid DESC").all(license, dramaId)
+  return rows.map(({ record }) => describe(JSON.parse(String(record)) as StoredJob))
 }
 
 function candidateBytes(license: string, job: StoredJob) {
@@ -168,8 +180,8 @@ export async function quoteAssetGeneration(license: string, input: AssetOperatio
   const sourceIds = identity?.sourceIds ?? [sourceId]
   const jobs = listAssetJobs(license).filter((job) => !!job.reviewRequired === reviewRequired && job.original && job.original.stateId === stateId &&
     (identity && job.projectSource?.id === identity.id || sourceIds.includes(job.original.sourceId)))
-  if (input.regenerate && (!reviewRequired || !jobs.some((job) => job.id === input.regenerate && job.state === 'awaiting_review'))) {
-    throw new Error('待确认结果已变化，请重新打开生成素材')
+  if (input.regenerate && (!reviewRequired || !jobs.some((job) => job.id === input.regenerate && ['awaiting_review', 'succeeded'].includes(job.state)))) {
+    throw new Error('素材结果已变化，请重新打开验收列表')
   }
   const existing = jobs.find((job) => job.state === 'working' || job.state === 'quoted' && Date.parse(job.expiresAt) > Date.now())
     ?? jobs.find((job) => job.state === 'awaiting_review' && job.id !== input.regenerate)

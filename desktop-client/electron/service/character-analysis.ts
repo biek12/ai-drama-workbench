@@ -164,7 +164,7 @@ export async function quoteCharacterAnalysis(license: string, dramaId: string, e
   if (current && (current.state === 'working' || current.state === 'succeeded' ||
     current.state === 'quoted' && Date.parse(current.expiresAt) > Date.now())) return characterAnalysisJob(current)
   const pending = pendingCharacterAnalysis(license, dramaId, evidence.id)
-  if (pending) return characterAnalysisJob(pending)
+  if (pending?.state === 'working') return characterAnalysisJob(pending)
   if (busy.has(lock)) throw new Error('正在获取人物分析报价')
   busy.add(lock)
   try {

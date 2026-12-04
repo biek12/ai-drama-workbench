@@ -13,7 +13,6 @@ import { ipcMode } from '../../utils/ipcRenderer.js'
 import type ProjectAssetPanel from './ProjectAssetPanel.vue'
 import { useRemakeLibrary } from './useRemakeLibrary'
 
-const defaultReverseBudgetMicros = 10_000_000
 const standardVideoSizes = [[3840, 2160], [2560, 1440], [1920, 1080], [1280, 720], [960, 540], [640, 360]] as const
 const genreAdaptationNotes: Record<string, string> = {
   都市: '保留主角的职业动机和利益冲突，把背景交代融入具体的选择和行动。',
@@ -244,7 +243,8 @@ export function useScriptFactoryDetailPage() {
   function eligible(stage: WorkflowLimit, run?: WorkflowSummary): boolean {
     if (working(run)) return false
     if (stage === 'script') return true
-    if (run?.state === 'failed' && !['cuts', 'whiteModel'].includes(run.through ?? '') && run.through !== stage) return false
+    if (run?.state === 'failed' && !['cuts', 'whiteModel'].includes(run.through ?? '') && run.through !== stage &&
+      !(run.scriptReady && run.stageStates?.sourceAssets === 'failed')) return false
     if (stage === 'adaptation') return !!run?.scriptReady &&
       (!run.pipeline?.adaptationReview || run.state === 'failed' && run.through === stage)
     if (run?.pipeline?.adaptationReview && !run.pipeline.adaptationReview.confirmed) return false
@@ -414,7 +414,7 @@ export function useScriptFactoryDetailPage() {
 
   const closesTarget = (open: boolean) => { if (!open && !running.value) target.value = undefined }
 
-  async function startEpisodes(through: WorkflowLimit, episodes: string[], micros: number, restart: boolean) {
+  async function startEpisodes(through: WorkflowLimit, episodes: string[], micros: number | undefined, restart: boolean) {
     if (running.value || !episodes.length) return
     running.value = true
     error.value = ''
@@ -427,7 +427,8 @@ export function useScriptFactoryDetailPage() {
         if (!eligible(through, existing)) continue
         try {
           await materialRequest('controller/materials/startWorkflow', { ...selection(episode), style: existing?.style ?? 'source',
-            budget: micros, through, restart, analysisMode: through === 'script' && !demo ? 'volc' : undefined })
+            budget: micros, through, restart, autoSourceAssets: through === 'script' && !demo ? true : undefined,
+            analysisMode: through === 'script' && !demo ? 'volc' : undefined })
         } catch (cause) {
           failures.push(episode + ' · ' + errorMessage(cause))
         }
@@ -452,7 +453,7 @@ export function useScriptFactoryDetailPage() {
   }
 
   function runReverse(episodes: string[], restart: boolean) {
-    return startEpisodes('script', episodes, defaultReverseBudgetMicros, restart)
+    return startEpisodes('script', episodes, undefined, restart)
   }
 
   async function exportOriginal(run: WorkflowSummary) {

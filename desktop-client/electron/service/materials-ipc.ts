@@ -745,7 +745,7 @@ export function registerMaterialsIpc(window: BrowserWindow, preview: (file: stri
   handle('controller/materials/storyboardProgress', ({ dramaId }) => storyboardProgress(dramaId))
   handle('controller/materials/readStoryboard', readStoryboard)
   handle('controller/materials/readWorkflow', (input) => readStoryboardWorkflow(input, preview))
-  handle('controller/materials/listWorkflows', ({ dramaId }) => listStoryboardWorkflows(dramaId))
+  handle('controller/materials/listWorkflows', ({ dramaId, assetDetails }) => listStoryboardWorkflows(dramaId, assetDetails))
   handle('controller/materials/startWorkflow', (input) => startStoryboardWorkflow(input, preview))
   handle('controller/materials/controlWorkflow', (input) => controlStoryboardWorkflow(input, preview))
   handle('controller/materials/savePhysicalCuts', (input) => savePhysicalCuts(input, preview))

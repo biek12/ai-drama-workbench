@@ -99,7 +99,10 @@ const handlers = new Map<string, (input: unknown) => unknown>([
   ['controller/materials/check', (input) => wrap(updatePreviewMaterial((input as { id: string }).id))],
   ['controller/materials/open', () => { throw new Error('请在桌面版打开本机制作材料') }],
   ['controller/materials/storyboardProgress', (input) => wrap(previewStoryboardProgress((input as { dramaId: string }).dramaId))],
-  ['controller/materials/listWorkflows', (input) => wrap(listDemoWorkflows((input as { dramaId: string }).dramaId))],
+  ['controller/materials/listWorkflows', (input) => {
+    const { dramaId } = input as { dramaId?: string }
+    return wrap(dramaId === undefined ? [] : listDemoWorkflows(dramaId))
+  }],
   ['controller/materials/readWorkflow', (input) => wrap(readDemoWorkflow(input as MaterialOperations['controller/materials/readWorkflow'][0]))],
   ['controller/materials/startWorkflow', (input) => wrap(startDemoWorkflow(input as MaterialOperations['controller/materials/startWorkflow'][0]))],
   ['controller/materials/controlWorkflow', (input) => wrap(controlDemoWorkflow(input as MaterialOperations['controller/materials/controlWorkflow'][0]))],

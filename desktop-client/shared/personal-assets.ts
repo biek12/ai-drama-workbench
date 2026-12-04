@@ -148,7 +148,17 @@ export interface AssetComposition {
   face: AssetVersion
   costume: AssetVersion
 }
+export interface AssetTaskLog {
+  at: string
+  message: string
+  item?: string
+  error?: boolean
+}
+
 export interface AssetGeneration {
+  logs?: AssetTaskLog[]
+  kind?: AssetKind
+  updatedAt?: string
   id: string
   name: string
   state: 'quoted' | 'working' | 'awaiting_review' | 'succeeded' | 'failed' | 'canceled'
@@ -186,7 +196,7 @@ export interface AssetOperations {
   'controller/assets/unbind': [ProjectAssetBinding, boolean]
   'controller/assets/quote': [{ asset: AssetVersion; mode?: AssetGenerationMode } | { composition: AssetComposition } |
     { original: AssetSourceSelection & { description?: string; characterSettings?: CharacterGenerationSettings }; reviewRequired?: boolean; regenerate?: string }, AssetGeneration]
-  'controller/assets/projectJobs': [{ dramaId: string }, AssetGeneration[]]
+  'controller/assets/projectJobs': [{ dramaId?: string }, AssetGeneration[]]
   'controller/assets/quoteCharacterAnalysis': [{ dramaId: string; roleId: string }, CharacterAnalysisJob]
   'controller/assets/updateCharacterAnalysis': [{ id: string; action: 'submit' | 'check' | 'cancel' }, CharacterAnalysisJob]
   'controller/assets/candidate': [{ id: string }, string[]]

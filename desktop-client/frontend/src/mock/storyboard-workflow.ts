@@ -154,7 +154,7 @@ function beginStage(value: StoryboardWorkflow, stage: StoryboardWorkflow['stages
 }
 
 export function startDemoWorkflow(input: StoryboardWorkflowOperations['controller/materials/startWorkflow'][0]) {
-  const value = readDemoWorkflow(input) ?? newStoryboardWorkflow(input, crypto.randomUUID(), input.style, input.budget)
+  const value = readDemoWorkflow(input) ?? newStoryboardWorkflow(input, crypto.randomUUID(), input.style, input.budget ?? 0)
   value.stylePreset ??= listPreviewStyles().find(({ id }) => id === value.style) ?? sourceStyle
   if (workflowInProgress(value.state)) return value
   if (input.through === 'cuts' && !value.physicalCuts) {
@@ -179,7 +179,7 @@ export function startDemoWorkflow(input: StoryboardWorkflowOperations['controlle
     }
   }
   value.through = input.through
-  value.budget = Math.max(value.budget, input.budget)
+  value.budget = Math.max(value.budget, input.budget ?? 0)
   if (nextStage(value)) return queueDemoWorkflow(value)
   return save(value)
 }

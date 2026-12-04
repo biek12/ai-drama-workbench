@@ -79,7 +79,7 @@ const chosenFace = computed(() => faces.value.find(({ id }) => id === compose.fa
 const chosenCostume = computed(() => costumes.value.find(({ id }) => id === compose.costumeId))
 const historical = computed(() => Boolean(selected.value && assets.value.some((asset) =>
   asset.id === selected.value?.id && asset.version > selected.value.version)))
-const labels = { quoted: '待确认报价', working: '生成中', awaiting_review: '待确认结果', succeeded: '已生成', failed: '失败', canceled: '已取消' }
+const labels = { quoted: '待确认报价', working: '生成中', awaiting_review: '待验收', succeeded: '已生成', failed: '失败', canceled: '已取消' }
 const price = (micros: number) => (micros / 1_000_000).toLocaleString('zh-CN', { maximumFractionDigits: 6 })
 const reference = ({ id, version }: AssetVersion): AssetVersion => ({ id, version })
 const generationLabel = (mode?: AssetGenerationMode) => mode === 'portrait' ? '人物形象照' : '三视图'
@@ -90,15 +90,20 @@ const readyLabel = (asset: PersonalAsset) => asset.reviewed ? (asset.kind === 'f
 const requestMode = computed(() => preparing.value && 'mode' in preparing.value ? preparing.value.mode : undefined)
 const selectedJob = computed(() => jobs.value.find(({ target }) => !!target && target.id === selected.value?.id))
 const generating = computed(() => selectedJob.value?.state === 'working')
+const visibleProjectJobs = (projectJobs: AssetGeneration[]) => projectJobs.filter(({ state, projectId }) =>
+  (!fromDrama || projectId === fromDrama) && state !== 'quoted' && state !== 'canceled')
 
 async function refresh() {
   if (loading.value) return
   loading.value = true
   try {
-    const data = await assetRequest('controller/assets/list', null)
+    const [data, projectJobs] = await Promise.all([
+      assetRequest('controller/assets/list', null),
+      assetRequest('controller/assets/projectJobs', {}),
+    ])
     if (!mounted) return
     assets.value = data.assets
-    jobs.value = data.jobs
+    jobs.value = [...visibleProjectJobs(projectJobs), ...data.jobs]
     error.value = ''
   } catch (cause) {
     if (mounted) error.value = errorMessage(cause)
@@ -129,13 +134,15 @@ function upsertJob(job: AssetGeneration) {
 
 async function poll() {
   if (polling || busy.value || loading.value || !mounted) return
-  const pending = jobs.value.filter(({ state }) => state === 'working')
-  if (!pending.length) return
   polling = true
   let changed = false
   const viewing = selected.value
   let completed: AssetVersion | undefined
   try {
+    const projectJobs = await assetRequest('controller/assets/projectJobs', {})
+    if (!mounted) return
+    if (!loading.value && !busy.value) jobs.value = [...visibleProjectJobs(projectJobs), ...jobs.value.filter(({ reviewRequired }) => !reviewRequired)]
+    const pending = jobs.value.filter(({ state }) => state === 'working')
     for (const { id } of pending) {
       if (!mounted) return
       const result = await assetRequest('controller/assets/check', { id })
@@ -477,11 +484,16 @@ onUnmounted(() => {
       <a-list :data-source="jobs" :pagination="jobs.length > 5 ? { pageSize: 5, size: 'small' } : false">
         <template #renderItem="{ item }">
           <a-list-item>
-            <a-list-item-meta :title="item.name + ' · ' + generationLabel(item.mode)" :description="item.error || '¥ ' + price(item.amount)" />
+            <a-list-item-meta :title="item.name + ' · ' + generationLabel(item.mode)"
+              :description="item.error || [dramaName(item.projectId), '¥ ' + price(item.amount)].filter(Boolean).join(' · ')" />
             <template #actions>
-              <a-tag :color="item.state === 'failed' ? 'error' : item.state === 'working' ? 'processing' : 'default'">{{ labels[item.state as AssetGeneration['state']] }}</a-tag>
+              <a-tag :color="item.state === 'failed' ? 'error' : item.state === 'working' ? 'processing' : 'default'">
+                {{ item.state === 'working' && item.progress === 'queued' ? '排队中' : labels[item.state as AssetGeneration['state']] }}
+              </a-tag>
               <a-button v-if="item.state === 'quoted'" size="small" @click="quote = item">查看报价</a-button>
               <a-button v-if="item.result" size="small" @click="readAsset(item.result)">查看生成结果</a-button>
+              <RouteButton v-if="item.reviewRequired"
+                :to="{ name: RouteName.tasks, query: { kind: 'source-assets', task: 'image:' + item.id } }" size="small">查看任务</RouteButton>
             </template>
           </a-list-item>
         </template>

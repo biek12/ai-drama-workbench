@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RightOutlined } from '@ant-design/icons-vue'
 import { useRoute, useRouter } from 'vue-router'
 import PageHeading from '../../../components/PageHeading.vue'
@@ -11,8 +11,14 @@ import { ipcMode } from '../../../utils/ipcRenderer'
 import SelectedDramaList from '../../production/SelectedDramaList.vue'
 import ProductionResults from '../../production/ProductionResults.vue'
 import TranscodeActions from '../../production/TranscodeActions.vue'
+import RemakeTaskDetails from './RemakeTaskDetails.vue'
+import { reverseStep, sourceAssetStep } from './remake-task-progress'
 import { mediaRequest } from '../../../api/media'
+import { materialRequest } from '../../../api/materials'
+import { assetRequest } from '../../../api/personal-assets'
 import { errorMessage } from '../../../api/settings'
+import { assetKinds, type AssetGeneration } from '../../../../../shared/personal-assets'
+import { workflowLabels, type WorkflowSummary } from '../../../../../shared/storyboard-workflow'
 import {
   canRetryTranscode, productionStateColors, productionStateLabels, transcodeOrder, transcodeStateLabel,
   type ProductionRun, type TranscodeControl,
@@ -22,14 +28,18 @@ const route = useRoute()
 const router = useRouter()
 const production = useProductionStore()
 const isDesktop = ipcMode !== 'mock'
-const kindOptions = Object.entries(taskKindLabels).map(([value, label]) => ({ label, value }))
+const taskLabels = { ...taskKindLabels, reverse: '剧本反推', 'source-assets': '素材生成' }
+const kindOptions = Object.entries(isDesktop ? taskLabels : taskKindLabels).map(([value, label]) => ({ label, value }))
 const kind = computed(() => typeof route.query.kind === 'string' ? route.query.kind : undefined)
 const status = computed(() => typeof route.query.status === 'string' ? route.query.status : undefined)
 const statusOptions = computed(() => {
   if (!isDesktop) return Object.keys(taskStatusColors).map((value) => ({ label: value, value }))
-  const labels = new Set(kind.value === 'transcode' ? [] : Object.values(productionStateLabels))
+  const labels = new Set(!kind.value || kind.value === 'draft' ? Object.values(productionStateLabels) : [])
   if (!kind.value || kind.value === 'transcode') {
     for (const label of ['失败', '部分成功', '转码中', '正在暂停', '已暂停', '待转码', '已完成']) labels.add(label)
+  }
+  if (!kind.value || kind.value === 'reverse' || kind.value === 'source-assets') {
+    for (const row of remakeRows.value) if (!kind.value || row.kind === kind.value) labels.add(row.label)
   }
   return [...labels].map((value) => ({ label: value, value }))
 })
@@ -42,25 +52,103 @@ function taskLabel(run: ProductionRun): string {
   return run.kind === 'transcode' ? transcodeStateLabel(run.state, run.pauseState) : productionStateLabels[run.state]
 }
 
-const realRows = computed(() => production.runs
-  .filter((run) =>
-    (!kind.value || run.kind === kind.value) && (!status.value || taskLabel(run) === status.value),
-  )
-  .sort((a, b) => transcodeOrder(a.state, a.pauseState) - transcodeOrder(b.state, b.pauseState)),
-)
+const workflows = ref<WorkflowSummary[]>([])
+const generationJobs = ref<AssetGeneration[]>([])
+const remakeError = ref('')
+type TaskRow = { id: string; kind: keyof typeof taskLabels; title: string; label: string; color: string; updatedAt?: string;
+  summary?: string; dramaId?: string; episode?: string; job?: AssetGeneration; run?: ProductionRun; workflow?: WorkflowSummary }
+const generationLabels = { queued: '排队中', working: '生成中', awaiting_review: '待验收', succeeded: '已完成', failed: '失败' }
+
+const remakeRows = computed<TaskRow[]>(() => [
+  ...workflows.value.flatMap((run): TaskRow[] => {
+    const id = JSON.stringify([run.dramaId, run.episode])
+    const title = (run.projectTitle || run.dramaId) + ' · ' + run.episode
+    const runningReverse = run.through === 'script' && !run.scriptReady
+    const reverse = run.reverseProgress
+    const reverseCount = reverse?.phase === 'clips' && reverse.clipsTotal ? `${reverse.clipsReady}/${reverse.clipsTotal} 镜预览`
+      : run.stageStates?.analysis === 'running' && run.shotCount && reverse ? `${reverse.analyzedShots}/${run.shotCount} 镜已分析`
+        : !run.cloudState && run.stageStates?.cuts === 'running' && reverse?.cutsTotal ? `${run.shotCount}/${reverse.cutsTotal} 镜已抽帧` : undefined
+    const result: TaskRow[] = [{ id: 'reverse:' + id, kind: 'reverse', title,
+      label: run.scriptReady ? '已完成' : workflowLabels[run.state],
+      color: run.scriptReady ? 'success' : run.state === 'failed' ? 'error' : run.state === 'paused' ? 'default' : 'processing',
+      dramaId: run.dramaId, episode: run.episode, updatedAt: run.through === 'script' ? run.updatedAt : undefined,
+      workflow: run, summary: runningReverse ? run.error || [reverseStep(run), reverseCount].filter(Boolean).join(' · ') : undefined }]
+    if (run.autoSourceAssets) {
+      const stage = run.stageStates?.sourceAssets
+      const state = stage === 'done' ? 'done' : stage === 'failed' ? 'failed' : run.scriptReady && run.through === 'script' ? run.state : 'idle'
+      const progress = run.sourceAssetProgress
+      const count = progress?.total !== undefined ? `已处理 ${progress.processed}/${progress.total} 项` : undefined
+      result.push({ id: 'source-assets:' + id, kind: 'source-assets', title, dramaId: run.dramaId, episode: run.episode,
+        label: !run.scriptReady ? '等待剧本反推' : state === 'done' ? '已完成' : workflowLabels[state],
+        color: state === 'done' ? 'success' : state === 'failed' ? 'error' : state === 'paused' ? 'default' : 'processing',
+        workflow: run, summary: stage === 'failed' ? run.stageMessages?.sourceAssets || run.error : [sourceAssetStep(run), count].filter(Boolean).join(' · '),
+        updatedAt: run.through === 'script' ? run.updatedAt : undefined })
+    }
+    return result
+  }),
+  ...generationJobs.value.flatMap((job): TaskRow[] => job.state === 'quoted' || job.state === 'canceled' ? [] : [{
+    id: 'image:' + job.id, kind: 'source-assets', title: job.name, dramaId: job.projectId, job,
+    label: generationLabels[job.state === 'working' && job.progress === 'queued' ? 'queued' : job.state],
+    color: job.state === 'failed' ? 'error' : job.state === 'succeeded' ? 'success' : 'processing',
+    summary: job.error || [job.kind && assetKinds[job.kind].label,
+      workflows.value.find(({ dramaId }) => dramaId === job.projectId)?.projectTitle, job.projectSource?.episode].filter(Boolean).join(' · '),
+    updatedAt: job.updatedAt,
+  }]),
+].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')))
+const realRows = computed(() => {
+  const runs = [...production.runs].sort((a, b) => transcodeOrder(a.state, a.pauseState) - transcodeOrder(b.state, b.pauseState))
+  const rows: TaskRow[] = runs.map((run) => ({ id: run.id, run, kind: run.kind, title: run.dramas.map(({ name }) => name).join('、'),
+    label: taskLabel(run), color: run.pauseState === 'paused' ? 'default' : productionStateColors[run.state], updatedAt: run.updatedAt }))
+  return [...remakeRows.value, ...rows].filter((row) => (!kind.value || row.kind === kind.value) && (!status.value || row.label === status.value))
+})
 const selectedRun = computed(() => production.runs.find(({ id }) => id === route.query.run))
+const selectedTask = computed(() => remakeRows.value.find(({ id }) => id === route.query.task))
+const relatedAssetJobs = computed(() => {
+  const task = selectedTask.value
+  if (!task?.dramaId || !task.episode || task.job) return []
+  return generationJobs.value.filter((job) => job.projectId === task.dramaId && job.state !== 'quoted' && job.state !== 'canceled' &&
+    (job.projectSource?.episode === task.episode || job.projectSource?.evidence?.some(({ episode }) => episode === task.episode)))
+})
 const working = computed(() => production.runs.some(({ state }) => state === 'waiting' || state === 'working'))
 const submitError = ref('')
 const submitting = ref(false)
 const pendingAction = ref<{ id: string; dramaId?: string }>()
 
 let timer: ReturnType<typeof setInterval> | undefined
+let readingRemake = false
+let disposed = false
+async function refreshRemake() {
+  if (readingRemake || disposed) return
+  readingRemake = true
+  try {
+    const task = selectedTask.value
+    const assetDetails = task?.kind === 'source-assets' && !task.job && task.dramaId && task.episode
+      ? { dramaId: task.dramaId, episode: task.episode } : undefined
+    const [runs, jobs] = await Promise.allSettled([
+      materialRequest('controller/materials/listWorkflows', { assetDetails }),
+      assetRequest('controller/assets/projectJobs', {}),
+    ])
+    if (disposed) return
+    if (runs.status === 'fulfilled') workflows.value = runs.value
+    if (jobs.status === 'fulfilled') {
+      generationJobs.value = jobs.value
+      const active = jobs.value.filter(({ state }) => state === 'working')
+      const checked = await Promise.allSettled(active.map(({ id }) => assetRequest('controller/assets/check', { id })))
+      if (disposed) return
+      const updates = new Map(checked.flatMap((result) => result.status === 'fulfilled' ? [[result.value.id, result.value] as const] : []))
+      generationJobs.value = jobs.value.map((job) => updates.get(job.id) ?? job)
+    }
+    remakeError.value = [runs, jobs].flatMap((result) => result.status === 'rejected' ? [errorMessage(result.reason)] : []).join('；')
+  } finally { readingRemake = false }
+}
 onMounted(() => {
   if (!isDesktop) return
-  void production.readRuns()
-  timer = setInterval(() => void production.readRuns(), 1250)
+  const refresh = () => { void production.readRuns(); void refreshRemake() }
+  refresh()
+  timer = setInterval(refresh, 1250)
 })
-onUnmounted(() => clearInterval(timer))
+watch(() => route.query.task, () => { if (isDesktop) void refreshRemake() })
+onUnmounted(() => { disposed = true; clearInterval(timer) })
 
 async function startTranscode() {
   if (submitting.value || working.value) return
@@ -150,6 +238,23 @@ function filter(field: 'kind' | 'status', value: unknown): void {
     />
     <a-empty v-else description="正在读取任务，或该任务已不可用" />
   </div>
+  <div v-else-if="isDesktop && route.query.task">
+    <PageHeading :title="selectedTask ? (selectedTask.job ? '单项生图详情' : selectedTask.kind === 'reverse' ? '剧本反推详情' : '首版素材生成详情') : '任务详情'"
+      :description="selectedTask?.title">
+      <a-space wrap>
+        <RouteButton :to="{ name: RouteName.tasks, query: { ...route.query, task: undefined } }">返回任务记录</RouteButton>
+        <RouteButton v-if="selectedTask?.dramaId" type="primary"
+          :to="{ name: RouteName.scriptFactoryDetail, params: { dramaId: selectedTask.dramaId },
+            query: { tab: selectedTask.kind === 'reverse' ? 'analysis' : 'source-assets', episode: selectedTask.episode, job: selectedTask.job?.id } }">
+          {{ selectedTask.kind === 'reverse' ? '直达分集反推' : selectedTask.job ? '直达素材验收' : '直达项目素材' }}
+        </RouteButton>
+      </a-space>
+    </PageHeading>
+    <RemakeTaskDetails v-if="selectedTask && (selectedTask.kind === 'reverse' || selectedTask.kind === 'source-assets')"
+      :kind="selectedTask.kind" :label="selectedTask.label" :color="selectedTask.color" :workflow="selectedTask.workflow"
+      :job="selectedTask.job" :related-jobs="relatedAssetJobs" />
+    <a-empty v-else :description="remakeError || '正在读取任务，或该任务已不可用'" />
+  </div>
   <div v-else-if="currentTranscode.length" class="transcode-setup">
     <PageHeading title="转码任务" :description="'本次转码共 ' + currentTranscode.length + ' 部剧'">
       <a-space wrap>
@@ -169,7 +274,7 @@ function filter(field: 'kind' | 'status', value: unknown): void {
     </a-card>
   </div>
   <PageHeading v-else title="任务中心" description="查看制作进度、处理异常和领取成果。" />
-  <a-card v-if="!currentTranscode.length && !route.query.run" class="workbench-panel task-list-panel">
+  <a-card v-if="!currentTranscode.length && !route.query.run && !route.query.task" class="workbench-panel task-list-panel">
     <div class="task-list-toolbar">
       <div class="task-filters">
         <div class="task-filter">
@@ -197,41 +302,45 @@ function filter(field: 'kind' | 'status', value: unknown): void {
       </div>
       <span class="task-count" aria-live="polite">共 {{ isDesktop ? realRows.length : rows.length }} 个任务</span>
     </div>
-    <a-alert v-if="isDesktop && (submitError || production.runsError)" show-icon type="error" :message="submitError || production.runsError" />
+    <a-alert v-if="isDesktop && (submitError || production.runsError || remakeError)" show-icon type="error" :message="submitError || production.runsError || remakeError" />
     <a-table v-if="isDesktop" :data-source="realRows" row-key="id" :pagination="false" size="middle">
       <a-table-column title="任务">
-        <template #default="{ record }">{{ record.dramas.map((drama: { name: string }) => drama.name).join('、') }}</template>
+        <template #default="{ record }">
+          {{ record.title }}<span v-if="record.summary" class="task-id">{{ record.summary }}</span>
+        </template>
       </a-table-column>
       <a-table-column title="类型">
-        <template #default="{ record }">{{ taskKindLabels[record.kind as keyof typeof taskKindLabels] }}</template>
+        <template #default="{ record }">{{ taskLabels[record.kind as keyof typeof taskLabels] }}</template>
       </a-table-column>
       <a-table-column title="状态">
         <template #default="{ record }">
-          <a-tag :color="record.pauseState === 'paused' ? 'default' : productionStateColors[record.state as keyof typeof productionStateColors]">
-            <span class="status-dot"></span>{{ taskLabel(record) }}
+          <a-tag :color="record.color">
+            <span class="status-dot"></span>{{ record.label }}
           </a-tag>
         </template>
       </a-table-column>
       <a-table-column title="更新时间">
         <template #default="{ record }">
-          <span class="mono updated-at">{{ new Date(record.updatedAt).toLocaleString('zh-CN') }}</span>
+          <span class="mono updated-at">{{ record.updatedAt ? new Date(record.updatedAt).toLocaleString('zh-CN') : '—' }}</span>
         </template>
       </a-table-column>
       <a-table-column title="操作" align="right">
         <template #default="{ record }">
           <a-space :size="4" wrap>
             <TranscodeActions
-              v-if="record.kind === 'transcode'"
-              :state="record.state"
-              :pause-state="record.pauseState"
-              :retryable="canRetryRun(record)"
+              v-if="record.run?.kind === 'transcode'"
+              :state="record.run.state"
+              :pause-state="record.run.pauseState"
+              :retryable="canRetryRun(record.run)"
               :busy="!!pendingAction"
               :retry-blocked="working"
               :loading="pendingAction?.id === record.id"
-              @control="(action) => manageTranscode(record, action)"
-              @retry="manageTranscode(record, 'retry')"
+              @control="(action) => manageTranscode(record.run, action)"
+              @retry="manageTranscode(record.run, 'retry')"
             />
-            <RouteButton :to="{ name: RouteName.tasks, query: { kind: record.kind, run: record.id } }" type="link" size="small">查看详情</RouteButton>
+            <RouteButton v-if="record.run" :to="{ name: RouteName.tasks, query: { kind: record.kind, run: record.id } }" type="link" size="small">查看详情</RouteButton>
+            <RouteButton v-else :to="{ name: RouteName.tasks, query: { ...route.query, task: record.id } }"
+              type="link" size="small">查看详情</RouteButton>
           </a-space>
         </template>
       </a-table-column>

@@ -8,7 +8,7 @@ import { canvasRequest } from '../../api/storyboard-canvas'
 import { errorMessage } from '../../api/settings'
 import AssetAnalysisProfile from './AssetAnalysisProfile.vue'
 
-const props = defineProps<{ dramaId: string }>()
+const props = defineProps<{ dramaId: string; automaticRunning?: boolean; initialJobId?: string }>()
 const emit = defineEmits<{ accepted: [] }>()
 const entries = ref<ProjectSourceAsset[]>([])
 const loading = ref(false)
@@ -17,7 +17,7 @@ const filter = ref<ProjectSourceAsset['kind']>('person')
 const current = ref<ProjectSourceAsset>()
 const grouping = ref(false)
 const target = ref('')
-const phase = ref<'select' | 'quote' | 'results'>('select')
+const phase = ref<'select' | 'quote' | 'results'>('results')
 const chosen = ref<{ assetId: string; stateId: string }[]>([])
 const states = ref<Record<string, string>>({})
 const details = ref<Record<string, OriginalAsset>>({})
@@ -33,9 +33,12 @@ const candidate = ref<AssetGeneration>()
 const previews = ref<string[]>([])
 const detailError = ref('')
 const candidateError = ref('')
+const analysisErrors = ref<Record<string, string>>({})
+const selectAfterAnalysis = new Set<string>()
 let revision = 0
 let pollTimer: number | undefined
 let disposed = false
+let refreshPending = false
 
 const kinds = ['person', 'scene', 'prop'] as const
 const kindOptions = computed(() => kinds.map((kind) => ({
@@ -63,9 +66,15 @@ const price = (micros: number) => (micros / 1_000_000).toLocaleString('zh-CN', {
 const activeQuotes = computed(() => quoteIds.value.flatMap((id) => jobs.value.find((job) => job.id === id) ?? []))
 const currentJobs = computed(() => {
   const replacing = new Set(jobs.value.filter(({ state }) => state === 'working').map(({ regenerateFrom }) => regenerateFrom))
-  return jobs.value.filter(({ id, state }) => state !== 'canceled' && !replacing.has(id))
+  return jobs.value.filter(({ id, state, expiresAt }) => state !== 'canceled' && (state === 'succeeded' || !replacing.has(id)) &&
+    (state !== 'quoted' || Date.parse(expiresAt) > Date.now()))
 })
-const runningJobs = computed(() => currentJobs.value.filter(({ state }) => state === 'working').length)
+const jobKind = (job: AssetGeneration) => job.kind ?? entries.value.find((asset) => matches(asset, job))?.kind
+const visibleJobs = computed(() => currentJobs.value.filter((job) => filter.value === jobKind(job)))
+const reviewKinds = computed(() => kinds.map((kind) => ({
+  value: kind,
+  label: `${assetKinds[kind].label} ${currentJobs.value.filter((job) => job.state === 'awaiting_review' && kind === jobKind(job)).length} 待验收`,
+})))
 const labels: Record<AssetGeneration['state'], string> = { quoted: '待确认报价', working: '生成中', awaiting_review: '待确认结果',
   succeeded: '已入库', failed: '失败', canceled: '已取消' }
 const progress = (job: AssetGeneration) => job.state === 'working' && job.progress === 'queued' ? '排队中' : labels[job.state]
@@ -75,7 +84,7 @@ const selectedLook = computed(() => inspected.value?.states.find(({ selection })
 const characterJob = computed(() => inspected.value?.analysisJob)
 const editableWardrobe = computed(() => inspected.value?.analysisJob?.state === 'succeeded' &&
   (selectedLook.value || !inspected.value.states.length))
-const candidateKind = computed(() => candidate.value && entries.value.find((asset) => matches(asset, candidate.value!))?.kind)
+const candidateKind = computed(() => candidate.value && jobKind(candidate.value))
 const canRegenerate = computed(() => {
   const job = candidate.value
   return !!job && entries.value.some((asset) => canRetry(asset, job))
@@ -105,11 +114,14 @@ async function load() {
     if (request !== revision || disposed) return
     updateEntries(result)
     jobs.value = stored
+    const requested = stored.find(({ id }) => id === props.initialJobId)
+    if (requested) {
+      const kind = jobKind(requested)
+      if (kind === 'person' || kind === 'scene' || kind === 'prop') filter.value = kind
+      if (requested.state === 'awaiting_review' || requested.state === 'succeeded') void preview(requested)
+    }
     const pending = stored.filter(({ state, expiresAt }) => state === 'quoted' && Date.parse(expiresAt) > Date.now())
-    if (pending.length) {
-      quoteIds.value = pending.map(({ id }) => id)
-      phase.value = 'quote'
-    } else if (stored.some(({ state }) => state === 'working' || state === 'awaiting_review')) phase.value = 'results'
+    quoteIds.value = pending.map(({ id }) => id)
     schedule()
   } catch (cause) {
     if (request === revision) error.value = errorMessage(cause)
@@ -148,34 +160,42 @@ function updateEntries(result: ProjectSourceAsset[]) {
   if (inspected.value) inspected.value = result.find(({ id }) => id === inspected.value?.id)
 }
 
-async function refreshAnalysis(assetId: string) {
+async function refreshAnalysis(assetIds: string[]) {
   const result = await canvasRequest('controller/canvas/projectSources', { dramaId: props.dramaId })
   if (disposed) return
-  const previous = entries.value.find(({ id }) => id === assetId)
-  if (previous) for (const ref of [previous.selection, ...previous.states.map(({ selection }) => selection)]) {
-    delete details.value[sourceKey(ref)]
+  for (const asset of entries.value.filter(({ id }) => assetIds.includes(id))) {
+    for (const reference of [asset.selection, ...asset.states.map(({ selection }) => selection)]) {
+      delete details.value[sourceKey(reference)]
+    }
   }
   updateEntries(result)
-  if (inspected.value?.id === assetId) await inspect(inspected.value, inspected.value.states[0]?.selection.stateId ?? '')
+  for (const asset of result) {
+    if (!assetIds.includes(asset.id) || asset.analysisJob?.state !== 'succeeded') continue
+    delete analysisErrors.value[asset.id]
+    if (selectAfterAnalysis.delete(asset.id) && asset.states.length === 1) {
+      choose(asset, true, asset.states[0]!.selection.stateId)
+    }
+  }
+  if (inspected.value && assetIds.includes(inspected.value.id)) await inspect(inspected.value)
 }
 
-function setAnalysisJob(asset: ProjectSourceAsset, job: CharacterAnalysisJob) {
-  asset.analysisJob = job
-  if (inspected.value?.id === asset.id) inspected.value.analysisJob = job
+function setAnalysisJob(assetId: string, job: CharacterAnalysisJob) {
+  const asset = entries.value.find(({ id }) => id === assetId)
+  if (asset) asset.analysisJob = job
 }
 
-async function analyze(action: 'quote' | 'submit' | 'cancel') {
-  const asset = inspected.value
-  if (busy.value || !asset || (action !== 'quote' && !asset.analysisJob)) return
+async function analyze(asset: ProjectSourceAsset, action: 'quote' | 'submit' | 'cancel') {
+  if (busy.value || (action !== 'quote' && !asset.analysisJob)) return
   busy.value = true
-  detailError.value = ''
+  delete analysisErrors.value[asset.id]
   try {
     const job = action === 'quote'
       ? await assetRequest('controller/assets/quoteCharacterAnalysis', { dramaId: props.dramaId, roleId: asset.id })
       : await assetRequest('controller/assets/updateCharacterAnalysis', { id: asset.analysisJob!.id, action })
-    setAnalysisJob(asset, job)
-    if (job.state === 'succeeded') await refreshAnalysis(asset.id)
-  } catch (cause) { detailError.value = errorMessage(cause) }
+    if (action === 'submit' || job.state === 'succeeded') selectAfterAnalysis.add(asset.id)
+    if (job.state === 'succeeded') await refreshAnalysis([asset.id])
+    else setAnalysisJob(asset.id, job)
+  } catch (cause) { analysisErrors.value[asset.id] = errorMessage(cause) }
   finally { busy.value = false; schedule() }
 }
 
@@ -192,13 +212,28 @@ function updateJob(job: AssetGeneration) {
 
 function schedule() {
   window.clearTimeout(pollTimer)
-  if (!disposed && (jobs.value.some(({ state }) => state === 'working') || entries.value.some(({ analysisJob }) => analysisJob?.state === 'working'))) {
+  if (!disposed && (phase.value === 'results' && (refreshPending || props.automaticRunning) || jobs.value.some(({ state }) => state === 'working') ||
+    entries.value.some(({ analysisJob }) => analysisJob?.state === 'working'))) {
     pollTimer = window.setTimeout(() => void poll(), 2200)
   }
 }
 
 async function poll() {
-  if (busy.value) { schedule(); return }
+  if (busy.value || loading.value) { schedule(); return }
+  if ((refreshPending || props.automaticRunning) && phase.value === 'results') {
+    refreshPending = false
+    try {
+      const [sources, stored] = await Promise.all([
+        canvasRequest('controller/canvas/projectSources', { dramaId: props.dramaId }),
+        assetRequest('controller/assets/projectJobs', { dramaId: props.dramaId }),
+      ])
+      if (disposed) return
+      if (!busy.value && phase.value === 'results') {
+        updateEntries(sources)
+        jobs.value = stored
+      }
+    } catch (cause) { if (!disposed) error.value = errorMessage(cause) }
+  }
   const pending = jobs.value.filter(({ state }) => state === 'working')
   const analyses = entries.value.filter(({ analysisJob }) => analysisJob?.state === 'working')
   const [updated, analyzed] = await Promise.all([
@@ -210,14 +245,18 @@ async function poll() {
     if (result.status === 'fulfilled') updateJob(result.value)
     else updateJob({ ...pending[index]!, error: errorMessage(result.reason) })
   }
+  const completed = analyzed.flatMap((result, index) => result.status === 'fulfilled' && result.value.state === 'succeeded' ? [analyses[index]!.id] : [])
   for (const [index, result] of analyzed.entries()) {
     const asset = analyses[index]!
-    if (result.status === 'fulfilled') setAnalysisJob(asset, result.value)
-    else if (asset.analysisJob) setAnalysisJob(asset, { ...asset.analysisJob, error: errorMessage(result.reason) })
+    if (result.status === 'fulfilled') {
+      if (result.value.state !== 'succeeded') setAnalysisJob(asset.id, result.value)
+    } else if (asset.analysisJob) setAnalysisJob(asset.id, { ...asset.analysisJob, error: errorMessage(result.reason) })
   }
-  if (analyzed.some((result) => result.status === 'fulfilled' && result.value.state === 'succeeded')) {
-    try { await refreshAnalysis(inspected.value?.id ?? '') }
-    catch (cause) { error.value = errorMessage(cause) }
+  if (completed.length) {
+    try { await refreshAnalysis(completed) }
+    catch (cause) {
+      for (const id of completed) analysisErrors.value[id] = errorMessage(cause)
+    }
   }
   schedule()
 }
@@ -283,7 +322,9 @@ async function preview(job: AssetGeneration) {
   previews.value = []
   candidateError.value = ''
   try {
-    const images = await assetRequest('controller/assets/candidate', { id: job.id })
+    const images = job.state === 'succeeded' && job.result
+      ? (await assetRequest('controller/assets/read', job.result)).views.filter((url) => url !== null)
+      : await assetRequest('controller/assets/candidate', { id: job.id })
     if (candidate.value?.id === job.id) previews.value = images
   } catch (cause) { if (candidate.value?.id === job.id) candidateError.value = errorMessage(cause) }
 }
@@ -300,7 +341,7 @@ async function accept() {
   finally { busy.value = false }
 }
 
-async function regenerate(job: AssetGeneration) {
+async function regenerate(job: AssetGeneration, edit = false) {
   const asset = entries.value.find((item) => canRetry(item, job))
   if (!asset || busy.value) return
   states.value[asset.id] = job.original?.stateId ?? ''
@@ -312,12 +353,13 @@ async function regenerate(job: AssetGeneration) {
   chosen.value = []
   choose(asset, true, job.original?.stateId)
   filter.value = asset.kind
-  const previous = job.state === 'awaiting_review' ? job.id
-    : jobs.value.find(({ id, state }) => id === job.regenerateFrom && state === 'awaiting_review')?.id
+  const previous = ['awaiting_review', 'succeeded'].includes(job.state) ? job.id
+    : jobs.value.find(({ id, state }) => id === job.regenerateFrom && ['awaiting_review', 'succeeded'].includes(state))?.id
   retries.value = previous ? { [key]: previous } : {}
   candidate.value = undefined
   phase.value = 'select'
-  await inspect(asset)
+  if (edit) await inspect(asset)
+  else await quote()
 }
 
 function openGrouping(asset: ProjectSourceAsset) {
@@ -345,42 +387,61 @@ async function group(input: { target?: string; scope?: 'project' | 'episode' }) 
 }
 
 watch(() => props.dramaId, () => { void load() }, { immediate: true })
+watch(() => props.automaticRunning, () => {
+  refreshPending = phase.value === 'results'
+  window.clearTimeout(pollTimer)
+  void poll()
+})
+watch(phase, (next) => { if (next === 'results') { refreshPending = true; schedule() } })
 onUnmounted(() => { disposed = true; window.clearTimeout(pollTimer) })
 defineExpose({ busy })
 </script>
 
 <template>
   <a-spin :spinning="loading" wrapper-class-name="source-assets-loading">
-    <section class="source-assets" aria-label="项目素材生成">
-      <a-steps size="small" :current="phase === 'select' ? 0 : phase === 'quote' ? 1 : 2"
-        :items="[{ title: '选择素材' }, { title: '查看报价' }, { title: '生成结果' }]" />
+    <section class="source-assets" aria-label="项目素材验收">
       <a-alert v-if="error && !grouping" class="source-message" :message="error" type="warning" show-icon />
       <template v-if="phase === 'select'">
         <div class="source-toolbar">
           <ASegmented v-model:value="filter" size="small" :options="kindOptions" aria-label="项目素材类别" />
-          <a-button v-if="currentJobs.length" size="small" :disabled="busy" @click="phase = 'results'">查看生成记录</a-button>
+          <a-button size="small" :disabled="busy" @click="phase = 'results'">返回验收</a-button>
         </div>
         <div key="selection" class="source-scroll" role="region" aria-label="可选素材列表" tabindex="0">
           <a-empty v-if="!visible.length && !loading" :description="entries.length ? '该类别暂无素材' : '完成剧本反推后，可在这里勾选原片人物、场景或道具'">
             <a-button v-if="error && !entries.length" size="small" @click="load">重新加载</a-button>
           </a-empty>
-          <div v-for="asset in visible" :key="asset.id" class="source-row">
+        <div v-for="asset in visible" :key="asset.id" class="source-row">
             <div>
               <strong v-if="asset.kind === 'person'">{{ asset.name }}</strong>
               <a-checkbox v-else :checked="checked(asset.id)" :disabled="busy" @change="choose(asset, $event.target.checked)">{{ asset.name }}</a-checkbox>
               <a-tag class="source-badge">{{ asset.scope === 'project' ? '全剧' : asset.episodes[0] }}</a-tag>
               <p>{{ asset.episodes.length }} 集<template v-if="asset.kind === 'person'">
                 · {{ asset.analysisJob?.state === 'succeeded' ? asset.states.length ? asset.states.length + ' 套装造' : '装造待人工补充' :
-                  asset.analysisJob?.state === 'working' ? '分析中' : '待分析人物与装造' }}
+                  asset.analysisJob?.state === 'working' ? '正在分析人物与装造' :
+                    asset.analysisJob?.state === 'quoted' ? '待确认分析报价' : '待分析人物与装造' }}
               </template><template v-else-if="asset.states.length"> · {{ asset.states.length }} 条状态参考</template></p>
             </div>
             <a-space wrap>
-              <a-button v-if="asset.kind !== 'prop'" size="small" :disabled="busy" @click="openGrouping(asset)">归属</a-button>
-              <a-button size="small" :disabled="busy" @click="inspect(asset, asset.kind === 'person' ? '' : undefined)">
+              <a-button v-if="asset.kind === 'person' && !['quoted', 'working', 'succeeded'].includes(asset.analysisJob?.state ?? '')"
+                type="primary" size="small" :disabled="busy" @click="analyze(asset, 'quote')">
+                {{ asset.analysisJob?.state === 'failed' ? '重新分析' : '分析人物与装造' }}
+              </a-button>
+              <a-button size="small" type="text" :disabled="busy" @click="inspect(asset, asset.kind === 'person' ? '' : undefined)">
                 {{ asset.kind === 'person' ? '人物档案' : '查看与编辑设定' }}
               </a-button>
+              <a-button v-if="asset.kind !== 'prop'" size="small" type="text" :disabled="busy" @click="openGrouping(asset)">归属</a-button>
             </a-space>
-            <ul v-if="asset.kind === 'person' && asset.states.length" class="source-looks">
+            <a-alert v-if="analysisErrors[asset.id] || asset.analysisJob?.error" class="source-analysis" type="warning" show-icon
+              :message="analysisErrors[asset.id] || asset.analysisJob?.error" />
+            <div v-if="asset.analysisJob?.state === 'quoted'" class="source-toolbar source-analysis">
+              <strong>人物与装造分析报价 ¥{{ price(asset.analysisJob.amount) }}</strong>
+              <a-space wrap>
+                <a-button size="small" :disabled="busy" @click="analyze(asset, 'cancel')">取消报价</a-button>
+                <a-button size="small" type="primary" :disabled="busy" @click="analyze(asset, 'submit')">确认分析</a-button>
+              </a-space>
+            </div>
+            <ul v-if="asset.kind === 'person' && asset.analysisJob?.state === 'succeeded' && asset.states.length"
+              class="source-looks" :aria-label="asset.name + ' · 选择要生成的装造'">
               <li v-for="look in asset.states" :key="look.selection.stateId">
                 <a-checkbox :checked="checked(asset.id, look.selection.stateId)" :disabled="busy"
                   @change="choose(asset, $event.target.checked, look.selection.stateId)">{{ look.label }}</a-checkbox>
@@ -393,8 +454,8 @@ defineExpose({ busy })
           </div>
         </div>
         <div class="source-toolbar source-footer">
-          <span>已勾选 {{ chosen.length }} 项</span>
-          <a-button type="primary" :loading="busy" :disabled="!chosen.length || loading" @click="quote">获取报价</a-button>
+          <span>{{ chosen.length ? `已选 ${chosen.length} 项` : filter === 'person' ? '分析完成后选择要生成的装造' : '选择要生成的素材' }}</span>
+          <a-button type="primary" :loading="busy" :disabled="!chosen.length || loading" @click="quote">获取生图报价</a-button>
         </div>
       </template>
 
@@ -416,19 +477,21 @@ defineExpose({ busy })
 
       <template v-else>
         <div class="source-toolbar">
-          <strong>{{ runningJobs ? `${runningJobs} 项处理中` : '生成记录' }}</strong>
-          <a-button :disabled="busy" @click="phase = 'select'">选择更多素材</a-button>
+          <ASegmented v-model:value="filter" size="small" :options="reviewKinds" aria-label="验收素材类别" />
+          <a-button v-if="entries.length && !automaticRunning" type="text" size="small" :disabled="busy" @click="phase = 'select'">补充缺失素材</a-button>
         </div>
-        <div key="results" class="source-scroll" role="region" aria-label="生成记录列表" tabindex="0">
-          <a-empty v-if="!currentJobs.length" description="暂无生成记录" />
-          <div v-for="job in currentJobs" :key="job.id" class="source-row">
+        <div key="results" class="source-scroll" role="region" aria-label="素材验收列表" tabindex="0">
+          <a-empty v-if="!visibleJobs.length && !loading" :description="automaticRunning ? '首版素材生成后会出现在这里' :
+            entries.length ? '此类别暂无生成结果' : '从「剧本反推与角色提取」启动首版素材任务'" />
+          <div v-for="job in visibleJobs" :key="job.id" class="source-row">
             <div>
               <strong>{{ job.name }}</strong>
               <a-tag class="source-badge" :color="job.state === 'working' ? 'processing' : job.state === 'failed' ? 'error' : undefined">{{ progress(job) }}</a-tag>
               <p v-if="job.error">{{ job.error }}</p>
             </div>
             <a-space wrap>
-              <a-button v-if="job.state === 'awaiting_review'" size="small" type="primary" :disabled="busy" @click="preview(job)">查看结果</a-button>
+              <a-button v-if="job.state === 'awaiting_review'" size="small" type="primary" :disabled="busy" @click="preview(job)">查看与验收</a-button>
+              <a-button v-if="job.state === 'succeeded'" size="small" :disabled="busy" @click="preview(job)">查看已入库素材</a-button>
               <a-button v-if="job.state === 'failed' && entries.some((asset) => canRetry(asset, job))" size="small" :disabled="busy"
                 @click="regenerate(job)">重新生成</a-button>
               <a-button v-if="job.state === 'quoted'" size="small" :disabled="busy" @click="quoteIds = [job.id]; phase = 'quote'">查看报价</a-button>
@@ -452,16 +515,6 @@ defineExpose({ busy })
       <a-spin :spinning="!selectedSource && !detailError">
         <template v-if="selectedSource">
           <template v-if="inspected.kind === 'person'">
-            <a-alert v-if="characterJob?.error" class="source-message" :message="characterJob.error" show-icon type="warning" />
-            <a-space v-if="characterJob?.state === 'quoted'" wrap class="source-reference">
-              <strong>人物分析报价 ¥{{ price(characterJob.amount) }}</strong>
-              <a-button :disabled="busy" @click="analyze('cancel')">取消报价</a-button>
-              <a-button type="primary" :loading="busy" @click="analyze('submit')">确认分析</a-button>
-            </a-space>
-            <p v-else-if="characterJob?.state === 'working'" role="status">正在综合已反推分集的人物资料、分镜描述和原片参考图。</p>
-            <a-button v-else-if="characterJob?.state !== 'succeeded'" type="primary" :loading="busy" class="source-reference"
-              @click="analyze('quote')">获取 AI 分析报价</a-button>
-
             <a-descriptions v-if="selectedSource.characterAnalysis" :column="1" size="small">
               <a-descriptions-item v-if="selectedSource.characterAnalysis.role" label="角色小传">{{ selectedSource.characterAnalysis.role }}</a-descriptions-item>
               <a-descriptions-item v-if="selectedSource.characterAnalysis.uncertainties" label="待核对">{{ selectedSource.characterAnalysis.uncertainties }}</a-descriptions-item>
@@ -523,8 +576,9 @@ defineExpose({ busy })
         </div>
       </a-spin>
       <a-space wrap>
+        <a-button :disabled="busy || !canRegenerate" @click="regenerate(candidate, true)">调整设定</a-button>
         <a-button :disabled="busy || !canRegenerate" @click="regenerate(candidate)">重新生成</a-button>
-        <a-button type="primary" :loading="busy" :disabled="previews.length !== 3" @click="accept">确认入库</a-button>
+        <a-button v-if="candidate.state === 'awaiting_review'" type="primary" :loading="busy" :disabled="previews.length !== 3" @click="accept">验收并入库</a-button>
       </a-space>
     </template>
   </a-drawer>
@@ -570,6 +624,7 @@ defineExpose({ busy })
 .source-badge { margin-inline-start: var(--sp-2); }
 .source-select { display: flex; width: 100%; margin-block: var(--sp-2); }
 .source-message { white-space: pre-line; }
+.source-analysis { flex: 0 0 100%; }
 .source-reference { margin-block: var(--sp-2); }
 .source-looks { flex: 0 0 100%; padding: 0 0 0 var(--sp-3); margin: 0; list-style: none; }
 .source-looks li { display: flex; align-items: center; gap: var(--sp-2); }

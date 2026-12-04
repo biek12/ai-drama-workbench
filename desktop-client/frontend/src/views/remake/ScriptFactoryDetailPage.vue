@@ -2,6 +2,7 @@
 import { ArrowLeftOutlined, ArrowRightOutlined, DownloadOutlined, FileTextOutlined, MinusOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { Drawer as ADrawer, Image as AImage } from 'ant-design-vue'
 import { computed, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { workflowLabels, type PipelineAsset, type PipelineProject, type WorkflowShot, type WorkflowSummary } from '../../../../shared/storyboard-workflow'
 import RouteButton from '../../components/RouteButton.vue'
 import { RouteName } from '../../router/names'
@@ -124,8 +125,11 @@ const {
 
 const outputAssetId = ref<string>()
 const outputAsset = computed<PipelineAsset | undefined>(() => product.value?.pipeline?.assets.find(({ id }) => id === outputAssetId.value))
-const generateOpen = ref(false)
+const route = useRoute()
+const generateOpen = ref(route.query.tab === 'source-assets')
+const requestedJob = computed(() => typeof route.query.job === 'string' ? route.query.job : undefined)
 const sourceGeneration = ref<InstanceType<typeof ProjectSourceAssets>>()
+const automaticAssetsRunning = computed(() => runs.value.some((run) => run.through === 'script' && run.autoSourceAssets && working(run)))
 
 const cloudStatusText: Record<NonNullable<WorkflowSummary['cloudState']>, string> = {
   verifying_source: '校验原片', matching: '查找已有解析', uploading: '上传原片',
@@ -185,13 +189,13 @@ function playSourceShot(shot: WorkflowShot) {
         <article class="pipeline-card">
           <div class="pipeline-card-meta"><span>02</span><b :data-status="stageStatus('script')">{{ statusText[stageStatus('script')] }}</b></div>
           <h2>剧本反推与角色提取</h2>
-          <p>{{ totals.original }}/{{ episodes.length }} 集已完成</p>
+          <p>剧本 {{ totals.original }}/{{ episodes.length }} 集 · 首版素材 {{ runs.filter((run) => run.stageStates?.sourceAssets === 'done').length }}/{{ episodes.length }} 集</p>
           <div class="pipeline-card-actions"><a-button type="primary" size="small" @click="openReverse()">反推剧本</a-button></div>
         </article>
         <article class="pipeline-card">
-          <div class="pipeline-card-meta"><span>03</span><b :data-status="totals.original ? 'done' : 'pending'">{{ totals.original ? '可生成' : '待反推' }}</b></div>
+          <div class="pipeline-card-meta"><span>03</span><b :data-status="automaticAssetsRunning ? 'running' : 'pending'">{{ automaticAssetsRunning ? '生成中' : totals.original ? '查验结果' : '待反推' }}</b></div>
           <h2>人物 / 道具 / 场景</h2>
-          <div class="pipeline-card-actions"><a-button size="small" type="primary" @click="generateOpen = true">生成素材</a-button></div>
+          <div class="pipeline-card-actions"><a-button size="small" type="primary" @click="generateOpen = true">查看与验收素材</a-button></div>
         </article>
         <article class="pipeline-card">
           <div class="pipeline-card-meta"><span>04</span><b :data-status="stageStatus('adaptation')">{{ statusText[stageStatus('adaptation')] }}</b></div>
@@ -356,13 +360,14 @@ function playSourceShot(shot: WorkflowShot) {
     <p>下载项目资料 JSON，包含剧本、分镜、资产描述和项目信息。视频可在「成片」中另存。</p>
   </a-modal>
 
-  <EpisodeReverseDrawer v-model:open="reverseOpen" :view="reverseView" :rows="episodeRuns" :initial-episode="reverseEpisode" :busy="running" :script-revision="scriptRevision"
+  <EpisodeReverseDrawer v-model:open="reverseOpen" :view="reverseView" :rows="episodeRuns" :initial-episode="reverseEpisode" :busy="running" :demo="demo" :script-revision="scriptRevision"
     @run="runReverse" @control="control" @edit="(run) => readScript('original', run)" @export="exportOriginal" />
 
-  <a-drawer v-model:open="generateOpen" title="生成素材" width="min(760px, 100%)"
+  <a-drawer v-model:open="generateOpen" title="人物、道具与场景验收" width="min(760px, 100%)"
     :body-style="{ overflow: 'hidden' }" :closable="!sourceGeneration?.busy" :mask-closable="!sourceGeneration?.busy"
     :keyboard="!sourceGeneration?.busy" destroy-on-close>
-    <ProjectSourceAssets ref="sourceGeneration" :drama-id="dramaId" @accepted="assetPanel?.load()" />
+    <ProjectSourceAssets ref="sourceGeneration" :drama-id="dramaId" :initial-job-id="requestedJob"
+      :automatic-running="automaticAssetsRunning" @accepted="assetPanel?.load()" />
   </a-drawer>
 
   <a-modal :open="!!target" :title="target ? labels[target] : ''" ok-text="开始处理" cancel-text="取消"
@@ -482,7 +487,7 @@ function playSourceShot(shot: WorkflowShot) {
     <a-empty v-if="!queueRuns.length" description="还没有处理任务" />
     <div v-for="run in queueRuns" :key="run.episode" class="pipeline-log-row">
       <strong>{{ episodeLabel(run.episode) }}</strong>
-      <p>{{ run.stage || (run.through && labels[run.through]) || '逆向流水线' }} · {{ run.state === 'paused' && run.scriptReady && run.through === 'script' ? '已完成' : workflowLabels[run.state] }}
+      <p>{{ run.stage || (run.through && labels[run.through]) || '逆向流水线' }} · {{ run.state === 'paused' && run.scriptReady && run.through === 'script' && !run.autoSourceAssets ? '已完成' : workflowLabels[run.state] }}
         <template v-if="run.queuePosition"> · 总队列第 {{ run.queuePosition }} 位</template>
         <template v-if="run.state === 'running' && run.cloudState"> · {{ cloudStatusText[run.cloudState] }}</template>
       </p>
@@ -490,7 +495,7 @@ function playSourceShot(shot: WorkflowShot) {
       <a-alert v-if="run.error" type="error" show-icon :message="run.error" />
       <a-space v-if="run.through" wrap>
         <a-button v-if="working(run)" size="small" :disabled="run.state === 'pausing' || running" @click="control(run, 'pause')">{{ run.state === 'queued' ? '暂停本机排队' : run.cloudState ? '暂停本机等待' : '暂停' }}</a-button>
-        <a-button v-if="run.state === 'paused' && !(run.scriptReady && run.through === 'script')" size="small" :disabled="running" @click="control(run, 'resume')">继续</a-button>
+        <a-button v-if="run.state === 'paused' && !(run.scriptReady && run.through === 'script' && !run.autoSourceAssets)" size="small" :disabled="running" @click="control(run, 'resume')">继续</a-button>
         <a-button v-if="run.state === 'failed'" size="small" :disabled="running" @click="control(run, 'retry')">重试当前步骤</a-button>
       </a-space>
     </div>

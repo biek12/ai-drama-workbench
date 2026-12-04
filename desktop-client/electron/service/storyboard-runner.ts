@@ -51,10 +51,10 @@ export class StoryboardRunner<T extends StoryboardWorkflow & { queueOrder?: numb
   start(value: T): T {
     const current = this.current(value.id)
     if (current) return current
-    const stages = stagesThrough(value.through)
+    const stages = stagesThrough(value.through, value.autoSourceAssets)
     const scoped = value.stages.filter(({ key }) => stages.includes(key))
     if (scoped.length === stages.length && scoped.every(({ state }) => state === 'done' || state === 'unavailable')) {
-      value.state = value.through === 'script' ? 'paused' : scoped.some(({ state }) => state === 'unavailable') ? 'partial' : 'done'
+      value.state = value.through === 'script' && !value.autoSourceAssets ? 'paused' : scoped.some(({ state }) => state === 'unavailable') ? 'partial' : 'done'
       value.queueOrder = undefined
       value.error = undefined
       this.checkpoint(value)
@@ -140,7 +140,7 @@ export class StoryboardRunner<T extends StoryboardWorkflow & { queueOrder?: numb
     const pausing = () => value.state === 'pausing'
     let activeStage: StoryboardWorkflow['stages'][number] | undefined
     try {
-      const stages = stagesThrough(value.through).map((key) => value.stages.find((stage) => stage.key === key)!)
+      const stages = stagesThrough(value.through, value.autoSourceAssets).map((key) => value.stages.find((stage) => stage.key === key)!)
       for (const stage of stages) {
         if (stage.state === 'done' || stage.state === 'unavailable') continue
         if (pausing()) break
@@ -155,7 +155,7 @@ export class StoryboardRunner<T extends StoryboardWorkflow & { queueOrder?: numb
         stage.message = unavailable || undefined
         this.checkpoint(value)
       }
-      value.state = value.state === 'pausing' || value.through === 'script' ? 'paused' : stages.some(({ state }) => state === 'unavailable') ? 'partial' : 'done'
+      value.state = value.state === 'pausing' || value.through === 'script' && !value.autoSourceAssets ? 'paused' : stages.some(({ state }) => state === 'unavailable') ? 'partial' : 'done'
     } catch (cause) {
       if (activeStage) activeStage.state = 'failed'
       value.state = 'failed'

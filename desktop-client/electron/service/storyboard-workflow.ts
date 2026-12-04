@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { app, dialog, type BrowserWindow } from 'electron'
 import { dramaProviderNames, type DramaScriptFormat } from '../../shared/drama-analysis'
 import type { OutputEpisodeSelection } from '../../shared/production'
-import { newStoryboardWorkflow, pipelineGenres, pipelineStages, qualityLabels, stagesThrough, storyboardOriginal, summarizeWorkflow, whiteModelStage, workflowInProgress, type PipelineProject, type ReverseScript, type StoryboardWorkflow, type StoryboardWorkflowOperations, type TimedDialogue, type WhiteModelRunOptions, type WorkflowShot, type WorkflowStage, type WorkflowSummary } from '../../shared/storyboard-workflow'
+import { newStoryboardWorkflow, pipelineGenres, pipelineStages, qualityLabels, sourceAssetStage, stagesThrough, storyboardOriginal, summarizeWorkflow, whiteModelStage, workflowInProgress, type PipelineProject, type ReverseScript, type StoryboardWorkflow, type StoryboardWorkflowOperations, type TimedDialogue, type WhiteModelRunOptions, type WorkflowShot, type WorkflowStage, type WorkflowSummary } from '../../shared/storyboard-workflow'
 import { composeVisualPrompt, systemStyles, sourceStyle, visualStyleDirection } from '../../shared/style-presets'
 import { CloudError } from './cloud'
 import { createMaterialQuote, discardMaterialQuote, readMaterialJob, resumeMaterialObservation, submitMaterialQuote, type MaterialQuote } from './material-cloud'
@@ -31,6 +31,7 @@ import { importDramaEpisode } from './drama-episode-import'
 import { writeReverseCardClips } from './reverse-shot-cards'
 import { WhiteModelPlanError } from './white-model-agent'
 import { whiteModelRuntime } from './white-model-runtime'
+import { generateSourceAssets } from './source-asset-generation'
 
 interface CloudWork { key: string; requestId: string; quote: MaterialQuote; jobId?: string; failed?: boolean; completed?: boolean;
   observationStopped?: boolean; resumeObservation?: boolean }
@@ -62,6 +63,7 @@ interface StoredWorkflow extends StoryboardWorkflow {
   dialogueEvidence?: DialogueEvidence
   adaptationInput?: { text: string; edited: boolean; assetDirections: string; feedback?: string }
   whiteModelJob?: WhiteModelJob
+  reversePhase?: NonNullable<WorkflowSummary['reverseProgress']>['phase']
 }
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const keyFor = (input: OutputEpisodeSelection, license?: string) => hash(JSON.stringify(license
@@ -83,8 +85,12 @@ function persist(value: StoredWorkflow) {
     .run(value.id, value.dramaId, JSON.stringify(value))
 }
 function prepareStoredWorkflow(saved: StoredWorkflow) {
+  const legacy = saved as StoredWorkflow & { sourceAssetBudget?: number; sourceAssetCharges?: Record<string, number> }
+  if (legacy.sourceAssetBudget) saved.autoSourceAssets ??= true
+  delete legacy.sourceAssetBudget
+  delete legacy.sourceAssetCharges
   saved.stylePreset ??= systemStyles.find(({ id }) => id === saved.style) ?? sourceStyle
-  for (const [key, label] of [...pipelineStages, whiteModelStage]) {
+  for (const [key, label] of [...pipelineStages, whiteModelStage, sourceAssetStage]) {
     if (!saved.stages.some((stage) => stage.key === key)) saved.stages.push({ key, label, state: 'pending' })
   }
   return saved
@@ -150,7 +156,7 @@ async function cloudResult<T>(value: StoredWorkflow, key: string, kind: Buffered
   if (!work) {
     const quote = await createMaterialQuote(kind, value.episode, duration, assets, input, value.license, kind === 'drama_analysis'
       ? (phase) => showDramaCloudState(value, phase, checkpoint) : undefined)
-    if (budget && budget.reserved + quote.amount > budget.budget) {
+    if (value.through !== 'script' && budget && budget.reserved + quote.amount > budget.budget) {
       await discardMaterialQuote(quote, randomUUID(), value.license).catch(() => undefined)
       throw new Error('本集报价累计超过自动生成预算，已保留当前进度。可提高预算后继续。')
     }
@@ -450,6 +456,18 @@ async function executeWhiteModels(value: StoredWorkflow, root: string, checkpoin
 }
 
 async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: () => void): Promise<string | void> {
+  if (stage === 'sourceAssets') {
+    if (value.reverseScript && (!value.analysisImport?.sourceCatalog || value.reverseScript.cardsVersion !== reverseCardsVersion)) {
+      saveEpisodeSource(value, value.reverseScript)
+      checkpoint()
+    }
+    await runner.waitForRemote(value, (signal) => generateSourceAssets(value.license, value.dramaId, value.episode, signal, (progress) => {
+      value.sourceAssetProgress = progress
+      checkpoint()
+    }, value.sourceAssetProgress)
+      .catch((error: unknown) => { if (!signal.aborted) throw error }))
+    return
+  }
   const file = await source(value)
   const root = rootFor(value)
   await mkdir(root, { recursive: true })
@@ -600,8 +618,12 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
     if (analysisFailures) return `${analysisFailures} 个镜头分析失败，其余镜头已继续。可重试失败镜头。`
   } else if (stage === 'script') {
     const pauseRequested = () => value.state === 'pausing'
+    value.reversePhase = 'dialogue'
+    checkpoint()
     const evidence = await episodeDialogue(file, value, checkpoint)
     if (!evidence || pauseRequested()) return
+    value.reversePhase = 'organizing'
+    checkpoint()
     const reverseScript = buildReverseScript(value.shots, evidence.cues, evidence.source)
     reverseScript.sourceHash = value.sourceHash ??= (await fileDigest(file)).sha256
     if (pauseRequested()) return
@@ -615,7 +637,9 @@ async function execute(stage: WorkflowStage, value: StoredWorkflow, checkpoint: 
     value.reverseScript = reverseScript
     if (value.outputId === storyboardOriginal) {
       saveEpisodeSource(value, reverseScript)
-      if (!await writeReverseCardClips(file, root, reverseScript.sourceHash, reverseScript.cards!, pauseRequested)) return
+      value.reversePhase = 'clips'
+      checkpoint()
+      if (!await writeReverseCardClips(file, root, reverseScript.sourceHash, reverseScript.cards!, pauseRequested, checkpoint)) return
       const { genre } = episodeSourceProfile(value)
       if (genre) recordPipelineGenre(value.dramaId, value.license, genre)
     } else value.script = renderReverseScript(reverseScript, value.shots)
@@ -822,7 +846,7 @@ function publicValue(value: StoredWorkflow, preview: (file: string) => string): 
   const result: StoryboardWorkflow = { id: value.id, dramaId: value.dramaId, outputId: value.outputId, episode: value.episode, revision: value.revision,
     state: value.state, queuePosition: runner.position(value.id), through: value.through, style: value.style, stylePreset: value.stylePreset, budget: value.budget, reserved: value.reserved, createdAt: value.createdAt, updatedAt: value.updatedAt,
     stages: value.stages, characters: value.characters, shots: [], script: value.script,
-    cloudState: value.cloudState, analysisImport: value.analysisImport,
+    cloudState: value.cloudState, analysisImport: value.analysisImport, autoSourceAssets: value.autoSourceAssets,
     physicalCuts: value.physicalCuts, whiteModelMode: value.whiteModelJob?.options.mode, error: value.error, analysisMode: value.analysisMode }
   const root = rootFor(value)
   const pipeline = value.pipeline
@@ -946,8 +970,10 @@ function startWhiteModels(value: StoredWorkflow | undefined, input: StoryboardWo
 
 export async function startStoryboardWorkflow(input: StoryboardWorkflowOperations['controller/materials/startWorkflow'][0], preview: (file: string) => string) {
   await resolveStoryboardEpisode(input)
-  if (input.through !== 'whiteModel' &&
-    (!Number.isSafeInteger(input.budget) || input.budget < (input.through === 'cuts' ? 0 : 1) || input.budget > 10_000_000_000)) throw new Error('自动生成预算无效')
+  const budget = input.through === 'script' ? 0 : input.budget ?? NaN
+  if (input.through !== 'whiteModel' && input.through !== 'script' &&
+    (!Number.isSafeInteger(budget) || budget < (input.through === 'cuts' ? 0 : 1) || budget > 10_000_000_000)) throw new Error('自动生成预算无效')
+  if (input.autoSourceAssets !== undefined && (input.through !== 'script' || typeof input.autoSourceAssets !== 'boolean')) throw new Error('首版素材选项无效')
   if (input.transcribe !== undefined && (typeof input.transcribe !== 'boolean' || input.through !== 'script')) throw new Error('云端对白识别选项无效')
   if (input.analysisMode !== undefined && (input.through !== 'script' || !['frames', 'volc', 'aliyun'].includes(input.analysisMode))) throw new Error('剧情解析方式无效')
   if (input.scriptFormat !== undefined && (input.analysisMode !== 'volc' || !validDramaFormat(input.scriptFormat))) throw new Error('火山剧本格式要求无效')
@@ -992,8 +1018,9 @@ export async function startStoryboardWorkflow(input: StoryboardWorkflowOperation
     if (input.restart && existing.stages.some(({ key, state }) => key === input.through && (state === 'done' || state === 'unavailable'))) {
       restartPipeline(existing, input.through!)
     }
-    if (input.through === 'script' && scriptReady(existing)) return publicValue(existing, preview)
-    if (input.analysisMode !== undefined) {
+    if (input.through === 'script' && scriptReady(existing) && !input.autoSourceAssets) return publicValue(existing, preview)
+    if (input.autoSourceAssets) existing.autoSourceAssets = true
+    if (input.analysisMode !== undefined && !scriptReady(existing)) {
       const format = existing.analysisMode === input.analysisMode && !input.restart && input.scriptFormat === undefined
         ? existing.scriptFormat : input.scriptFormat
       const changed = (existing.analysisMode ?? 'frames') !== input.analysisMode ||
@@ -1012,13 +1039,13 @@ export async function startStoryboardWorkflow(input: StoryboardWorkflowOperation
       existing.pipelineProject = readPipelineProject(input.dramaId)
     }
     existing.through = input.through
-    existing.budget = Math.max(existing.budget, input.budget)
+    existing.budget = Math.max(existing.budget, budget)
     if (existing.state === 'failed') clearFailedJobs(existing)
     return publicValue(runner.start(existing), preview)
   }
-  const value: StoredWorkflow = { ...newStoryboardWorkflow({ dramaId: input.dramaId, outputId: input.outputId, episode: input.episode }, keyFor(input, license), input.style, input.budget),
+  const value: StoredWorkflow = { ...newStoryboardWorkflow({ dramaId: input.dramaId, outputId: input.outputId, episode: input.episode }, keyFor(input, license), input.style, budget),
     through: input.through, license, stylePreset: resolveStylePreset(license, input.style), cloud: {}, analyzed: [], images: {}, transcribe: input.transcribe,
-    analysisMode: input.analysisMode, scriptFormat: input.scriptFormat,
+    analysisMode: input.analysisMode, scriptFormat: input.scriptFormat, autoSourceAssets: input.autoSourceAssets,
     pipelineProject: input.through && !['script', 'cuts'].includes(input.through) ? readPipelineProject(input.dramaId) : undefined }
   return publicValue(runner.start(value), preview)
 }
@@ -1188,7 +1215,7 @@ function resetStage(value: StoredWorkflow, key: WorkflowStage) {
 
 function restartPipeline(value: StoredWorkflow, target: NonNullable<StoryboardWorkflow['through']>) {
   const affected: WorkflowStage[] = target === 'script'
-    ? ['analysis', 'script', ...pipelineStages.map(([key]) => key)]
+    ? ['analysis', 'script', 'sourceAssets', ...pipelineStages.map(([key]) => key)]
     : target === 'pipelineVideo' ? ['pipelineVideo', 'pipelineExport']
       : target === 'adaptation' || target === 'boards' ? pipelineStages.slice(pipelineStages.findIndex(([key]) => key === target)).map(([key]) => key)
         : [target]
@@ -1208,6 +1235,8 @@ function restartPipeline(value: StoredWorkflow, target: NonNullable<StoryboardWo
     value.dramaArchive = undefined
     value.dramaMapped = undefined
     value.dialogueEvidence = undefined
+    value.reversePhase = undefined
+    value.sourceAssetProgress = undefined
     value.transcribe = undefined
     value.characters = []
     for (const shot of value.shots) {
@@ -1292,14 +1321,29 @@ function clearFailedJobs(value: StoredWorkflow, prefix?: string) {
   }
 }
 
-export function listStoryboardWorkflows(dramaId: string): WorkflowSummary[] {
-  if (typeof dramaId !== 'string' || !getLibraryDrama(dramaId)) throw new Error('找不到这部剧')
+export function listStoryboardWorkflows(dramaId?: string,
+  assetDetails?: StoryboardWorkflowOperations['controller/materials/listWorkflows'][0]['assetDetails']): WorkflowSummary[] {
+  if (dramaId !== undefined && (typeof dramaId !== 'string' || !getLibraryDrama(dramaId))) throw new Error('找不到这部剧')
   const license = licensing.currentLicenseID()
   if (!license) return []
   restoreStoryboardQueue()
-  const rows = storage().prepare('SELECT value FROM storyboard_workflow WHERE drama_id = ?').all(dramaId)
-  return rows.map((row) => JSON.parse(String(row.value)) as StoredWorkflow).filter((value) => value.license === license).map((stored) => {
-    const value = runner.current(stored.id) ?? stored
+  const query = "SELECT value FROM storyboard_workflow WHERE json_extract(value, '$.license') = ?"
+  const rows = dramaId === undefined ? storage().prepare(query).all(license) : storage().prepare(query + ' AND drama_id = ?').all(license, dramaId)
+  return rows.map((row) => JSON.parse(String(row.value)) as StoredWorkflow).filter((value) =>
+    dramaId !== undefined || value.outputId === storyboardOriginal && (value.through === 'script' || scriptReady(value))).map((stored) => {
+    const value = runner.current(stored.id) ?? prepareStoredWorkflow(stored)
+    if (dramaId === undefined) {
+      const library = getLibraryDrama(value.dramaId)?.drama
+      const cards = value.reverseScript?.cards?.flatMap(({ shots }) => shots)
+      const analyzed = new Set(value.analyzed)
+      const includeAssetDetails = assetDetails?.dramaId === value.dramaId && assetDetails.episode === value.episode
+      const summary = summarizeWorkflow(value)
+      return { ...summary, sourceAssetProgress: includeAssetDetails ? value.sourceAssetProgress : summary.sourceAssetProgress,
+        projectTitle: library?.outputTitle || library?.name, queuePosition: runner.position(value.id),
+        reverseProgress: { phase: value.reversePhase, cutsTotal: value.intervals?.length,
+          analyzedShots: value.shots.filter(({ id }) => analyzed.has(id)).length, sceneCount: value.reverseScript?.scenes.length,
+          dialogueCount: value.reverseScript?.cues.length, clipsReady: cards?.filter(({ clip }) => clip).length, clipsTotal: cards?.length } }
+    }
     const sourceProfile = value.outputId === storyboardOriginal && scriptReady(value) ? episodeSourceProfile(value) : undefined
     return { ...summarizeWorkflow(value), sourceProfile, queuePosition: runner.position(value.id) }
   })

@@ -94,7 +94,8 @@ export function buildEpisodeReverseCards(value: StoryboardWorkflow, script: Reve
 
 function isText(value?: string): value is string { return !!value }
 
-export async function writeReverseCardClips(file: string, root: string, sourceHash: string, cards: ReverseSceneCards[], shouldStop: () => boolean) {
+export async function writeReverseCardClips(file: string, root: string, sourceHash: string, cards: ReverseSceneCards[],
+  shouldStop: () => boolean, onClipReady?: () => void) {
   const processor = createVideoProcessor({ videoDecoding: 'hardware', videoEncoding: 'hardware' }, new AbortController().signal)
   const format = await probeVideo(file)
   await mkdir(path.join(root, 'reverse-clips'), { recursive: true })
@@ -115,6 +116,7 @@ export async function writeReverseCardClips(file: string, root: string, sourceHa
       }
     }
     card.clip = clip
+    onClipReady?.()
   }
   return true
 }

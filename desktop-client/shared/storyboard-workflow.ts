@@ -2,6 +2,7 @@ import type { OutputEpisodeSelection } from './production'
 import type { DramaAnalysis, DramaAnalysisDialogue, DramaAnalysisMode, DramaAnalysisSegment, DramaScriptFormat } from './drama-analysis'
 import type { StoryboardCharacter, StoryboardShot, StoryboardStill } from './materials'
 import type { StylePreset, StyleVersion } from './style-presets'
+import type { AssetTaskLog, ProjectSourceAsset } from './personal-assets'
 
 export const storyboardOriginal = 'original'
 
@@ -17,16 +18,17 @@ export const pipelineStages = [
 ] as const
 export type PipelineStage = typeof pipelineStages[number][0]
 export const whiteModelStage = ['whiteModel', '白模生成'] as const
+export const sourceAssetStage = ['sourceAssets', '生成首版人物、场景与道具'] as const
 export const whiteModelMaximumRounds = 3
-export type WorkflowStage = StoryboardStage | PipelineStage | typeof whiteModelStage[0]
+export type WorkflowStage = StoryboardStage | PipelineStage | typeof whiteModelStage[0] | typeof sourceAssetStage[0]
 export type WorkflowLimit = 'cuts' | 'script' | 'whiteModel' | PipelineStage
-export function stagesThrough(through?: WorkflowLimit): WorkflowStage[] {
+export function stagesThrough(through?: WorkflowLimit, autoSourceAssets?: boolean): WorkflowStage[] {
   const base = storyboardStages.map(([key]) => key)
   if (!through) return base
   if (through === 'cuts') return ['source', 'cuts']
   if (through === 'whiteModel') return ['whiteModel']
   const source = base.slice(0, base.indexOf('script') + 1)
-  if (through === 'script') return source
+  if (through === 'script') return autoSourceAssets ? [...source, sourceAssetStage[0]] : source
   if (through === 'adaptation') return [...source, through]
   if (through === 'boards') return [...source, 'adaptation', through]
   return [...source, 'adaptation', 'boards', ...(through === 'pipelineExport' ? ['pipelineVideo', through] as const : [through])]
@@ -238,6 +240,38 @@ export interface ReverseScript {
   cardsVersion?: number
 }
 
+export interface ReverseTaskProgress {
+  phase?: 'dialogue' | 'organizing' | 'clips'
+  cutsTotal?: number
+  analyzedShots: number
+  sceneCount?: number
+  dialogueCount?: number
+  clipsReady?: number
+  clipsTotal?: number
+}
+
+export interface SourceAssetProgress {
+  phase: 'waiting' | 'catalog' | 'character' | 'reuse' | 'quote' | 'queued' | 'generating' | 'finished'
+  total?: number
+  processed: number
+  failed: number
+  imagesReady: number
+  imagesFailed: number
+  current?: string
+  items?: SourceAssetTaskItem[]
+  logs?: AssetTaskLog[]
+}
+
+export interface SourceAssetTaskItem {
+  id: string
+  parentId?: string
+  kind: ProjectSourceAsset['kind']
+  name: string
+  state: 'pending' | 'processing' | 'done' | 'failed'
+  detail?: string
+  jobId?: string
+}
+
 export interface StoryboardWorkflow extends OutputEpisodeSelection {
   id: string
   revision: number
@@ -249,6 +283,8 @@ export interface StoryboardWorkflow extends OutputEpisodeSelection {
   /** 单位与材料报价一致：人民币微元。 */
   budget: number
   reserved: number
+  autoSourceAssets?: boolean
+  sourceAssetProgress?: SourceAssetProgress
   createdAt: string
   updatedAt: string
   stages: { key: WorkflowStage; label: string; state: StageState; message?: string }[]
@@ -268,10 +304,10 @@ export interface StoryboardWorkflow extends OutputEpisodeSelection {
   error?: string
 }
 export interface StoryboardWorkflowOperations {
-  'controller/materials/listWorkflows': [{ dramaId: string }, WorkflowSummary[]]
+  'controller/materials/listWorkflows': [{ dramaId?: string; assetDetails?: { dramaId: string; episode: string } }, WorkflowSummary[]]
   'controller/materials/readWorkflow': [OutputEpisodeSelection & { prepareReverseClips?: boolean }, StoryboardWorkflow | null]
-  'controller/materials/startWorkflow': [OutputEpisodeSelection & { style: StoryboardStyle; budget: number; through?: WorkflowLimit; restart?: boolean; transcribe?: boolean; whiteModel?: WhiteModelRunOptions;
-    analysisMode?: DramaAnalysisMode; scriptFormat?: DramaScriptFormat }, StoryboardWorkflow]
+  'controller/materials/startWorkflow': [OutputEpisodeSelection & { style: StoryboardStyle; budget?: number; through?: WorkflowLimit; restart?: boolean; transcribe?: boolean; whiteModel?: WhiteModelRunOptions;
+    analysisMode?: DramaAnalysisMode; scriptFormat?: DramaScriptFormat; autoSourceAssets?: boolean }, StoryboardWorkflow]
   'controller/materials/controlWorkflow': [OutputEpisodeSelection & { action: 'pause' | 'resume' | 'retry'; through?: WorkflowLimit }, StoryboardWorkflow]
   'controller/materials/savePhysicalCuts': [OutputEpisodeSelection & { revision: number; cuts?: number[] }, StoryboardWorkflow]
   'controller/materials/whiteModelRuntime': [undefined, WhiteModelRuntimeStatus]
@@ -288,6 +324,9 @@ export interface StoryboardWorkflowOperations {
   'controller/materials/exportDramaAnalysis': [OutputEpisodeSelection, boolean]
 }
 export type WorkflowSummary = OutputEpisodeSelection & Pick<StoryboardWorkflow, 'state' | 'updatedAt'> & {
+  projectTitle?: string
+  reverseProgress?: ReverseTaskProgress
+  sourceAssetProgress?: SourceAssetProgress
   sourceProfile?: { genre?: PipelineGenre; look: string[] }
   cloudState?: StoryboardWorkflow['cloudState']
   queuePosition?: number
@@ -305,14 +344,18 @@ export type WorkflowSummary = OutputEpisodeSelection & Pick<StoryboardWorkflow, 
   style?: StoryboardStyle
   through?: WorkflowLimit
   budget?: number
+  autoSourceAssets?: boolean
   error?: string
   stageStates?: Partial<Record<WorkflowStage, StageState>>
+  stageMessages?: Partial<Record<WorkflowStage, string>>
   pipeline?: { adapted: boolean; scriptLength?: number; boards: number; assets: number; images: number; artwork: number; videos: number; preview: boolean; exports: number; style?: StyleVersion & { name: string }; adaptationReview?: PipelineOutput['adaptationReview'] }
 }
 
 export function summarizeWorkflow(value: StoryboardWorkflow): WorkflowSummary {
   const { dramaId, outputId, episode, state, updatedAt, stages, shots, pipeline, through, budget, style, error } = value
   return { dramaId, outputId, episode, state, queuePosition: value.queuePosition, updatedAt, through, budget, style, error, analysisMode: value.analysisMode,
+    autoSourceAssets: value.autoSourceAssets, sourceAssetProgress: value.sourceAssetProgress &&
+      { ...value.sourceAssetProgress, items: undefined, logs: undefined },
     cloudState: value.cloudState, analysisImport: value.analysisImport,
     shotCount: shots.length, reverseShotCount: value.reverseScript?.cards?.reduce((total, scene) => total + scene.shots.length, 0),
     generated: shots.filter((shot) => shot.video).length,
@@ -325,6 +368,7 @@ export function summarizeWorkflow(value: StoryboardWorkflow): WorkflowSummary {
     scriptLength: value.script.length,
     stage: stages.find((stage) => stage.state === 'running' || stage.state === 'failed')?.label,
     stageStates: Object.fromEntries(stages.map(({ key, state }) => [key, state])),
+    stageMessages: Object.fromEntries(stages.flatMap(({ key, message }) => message ? [[key, message]] : [])),
     pipeline: pipeline && { adapted: !!pipeline.adaptation, scriptLength: pipeline.adaptation?.length, boards: pipeline.boards.length, assets: pipeline.assets.length,
       images: pipeline.boards.filter((board) => board.image).length, artwork: pipeline.assets.filter((asset) => asset.image).length,
       videos: pipeline.boards.filter((board) => board.video).length, preview: !!pipeline.preview, exports: pipeline.exports,
@@ -336,5 +380,5 @@ export function summarizeWorkflow(value: StoryboardWorkflow): WorkflowSummary {
 export function newStoryboardWorkflow(selection: OutputEpisodeSelection, id: string, style: StoryboardStyle, budget: number): StoryboardWorkflow {
   const now = new Date().toISOString()
   return { ...selection, id, revision: 0, style, budget, reserved: 0, state: 'idle', createdAt: now, updatedAt: now,
-    stages: [...storyboardStages, ...pipelineStages, whiteModelStage].map(([key, label]) => ({ key, label, state: 'pending' })), shots: [], characters: [], script: '' }
+    stages: [...storyboardStages, ...pipelineStages, whiteModelStage, sourceAssetStage].map(([key, label]) => ({ key, label, state: 'pending' })), shots: [], characters: [], script: '' }
 }
